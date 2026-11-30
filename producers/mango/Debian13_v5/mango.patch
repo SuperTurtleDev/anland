@@ -1,30 +1,6 @@
-Mango Anland 5 integration (locally adapted combined patch)
-
-Upstream baseline: 3b119a23b785db47d0f2b2aa2ed36787ad5ae167
-Original Anland changes: luochen88, 91acc518688a4db979d05771d34dffec2be6d744
-Local integration: private sysconfdir, opt-in session management,
-external backend build/header wiring, and compositor-provided text input.
-README and backend C/header payloads are intentionally omitted.
-Backend files are supplied by producers/mango/anland_backend/.
-This is not the original author's unmodified commit patch.
-
- assets/mango-anland.desktop             |  8 ++++
- assets/mango-anland.service             | 35 ++++++++++++++
- include/mango/ext-protocol/text-input.h |  4 ++
- meson.build                             | 31 ++++++++----
- meson_options.txt                       |  1 +
- scripts/anland-volume.sh                | 75 ++++++++++++++++++++++++++++++
- scripts/mango-anland                    | 82 +++++++++++++++++++++++++++++++++
- src/ext-protocol/text-input.c           | 95 ++++++++++++++++++++++++++++---
- src/input/touch.c                       | 55 +++++++++++++++++---
- src/main.c                              | 50 ++++++++++++++------
- src/manage/monitor.c                    | 12 ++++-
- src/input/tablet.c                      | 13 ++++-
- 12 files changed, 425 insertions(+), 36 deletions(-)
-
 diff --git a/assets/mango-anland.desktop b/assets/mango-anland.desktop
 new file mode 100644
-index 00000000..99178219
+index 0000000..9917821
 --- /dev/null
 +++ b/assets/mango-anland.desktop
 @@ -0,0 +1,8 @@
@@ -38,7 +14,7 @@ index 00000000..99178219
 +Type=Application
 diff --git a/assets/mango-anland.service b/assets/mango-anland.service
 new file mode 100644
-index 00000000..8aae3d9f
+index 0000000..8aae3d9
 --- /dev/null
 +++ b/assets/mango-anland.service
 @@ -0,0 +1,35 @@
@@ -78,10 +54,10 @@ index 00000000..8aae3d9f
 +[Install]
 +WantedBy=graphical-session.target
 diff --git a/include/mango/ext-protocol/text-input.h b/include/mango/ext-protocol/text-input.h
-index 4d9ec2e3..ff9c728c 100644
+index 9db30ba..adfbccf 100644
 --- a/include/mango/ext-protocol/text-input.h
 +++ b/include/mango/ext-protocol/text-input.h
-@@ -6,6 +6,7 @@
+@@ -7,6 +7,7 @@
  #include <wlr/types/wlr_text_input_v3.h>
  
  struct mango_input_method_relay {
@@ -89,7 +65,7 @@ index 4d9ec2e3..ff9c728c 100644
  	struct wl_list text_inputs;
  	struct wlr_input_method_v2 *input_method;
  	struct wlr_surface *focused_surface;
-@@ -27,6 +28,7 @@ struct mango_input_method_relay {
+@@ -28,6 +29,7 @@ struct mango_input_method_relay {
  
  	struct wl_listener keyboard_grab_destroy;
  	struct wl_listener focused_surface_destroy;
@@ -97,7 +73,7 @@ index 4d9ec2e3..ff9c728c 100644
  };
  
  struct mango_input_method_popup {
-@@ -65,6 +67,8 @@ void mango_im_relay_finish(struct mango_input_method_relay *relay);
+@@ -66,6 +68,8 @@ void mango_im_relay_finish(struct mango_input_method_relay *relay);
  
  void mango_im_relay_set_focus(struct mango_input_method_relay *relay,
  							  struct wlr_surface *surface);
@@ -107,7 +83,7 @@ index 4d9ec2e3..ff9c728c 100644
  
  /* ------------------ Protocol internal code ------------------------------ */
 diff --git a/meson.build b/meson.build
-index 5f6c7764..0a064c88 100644
+index 32694b9..b6652e9 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -15,15 +15,7 @@ endif
@@ -135,7 +111,7 @@ index 5f6c7764..0a064c88 100644
  pixman_dep = dependency('pixman-1')
  cjson_dep = dependency('libcjson')
  pangocairo_dep = dependency('pangocairo')
-@@ -91,6 +84,10 @@ if xcb.found() and xlibs.found()
+@@ -97,6 +90,10 @@ if xcb.found() and xlibs.found()
    c_args += '-DXWAYLAND'
  endif
  
@@ -146,7 +122,7 @@ index 5f6c7764..0a064c88 100644
  # define link args
  link_args = []
  if get_option('asan')
-@@ -102,6 +99,12 @@ endif
+@@ -108,6 +105,12 @@ endif
  # NOTE: mmsg/mmsg.c lives outside src/ on purpose (separate binary, own main()).
  find = find_program('find')
  mango_sources = files(run_command(find, 'src', '-name', '*.c', check: true).stdout().split())
@@ -159,7 +135,7 @@ index 5f6c7764..0a064c88 100644
  
  mango_inc = include_directories('.', 'include')
  
-@@ -123,6 +126,7 @@ executable('mango',
+@@ -129,6 +132,7 @@ executable('mango',
      libinput_dep,
      libwayland_client_dep,
      pcre2_dep,
@@ -167,7 +143,7 @@ index 5f6c7764..0a064c88 100644
      pixman_dep,
      cjson_dep,
      pangocairo_dep,
-@@ -176,6 +180,7 @@ executable('mmsg',
+@@ -239,6 +243,7 @@ executable('mangonag',
  mandir = get_option('mandir')
  desktop_install_dir = join_paths(prefix, 'share/wayland-sessions')
  portal_install_dir = join_paths(prefix, 'share/xdg-desktop-portal')
@@ -175,7 +151,7 @@ index 5f6c7764..0a064c88 100644
  install_data('assets/mango.desktop', install_dir : desktop_install_dir)
  install_data('assets/mango-portals.conf', install_dir : portal_install_dir)
  install_data('assets/config.conf', install_dir : join_paths(sysconfdir, 'mango'))
-@@ -186,6 +191,14 @@ install_data('assets/config.conf', install_dir : join_paths(sysconfdir, 'mango')
+@@ -250,6 +255,14 @@ install_data('assets/config.toml', install_dir : join_paths(sysconfdir, 'mango')
  # set_activation_env() in src/main.c
  install_data('assets/mango-session.target',
    install_dir : join_paths(prefix, 'lib/systemd/user'))
@@ -191,7 +167,7 @@ index 5f6c7764..0a064c88 100644
  # generate the mmsg man page at build time so the version always
  # matches the project version
 diff --git a/meson_options.txt b/meson_options.txt
-index 2521b28c..294a439a 100644
+index 2521b28..294a439 100644
 --- a/meson_options.txt
 +++ b/meson_options.txt
 @@ -1,2 +1,3 @@
@@ -200,7 +176,7 @@ index 2521b28c..294a439a 100644
 +option('anland', type : 'feature', value : 'auto')
 diff --git a/scripts/anland-volume.sh b/scripts/anland-volume.sh
 new file mode 100755
-index 00000000..a0671e51
+index 0000000..a0671e5
 --- /dev/null
 +++ b/scripts/anland-volume.sh
 @@ -0,0 +1,75 @@
@@ -281,7 +257,7 @@ index 00000000..a0671e51
 +with_lock "${1:-get}" "${2:-}"
 diff --git a/scripts/mango-anland b/scripts/mango-anland
 new file mode 100755
-index 00000000..3844f4b0
+index 0000000..3844f4b
 --- /dev/null
 +++ b/scripts/mango-anland
 @@ -0,0 +1,82 @@
@@ -368,9 +344,10 @@ index 00000000..3844f4b0
 +        ;;
 +esac
 diff --git a/src/ext-protocol/text-input.c b/src/ext-protocol/text-input.c
+index daaed90..750762f 100644
 --- a/src/ext-protocol/text-input.c
 +++ b/src/ext-protocol/text-input.c
-@@ -11,7 +11,63 @@
+@@ -12,8 +12,64 @@
  #include <wlr/types/wlr_layer_shell_v1.h>
  #include <wlr/types/wlr_output_layout.h>
  #include <wlr/types/wlr_virtual_keyboard_v1.h>
@@ -378,7 +355,7 @@ diff --git a/src/ext-protocol/text-input.c b/src/ext-protocol/text-input.c
 +#include <stdint.h>
 +#include <wlr/util/log.h>
  #include <wlr/types/wlr_xdg_shell.h>
-+
+ 
 +static bool valid_utf8(const char *text) {
 +	const unsigned char *s = (const unsigned char *)text;
 +	while (*s) {
@@ -431,10 +408,11 @@ diff --git a/src/ext-protocol/text-input.c b/src/ext-protocol/text-input.c
 +	free(copy);
 +	return true; /* Queued to Wayland, not proof the application consumed it. */
 +}
- 
++
  Monitor *output_from_wlr_output(struct wlr_output *wlr_output) {
  	Monitor *m = NULL;
-@@ -86,7 +142,7 @@
+ 	wl_list_for_each(m, &server.monitors, link) {
+@@ -87,7 +143,7 @@ struct text_input *
  get_active_text_input(struct mango_input_method_relay *relay) {
  	struct text_input *text_input;
  
@@ -443,7 +421,7 @@ diff --git a/src/ext-protocol/text-input.c b/src/ext-protocol/text-input.c
  		return NULL;
  	}
  	wl_list_for_each(text_input, &relay->text_inputs, link) {
-@@ -118,7 +174,7 @@
+@@ -119,7 +175,7 @@ void update_text_inputs_focused_surface(
  		struct wlr_text_input_v3 *input = text_input->input;
  
  		struct wlr_surface *new_focused_surface;
@@ -452,7 +430,7 @@ diff --git a/src/ext-protocol/text-input.c b/src/ext-protocol/text-input.c
  			wl_resource_get_client(input->resource) ==
  				wl_resource_get_client(relay->focused_surface->resource)) {
  			new_focused_surface = relay->focused_surface;
-@@ -254,6 +310,7 @@
+@@ -255,6 +311,7 @@ void handle_keyboard_grab_destroy(struct wl_listener *listener, void *data) {
  	struct wlr_input_method_keyboard_grab_v2 *keyboard_grab =
  		relay->input_method->keyboard_grab;
  	wl_list_remove(&relay->keyboard_grab_destroy.link);
@@ -460,7 +438,7 @@ diff --git a/src/ext-protocol/text-input.c b/src/ext-protocol/text-input.c
  
  	if (keyboard_grab->keyboard) {
  		wlr_seat_keyboard_notify_modifiers(keyboard_grab->input_method->seat,
-@@ -267,6 +324,8 @@
+@@ -268,6 +325,8 @@ void handle_input_method_grab_keyboard(struct wl_listener *listener,
  		wl_container_of(listener, relay, input_method_grab_keyboard);
  	struct wlr_input_method_keyboard_grab_v2 *keyboard_grab = data;
  
@@ -469,7 +447,7 @@ diff --git a/src/ext-protocol/text-input.c b/src/ext-protocol/text-input.c
  	struct wlr_keyboard *active_keyboard = wlr_seat_get_keyboard(server.seat);
  
  	if (!is_keyboard_emulated_by_input_method(active_keyboard,
-@@ -286,6 +345,7 @@
+@@ -287,6 +346,7 @@ void handle_input_method_destroy(struct wl_listener *listener, void *data) {
  	wl_list_remove(&relay->input_method_grab_keyboard.link);
  	wl_list_remove(&relay->input_method_new_popup_surface.link);
  	wl_list_remove(&relay->input_method_destroy.link);
@@ -477,7 +455,7 @@ diff --git a/src/ext-protocol/text-input.c b/src/ext-protocol/text-input.c
  	relay->input_method = NULL;
  
  	update_text_inputs_focused_surface(relay);
-@@ -349,6 +409,9 @@
+@@ -350,6 +410,9 @@ void handle_new_input_method(struct wl_listener *listener, void *data) {
  	}
  
  	relay->input_method = input_method;
@@ -487,7 +465,7 @@ diff --git a/src/ext-protocol/text-input.c b/src/ext-protocol/text-input.c
  
  	relay->input_method_commit.notify = handle_input_method_commit;
  	wl_signal_add(&relay->input_method->events.commit,
-@@ -370,6 +433,8 @@
+@@ -371,6 +434,8 @@ void handle_new_input_method(struct wl_listener *listener, void *data) {
  
  	update_text_inputs_focused_surface(relay);
  	update_active_text_input(relay);
@@ -496,7 +474,7 @@ diff --git a/src/ext-protocol/text-input.c b/src/ext-protocol/text-input.c
  }
  void send_state_to_input_method(struct mango_input_method_relay *relay) {
  	struct wlr_input_method_v2 *input_method = relay->input_method;
-@@ -398,7 +463,7 @@
+@@ -399,7 +464,7 @@ void handle_text_input_enable(struct wl_listener *listener, void *data) {
  	struct mango_input_method_relay *relay = text_input->relay;
  
  	update_active_text_input(relay);
@@ -505,7 +483,7 @@ diff --git a/src/ext-protocol/text-input.c b/src/ext-protocol/text-input.c
  		update_popups_position(relay);
  		send_state_to_input_method(relay);
  	}
-@@ -416,7 +481,7 @@
+@@ -417,7 +482,7 @@ void handle_text_input_commit(struct wl_listener *listener, void *data) {
  		wl_container_of(listener, text_input, commit);
  	struct mango_input_method_relay *relay = text_input->relay;
  
@@ -514,7 +492,7 @@ diff --git a/src/ext-protocol/text-input.c b/src/ext-protocol/text-input.c
  		update_popups_position(relay);
  		send_state_to_input_method(relay);
  	}
-@@ -469,10 +534,23 @@
+@@ -470,10 +535,23 @@ void handle_focused_surface_destroy(struct wl_listener *listener, void *data) {
  	mango_im_relay_set_focus(relay, NULL);
  }
  
@@ -539,7 +517,7 @@ diff --git a/src/ext-protocol/text-input.c b/src/ext-protocol/text-input.c
  	wl_list_init(&relay->popups);
  	relay->popup_tree = wlr_scene_tree_create(&server.scene->tree);
  
-@@ -485,10 +563,17 @@
+@@ -486,10 +564,17 @@ struct mango_input_method_relay *mango_im_relay_create() {
  				  &relay->new_input_method);
  
  	relay->focused_surface_destroy.notify = handle_focused_surface_destroy;
@@ -557,17 +535,60 @@ diff --git a/src/ext-protocol/text-input.c b/src/ext-protocol/text-input.c
  	wl_list_remove(&relay->new_text_input.link);
  	wl_list_remove(&relay->new_input_method.link);
  	free(relay);
+diff --git a/src/input/tablet.c b/src/input/tablet.c
+index 6e318b8..de0d1dd 100644
+--- a/src/input/tablet.c
++++ b/src/input/tablet.c
+@@ -1,4 +1,5 @@
+ #include "mango/input/tablet.h"
++#include "anland_backend/anland.h"
+ #include "mango/common/input-event-codes.h"
+ #include "mango/common/log.h"
+ #include "mango/common/server.h"
+@@ -24,8 +25,9 @@ void tablet_create(struct wlr_input_device *device) {
+ 	}
+ 
+ 	struct libinput_device *device_handle = NULL;
+-	if (!wlr_input_device_is_libinput(device) ||
+-		!(device_handle = wlr_libinput_get_device_handle(device))) {
++    bool anland = mango_anland_tablet_is(wlr_tablet_from_input_device(device));
++    if (!anland && (!wlr_input_device_is_libinput(device) ||
++        !(device_handle = wlr_libinput_get_device_handle(device)))) {
+ 		free(tablet);
+ 		return;
+ 	}
+@@ -43,7 +45,9 @@ void tablet_create(struct wlr_input_device *device) {
+ 	tablet->destroy.notify = handle_tablet_destroy;
+ 	wl_signal_add(&tablet->device->events.destroy, &tablet->destroy);
+ 
+-	if (libinput_device_config_send_events_get_modes(device_handle)) {
++    if (anland) {
++		wlr_cursor_attach_input_device(server.cursor, device);
++    } else if (libinput_device_config_send_events_get_modes(device_handle)) {
+ 		libinput_device_config_send_events_set_mode(device_handle,
+ 													config.send_events_mode);
+ 		wlr_cursor_attach_input_device(server.cursor, device);
+@@ -51,6 +55,9 @@ void tablet_create(struct wlr_input_device *device) {
+ 
+ 	wl_list_insert(&server.tablets, &tablet->link);
+ 
++    /* Android pens have no libinput group or companion pad. */
++    if (anland) return;
++
+ 	/* Search for a sibling tablet pad */
+ 	struct libinput_device_group *group = libinput_device_get_device_group(
+ 		wlr_libinput_get_device_handle(device));
 diff --git a/src/input/touch.c b/src/input/touch.c
-index 11ac8798..9966dd4a 100644
+index 6f4bbc1..d799cbe 100644
 --- a/src/input/touch.c
 +++ b/src/input/touch.c
-@@ -1,11 +1,13 @@
+@@ -1,4 +1,5 @@
  #include "mango/input/touch.h"
 +#include "anland_backend/anland.h"
  #include "mango/common/input-event-codes.h"
  #include "mango/common/log.h"
  #include "mango/common/server.h"
- #include "mango/common/util.h"
+@@ -6,6 +7,7 @@
  #include "mango/input/pointer.h"
  #include "mango/ipc/ipc.h"
  #include "mango/manage/client.h"
@@ -670,7 +691,7 @@ index 11ac8798..9966dd4a 100644
  
  		wl_list_remove(&point->link);
  		free(point);
-@@ -328,6 +372,8 @@ void handle_cursor_touch_cancel(struct wl_listener *listener, void *data) {
+@@ -335,6 +379,8 @@ void handle_cursor_touch_cancel(struct wl_listener *listener, void *data) {
  			simulating_pointer_from_touch = false;
  			pointer_touch_id = -1;
  		}
@@ -679,7 +700,7 @@ index 11ac8798..9966dd4a 100644
  
  		wl_list_remove(&point->link);
  		free(point);
-@@ -353,6 +399,7 @@ void touch_finish_all(void) {
+@@ -360,6 +406,7 @@ void touch_finish_all(void) {
  		touch_emulate_button(BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED, 0);
  	simulating_pointer_from_touch = false;
  	pointer_touch_id = -1;
@@ -688,7 +709,7 @@ index 11ac8798..9966dd4a 100644
  	wl_list_for_each_safe(point, tmp, &server.touch_points, link) {
  		if (point->touch_protocol && point->surface)
 diff --git a/src/main.c b/src/main.c
-index 6c207b97..dabf0761 100644
+index 5f08dc7..bafc2a8 100644
 --- a/src/main.c
 +++ b/src/main.c
 @@ -1,6 +1,7 @@
@@ -697,9 +718,9 @@ index 6c207b97..dabf0761 100644
   */
 +#include "anland_backend/anland.h"
  #include "mango/animation/common.h"
+ #include "mango/common/input-event-codes.h"
  #include "mango/common/log.h"
- #include "mango/common/server.h"
-@@ -251,11 +252,23 @@ static char *env_vars[] = {
+@@ -292,11 +293,23 @@ static char *env_vars[] = {
  	NULL,
  };
  
@@ -725,7 +746,7 @@ index 6c207b97..dabf0761 100644
  		return;
  	}
  
-@@ -296,10 +309,10 @@ cleanup:
+@@ -337,10 +350,10 @@ cleanup:
  }
  
  void unset_activation_env(void) {
@@ -738,7 +759,7 @@ index 6c207b97..dabf0761 100644
  		return;
  	}
  
-@@ -479,17 +492,26 @@ void setup(void) {
+@@ -515,17 +528,26 @@ void setup(void) {
  	 * doesn't meet your needs. The backend uses the renderer, for example,
  	 * to fall back to software cursors if the backend does not support
  	 * hardware cursors (some older GPUs don't). */
@@ -776,7 +797,7 @@ index 6c207b97..dabf0761 100644
  	/* Initialize the scene graph used to lay out windows */
  	server.scene = wlr_scene_create();
 diff --git a/src/manage/monitor.c b/src/manage/monitor.c
-index cc59fc9e..2f42e786 100644
+index 20e0337..46ad396 100644
 --- a/src/manage/monitor.c
 +++ b/src/manage/monitor.c
 @@ -1,4 +1,5 @@
@@ -785,7 +806,7 @@ index cc59fc9e..2f42e786 100644
  #include "mango/animation/client.h"
  #include "mango/animation/common.h"
  #include "mango/animation/layer.h"
-@@ -372,6 +373,15 @@ bool mango_scene_output_commit(struct wlr_scene_output *scene_output,
+@@ -420,6 +421,15 @@ bool mango_scene_output_commit(struct wlr_scene_output *scene_output,
  	struct wlr_scene_output_state_options opts = {0};
  	if (m->icc_transform && !has_img_desc)
  		opts.color_transform = m->icc_transform;
@@ -801,7 +822,7 @@ index cc59fc9e..2f42e786 100644
  	if (!wlr_scene_output_build_state(scene_output, state, &opts))
  		return false;
  
-@@ -748,7 +758,7 @@ void handle_new_output(struct wl_listener *listener, void *data) {
+@@ -809,7 +819,7 @@ void handle_new_output(struct wl_listener *listener, void *data) {
  		(state.committed & WLR_OUTPUT_STATE_IMAGE_DESCRIPTION) ||
  		wlr_output->image_description != NULL;
  	struct wlr_scene_output_state_options opts = {
@@ -810,23 +831,3 @@ index cc59fc9e..2f42e786 100644
  		.color_transform = NULL,
  	};
  	if (m->icc_transform && !has_img_desc)
-diff --git a/src/input/tablet.c b/src/input/tablet.c
---- a/src/input/tablet.c
-+++ b/src/input/tablet.c
-@@ -1,0 +2 @@
-+#include "anland_backend/anland.h"
-@@ -27,2 +28,3 @@
--	if (!wlr_input_device_is_libinput(device) ||
--		!(device_handle = wlr_libinput_get_device_handle(device))) {
-+    bool anland = mango_anland_tablet_is(wlr_tablet_from_input_device(device));
-+    if (!anland && (!wlr_input_device_is_libinput(device) ||
-+        !(device_handle = wlr_libinput_get_device_handle(device)))) {
-@@ -46 +48,3 @@
--	if (libinput_device_config_send_events_get_modes(device_handle)) {
-+    if (anland) {
-+		wlr_cursor_attach_input_device(server.cursor, device);
-+    } else if (libinput_device_config_send_events_get_modes(device_handle)) {
-@@ -52,0 +57,3 @@
-+
-+    /* Android pens have no libinput group or companion pad. */
-+    if (anland) return;

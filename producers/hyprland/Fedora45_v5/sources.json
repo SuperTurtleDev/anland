@@ -3,24 +3,70 @@
   "private_prefix": "/usr/lib64/hyprland-anland",
   "public_linkage": "built-in-once-in-private-aquamarine",
   "sources": {
-    "hyprwayland-scanner": { "url": "https://github.com/hyprwm/hyprwayland-scanner.git" },
-    "hyprland-protocols": { "url": "https://github.com/hyprwm/hyprland-protocols.git" },
-    "hyprutils": { "url": "https://github.com/hyprwm/hyprutils.git", "revision": "a2dbd8a4cc51f7cbe4224732668392bb1aa79df2" },
-    "hyprlang": { "url": "https://github.com/hyprwm/hyprlang.git" },
-    "hyprgraphics": { "url": "https://github.com/hyprwm/hyprgraphics.git" },
-    "aquamarine": { "url": "https://github.com/hyprwm/aquamarine.git", "revision": "f31c47a1b9d300847d8fc3108ad959448103dfc1" },
-    "hyprland": { "url": "https://github.com/hyprwm/Hyprland.git", "revision": "39d7e209c79d451efab1b21151d5938289da838d" },
-    "hyprwire": { "url": "https://github.com/hyprwm/hyprwire.git" },
-    "hyprcursor": { "url": "https://github.com/hyprwm/hyprcursor.git" },
-    "glaze": { "url": "https://github.com/stephenberry/glaze.git", "revision": "b518eec7a22e56ffa238b072c07f47efa7cea97f" }
+    "hyprwayland-scanner": {
+      "url": "https://github.com/hyprwm/hyprwayland-scanner.git",
+      "revision": "62e62c1ca23da17612c6890d4ad2064f575643db"
+    },
+    "hyprland-protocols": {
+      "url": "https://github.com/hyprwm/hyprland-protocols.git",
+      "revision": "cd1aba6bd78775825eb230b3a4274c48b6705eb7"
+    },
+    "hyprutils": {
+      "url": "https://github.com/hyprwm/hyprutils.git",
+      "revision": "73d41c6ad7ca5a13b059ac31980731afbfc825a3",
+      "version": "0.14.4"
+    },
+    "hyprlang": {
+      "url": "https://github.com/hyprwm/hyprlang.git",
+      "revision": "9508458be316a0d70d37ebed1ab725ccd10411ff"
+    },
+    "hyprgraphics": {
+      "url": "https://github.com/hyprwm/hyprgraphics.git",
+      "revision": "ade4ef0a887d2740efb9c9af2ddb175633365e1b"
+    },
+    "aquamarine": {
+      "url": "https://github.com/hyprwm/aquamarine.git",
+      "revision": "b77d67648336223a6c8fb88844ae316e7b72b574",
+      "version": "0.16.0"
+    },
+    "hyprland": {
+      "url": "https://github.com/hyprwm/Hyprland.git",
+      "revision": "11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947",
+      "version": "0.57.2"
+    },
+    "hyprwire": {
+      "url": "https://github.com/hyprwm/hyprwire.git",
+      "revision": "a546e42d45e161682f729ebf52375bd4800d7041"
+    },
+    "hyprcursor": {
+      "url": "https://github.com/hyprwm/hyprcursor.git",
+      "revision": "2dda8586322cfc7c03532687de248ee851a49738"
+    },
+    "glaze": {
+      "url": "https://github.com/stephenberry/glaze.git",
+      "revision": "b518eec7a22e56ffa238b072c07f47efa7cea97f"
+    }
   },
   "plugins": {
-    "hyprgrass": { "url": "https://github.com/horriblename/hyprgrass.git", "revision": "a8979156cd87e7c58d126ac0437cae498a5b2d18" },
-    "wf-touch": { "url": "https://github.com/WayfireWM/wf-touch.git", "revision": "8974eb0f6a65464b63dd03b842795cb441fb6403" }
+    "hyprgrass": {
+      "url": "https://github.com/horriblename/hyprgrass.git",
+      "revision": "8ca1af717d5b4ea1215a781df52bcef02d7b15e6"
+    },
+    "wf-touch": {
+      "url": "https://github.com/WayfireWM/wf-touch.git",
+      "revision": "8974eb0f6a65464b63dd03b842795cb441fb6403"
+    }
   },
   "patches": {
     "aquamarine.patch": "da8f1577eb2a8d3907119b61b1c45104a6fe04f0297a82f2dec120071207df01",
-    "hyprland.patch": "f82226064ce024754088a9374cc114631939cde6586a999d49188c18a568a4cc",
-    "hyprgrass.patch": "c8c7c8580162e3d27dcadb62eb0fa4d20ee032d996b539df4078a56c0d700ab4"
+    "hyprland.patch": "689260f263d6187fe0686085263db761242b794f8a43b91a4bd71bb82e9b3508",
+    "hyprgrass.patch": "146abb11e457fbef0aebcd08192f638ef477a2c9fe924730cba2f1f370aa31cd"
+  },
+  "build_dependencies": {
+    "wayland-protocols": {
+      "version": "1.50",
+      "url": "https://deb.debian.org/debian/pool/main/w/wayland-protocols/wayland-protocols_1.50.orig.tar.xz",
+      "sha256": "4460c20cfcf68b994a5ee206ed15fc19ad312f16c96075186e83b0e3f4aa48a5"
+    }
   }
 }

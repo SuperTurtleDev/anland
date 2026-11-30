@@ -60,4 +60,4 @@ with tempfile.TemporaryDirectory(prefix='anland-hyprland-hdr-gain-') as d:
     cpp.write_text(header+'\n'+ints+(here/'native_hdr_gain.cpp').read_text())
     flags=subprocess.check_output(['pkg-config','--cflags','--libs','egl','glesv2'],text=True).split()
     subprocess.run(['c++','-std=c++20','-O2','-Wall','-Wextra','-Werror','-I'+str(here),str(cpp),'-o',str(binary),*flags],check=True)
-    subprocess.run([str(binary)],env=dict(os.environ,EGL_PLATFORM='surfaceless',LIBGL_ALWAYS_SOFTWARE='1'),check=True)
+    subprocess.run([str(binary)],env=dict(os.environ,EGL_PLATFORM='surfaceless',LIBGL_ALWAYS_SOFTWARE=os.environ.get('LIBGL_ALWAYS_SOFTWARE','1')),check=True)

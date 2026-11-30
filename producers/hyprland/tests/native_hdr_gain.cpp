@@ -35,7 +35,7 @@ int main() {
     EGLDisplay d = platform(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr);
     check(eglInitialize(d, nullptr, nullptr), "EGL initialized");
     EGLConfig config; EGLint n;
-    EGLint attrs[] = {EGL_RENDERABLE_TYPE,EGL_OPENGL_ES3_BIT,EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_NONE};
+    EGLint attrs[] = {EGL_RENDERABLE_TYPE,EGL_OPENGL_ES3_BIT,EGL_SURFACE_TYPE,0,EGL_NONE};
     check(eglChooseConfig(d,attrs,&config,1,&n) && n, "GLES3 config");
     eglBindAPI(EGL_OPENGL_ES_API);
     EGLint ca[] = {EGL_CONTEXT_CLIENT_VERSION,3,EGL_NONE};

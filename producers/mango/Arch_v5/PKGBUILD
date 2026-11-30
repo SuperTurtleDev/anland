@@ -1,6 +1,6 @@
 # Run build.sh to resolve the checked local input archive.
 pkgname=mango-anland
-pkgver=0.17.5
+pkgver=0.19.6
 pkgrel=1
 pkgdesc='Mango compositor with Anland v5 and private patched wlroots/SceneFX'
 arch=(aarch64)
@@ -14,7 +14,7 @@ makedepends=(base-devel patchelf cmake meson ninja pkgconf python git 'wayland-p
 optdepends=('mangobar: panel' 'xdg-desktop-portal-wlr: desktop portal')
 backup=(etc/mango-anland/config.conf)
 source=(
-    'mango::git+https://github.com/DreamMaoMao/mango.git'
+    'mango::git+https://github.com/DreamMaoMao/mango.git#commit=c67213ce117d33c8d2c40b2550ae844e0fecaf65'
     'wlroots::git+https://gitlab.freedesktop.org/wlroots/wlroots.git#commit=d783533489e1f75d6886c2ab5c5960090ef268f8'
     'scenefx::git+https://github.com/wlrfx/scenefx.git#commit=37ccd723bef49e6891156ffafce8f549f01446cc'
     'anland-inputs.tar.gz'

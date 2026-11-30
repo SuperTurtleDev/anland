@@ -3,8 +3,8 @@
 # Aquamarine is renamed, so system Aquamarine and its consumers stay intact.
 pkgbase=hyprland-anland
 pkgname=(hyprland-anland hyprpm-anland)
-pkgver=0.57.0
-pkgrel=4.1
+pkgver=0.57.2
+pkgrel=1
 pkgdesc='Hyprland with Anland v5, Arch Linux ARM runtime and plugin SDK layout'
 arch=(aarch64)
 url=https://github.com/hyprwm/Hyprland
@@ -34,8 +34,8 @@ optdepends=('hyprpm-anland: build and install plugins with the matching SDK'
     'xdg-desktop-portal-hyprland: xdg-desktop-portal backend for hyprland'
     'polkit: authentication')
 source=(
- 'hyprland::git+https://github.com/hyprwm/Hyprland.git#commit=0aa6745f705f2c4b0a5004eb019ef76e5bbdb426'
- 'aquamarine::git+https://github.com/hyprwm/aquamarine.git#commit=f31c47a1b9d300847d8fc3108ad959448103dfc1'
+ 'hyprland::git+https://github.com/hyprwm/Hyprland.git#commit=11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947'
+ 'aquamarine::git+https://github.com/hyprwm/aquamarine.git#commit=b77d67648336223a6c8fb88844ae316e7b72b574'
  'hyprgrass::git+https://github.com/horriblename/hyprgrass.git#commit=8ca1af717d5b4ea1215a781df52bcef02d7b15e6'
  'wf-touch::git+https://github.com/WayfireWM/wf-touch.git#commit=8974eb0f6a65464b63dd03b842795cb441fb6403'
  'udis86::git+https://github.com/canihavesomecoffee/udis86.git#commit=5336633af70f3917760a6d441ff02d93477b0c86'

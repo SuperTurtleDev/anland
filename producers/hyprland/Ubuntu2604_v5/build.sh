@@ -9,10 +9,12 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$ROOT/producers/common/latest-source.sh"
+source "$ROOT/producers/hyprland/build-dependencies.sh"
 BACKEND="$SCRIPT_DIR/../anland_backend"
 WORKDIR="${WORKDIR:-${XDG_CACHE_HOME:-$HOME/.cache}/anland-hyprland-ubuntu2604}"
 JOBS="${JOBS:-4}"
 SYSROOT="$WORKDIR/sysroot"
+TOOLS="$WORKDIR/tools"
 ARTIFACTS_DIR=${ARTIFACTS_DIR:-$SCRIPT_DIR/artifacts}
 ARTIFACTS="$ARTIFACTS_DIR"
 [ "$(id -u)" -eq 0 ] && SUDO="" || SUDO="sudo"
@@ -54,8 +56,7 @@ ubuntu_dependencies() {
     run sudo apt-get install -y --no-install-recommends "${build_deps[@]}"
     # Only source packages come from Debian; every binary is built on Ubuntu.
     run sudo apt-get install -y --no-install-recommends debian-archive-keyring
-    printf '%s\n' 'deb-src [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian trixie-backports main' |
-        sudo tee /etc/apt/sources.list.d/anland-hyprland-sources.list >/dev/null || die 'cannot configure compatible source packages'
+    prepare_source_repositories
     run sudo apt-get update
     run sudo apt-get build-dep -y --no-install-recommends xwayland
 }
@@ -76,7 +77,7 @@ find_patch() {
     die "$name.patch not found (set ${name^^}_PATCH)"
 }
 build_env() {
-    env PKG_CONFIG_PATH="$LIBDIR/pkgconfig" CMAKE_PREFIX_PATH="$SYSROOT/usr" \
+    env PKG_CONFIG_PATH="$TOOLS/share/pkgconfig:$TOOLS/lib/pkgconfig:$LIBDIR/pkgconfig" CMAKE_PREFIX_PATH="$TOOLS:$SYSROOT/usr" \
         LD_LIBRARY_PATH="$LIBDIR" "$@"
 }
 
@@ -88,6 +89,8 @@ import hashlib, json, pathlib, sys
 lock_path, root, backend, name, patch = sys.argv[1:]
 lock = json.loads(pathlib.Path(lock_path).read_text())
 h = hashlib.sha256()
+h.update(json.dumps(lock.get('build_dependencies', {}), sort_keys=True).encode())
+h.update((pathlib.Path(root) / 'producers/hyprland/build-dependencies.sh').read_bytes())
 entry = lock['plugins'] if name in lock['plugins'] else lock['sources']
 h.update(json.dumps(entry[name] if name != 'xwayland' else lock['xwayland'], sort_keys=True).encode())
 if name == 'hyprgrass':
@@ -116,6 +119,17 @@ reuse_source() {
 
 declare -A directory version runtime source_tree plugin patch_file build_dir
 declare -a PROJECTS=(hyprutils hyprlang hyprgraphics aquamarine hyprland) packages=()
+prepare_source_repositories() {
+    [[ ${ANLAND_OFFLINE:-0} != 1 ]] || return 0
+    local suite keyring
+    {
+        for suite in trixie-backports sid; do
+            keyring=$(hyprland_debian_archive_keyring "$suite") || return 1
+            printf 'deb-src [signed-by=%s] https://deb.debian.org/debian %s main\n' "$keyring" "$suite"
+        done
+    } | $SUDO tee /etc/apt/sources.list.d/anland-hyprland-sources.list >/dev/null || die 'cannot configure locked source suites'
+}
+
 fetch_sources() {
     local kind name a b result tree source_version
     run mkdir -p "$WORKDIR/downloads" "$WORKDIR/src" "$ARTIFACTS"
@@ -136,10 +150,11 @@ PY
     done
     while IFS=$'\t' read -r kind name a b; do
         if [[ $kind == source ]]; then
-            local extra requested_version
+            local extra requested_version requested_suite
             extra=$(source_identity "$name" "${patch_file[$name]:-}") || die "source identity: $name"
             requested_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sources"][sys.argv[2]].get("version", ""))' "$SCRIPT_DIR/sources.json" "$name") || die "source version: $name"
-            result=$(anland_prepare_latest_apt_source "$name" "$WORKDIR" "" "${ANLAND_OFFLINE:-0}" "$extra" trixie-backports "$requested_version") || die "cannot fetch compatible source: $name"
+            requested_suite=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sources"][sys.argv[2]]["suite"])' "$SCRIPT_DIR/sources.json" "$name") || die "source suite: $name"
+            result=$(anland_prepare_latest_apt_source "$name" "$WORKDIR" "" "${ANLAND_OFFLINE:-0}" "$extra" "$requested_suite" "$requested_version") || die "cannot fetch compatible source: $name"
             IFS=$'\t' read -r tree source_version <<< "$result"
             source_tree[$name]=$tree; version[$name]=$source_version; runtime[$name]=$a
         else
@@ -158,6 +173,7 @@ PY
     done
     input_set=$(printf '%s' "$input_set" | sha256sum | awk '{print $1}') || die 'source set identity'
     SYSROOT="$WORKDIR/sysroot-$input_set"
+    TOOLS="$WORKDIR/tools-$input_set"
     LIBDIR="$SYSROOT/usr/lib/$ARCH"
 }
 verify_patch() {
@@ -186,6 +202,10 @@ prepare_source() {
         run cp "${patch_file[$name]}" "$tree/debian/patches/anland-$name.patch"
         printf '\nanland-%s.patch\n' "$name" >> "$tree/debian/patches/series" || die 'cannot update patch series'
         (cd "$tree" && QUILT_PATCHES=debian/patches quilt push --fuzz=2 -a) || die "quilt: $name"
+    fi
+    if [ "$name" = hyprland ]; then
+        # The patched compositor and its matching plugin both use native Lua 5.4.
+        run sed -i 's/liblua5[.]5-dev/liblua5.4-dev/g' "$tree/debian/control"
     fi
     { printf '%s (%s+anland5) UNRELEASED; urgency=medium\n\n  * Anland v5 backend.\n\n -- Anland <build@localhost>  Wed, 07 Oct 2026 00:00:00 +0000\n\n' "$name" "${version[$name]}"
       cat "$tree/debian/changelog"; } > "$tree/debian/changelog.new" || die 'cannot write changelog'
@@ -250,10 +270,10 @@ build_hyprgrass() {
         "${build_dir[hyprland]}/hyprland.pc" > "$pc/hyprland.pc"
     local -a opts=()
     [ ! -f "$folder/meson-private/coredata.dat" ] || opts+=(--reconfigure)
-    run build_env env PKG_CONFIG_PATH="$pc:$LIBDIR/pkgconfig" CXXFLAGS="-I$SYSROOT/usr/include" \
+    run build_env env PKG_CONFIG_PATH="$pc:$TOOLS/share/pkgconfig:$TOOLS/lib/pkgconfig:$LIBDIR/pkgconfig" CXXFLAGS="-I$SYSROOT/usr/include" \
         meson setup "${opts[@]}" "$folder" "$tree" --prefix=/usr \
         "--libdir=lib/$ARCH/hyprland/plugins" --wrap-mode=nodownload -Dtests=disabled
-    run build_env env PKG_CONFIG_PATH="$pc:$LIBDIR/pkgconfig" CXXFLAGS="-I$SYSROOT/usr/include" \
+    run build_env env PKG_CONFIG_PATH="$pc:$TOOLS/share/pkgconfig:$TOOLS/lib/pkgconfig:$LIBDIR/pkgconfig" CXXFLAGS="-I$SYSROOT/usr/include" \
         meson compile -C "$folder" -j "$JOBS"
 }
 package_deb() {
@@ -263,7 +283,9 @@ package_deb() {
     log "Package $name"
     : > "$tree/debian/shlibs.local" || die 'cannot write shlibs.local'
     for dep in hyprutils hyprlang hyprgraphics aquamarine; do
-        case "$dep" in hyprutils) soname=12 ;; hyprlang) soname=2 ;; hyprgraphics) soname=4 ;; aquamarine) soname=14 ;; esac
+        soname=$(readelf -d "$LIBDIR/lib$dep.so" | sed -n "s/.*(SONAME).*\\[lib$dep[.]so[.]\\([0-9][0-9]*\\)\\].*/\\1/p") || die "cannot read $dep SONAME"
+        [[ $soname =~ ^[0-9]+$ ]] || die "invalid $dep SONAME"
+        [[ ${runtime[$dep]} == "lib$dep$soname" ]] || die "runtime package and SONAME differ: $dep"
         printf 'lib%s %s %s (= %s+anland5)\n' "$dep" "$soname" "${runtime[$dep]}" "${version[$dep]}" \
             >> "$tree/debian/shlibs.local" || die 'cannot write shlibs.local'
     done
@@ -373,7 +395,10 @@ main() {
     flock -n 8 || die 'another build owns WORKDIR'
     exec 9>"$ARTIFACTS/.build.lock" || die 'cannot open artifact lock'
     flock -n 9 || die 'another build owns artifacts'
+    prepare_source_repositories
     fetch_sources
+    run hyprland_prepare_protocols "$SCRIPT_DIR/sources.json" "$WORKDIR" "$TOOLS" "${ANLAND_OFFLINE:-0}" "$JOBS"
+    run hyprland_prepare_protocols "$SCRIPT_DIR/sources.json" "$WORKDIR" "$TOOLS" "${ANLAND_OFFLINE:-0}" "$JOBS" hyprland-protocols
     local name file
     for name in "${PROJECTS[@]}"; do prepare_source "$name"; cmake_build "$name"; done
     build_hyprgrass
@@ -387,5 +412,5 @@ main() {
     fi
     log "Done. Packages: $ARTIFACTS"
 }
-build_deps=(build-essential cmake meson ninja-build pkgconf ccache python3 curl ca-certificates git dpkg-dev debhelper fakeroot quilt patch xz-utils unzip zip file binutils libpipewire-0.3-dev cpio gettext xxd hwdata hyprwayland-scanner hyprland-protocols hyprwire-scanner libhyprcursor-dev libhyprwire-dev libcairo2-dev libdrm-dev libxkbcommon-dev libegl-dev libopengl-dev libgbm-dev libgles-dev libglaze-dev glslang-dev glslang-tools libinput-dev liblcms2-dev liblua5.4-dev libmuparser-dev libpango1.0-dev libpixman-1-dev libre2-dev libseat-dev libtomlplusplus-dev libudev-dev libudis86-dev libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-xfixes0-dev libxcb-icccm4-dev libxcb-composite0-dev libxcb-res0-dev libxcb-errors-dev libssl-dev libxcursor-dev libjpeg-dev libwebp-dev libmagic-dev libspng-dev librsvg2-dev libjxl-dev libheif-dev libdisplay-info-dev libglm-dev libevdev-dev wayland-protocols xwayland)
+build_deps=(build-essential cmake meson ninja-build pkgconf ccache python3 curl ca-certificates git dpkg-dev debhelper fakeroot quilt patch xz-utils unzip zip file binutils libpipewire-0.3-dev cpio gettext xxd hwdata hyprwayland-scanner hyprland-protocols hyprwire-scanner libhyprcursor-dev libhyprwire-dev libcairo2-dev libdrm-dev libxkbcommon-dev libegl-dev libopengl-dev libgbm-dev libgles-dev libglaze-dev glslang-dev glslang-tools libinput-dev liblcms2-dev libcanberra-dev libeis-dev libsdbus-c++-dev liblua5.4-dev libmuparser-dev libpango1.0-dev libpixman-1-dev libre2-dev libseat-dev libtomlplusplus-dev libudev-dev libudis86-dev libwayland-dev libxcb1-dev libxcb-render0-dev libxcb-xfixes0-dev libxcb-icccm4-dev libxcb-composite0-dev libxcb-res0-dev libxcb-errors-dev libssl-dev libxcursor-dev libjpeg-dev libwebp-dev libmagic-dev libspng-dev librsvg2-dev libjxl-dev libheif-dev libdisplay-info-dev libglm-dev libevdev-dev wayland-protocols xwayland)
 main "$@"

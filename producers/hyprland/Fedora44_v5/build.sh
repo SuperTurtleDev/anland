@@ -33,6 +33,7 @@ fedora_initialize() {
     ROOT=$(cd -- "$SCRIPT_DIR/../../.." && pwd -P) || fedora_die 'repository root'
     source "$ROOT/producers/common/fedora-latest-srpm.sh" || fedora_die 'cannot load shared Fedora build functions'
     source "$ROOT/producers/common/latest-source.sh"
+    source "$ROOT/producers/hyprland/build-dependencies.sh"
     WORKDIR=$(realpath -m -- "${WORKDIR:-${XDG_CACHE_HOME:-$HOME/.cache}/anland-$1-fedora${FEDORA_RELEASE}}") || fedora_die 'cache path'
     ARTIFACTS_DIR=$(realpath -m -- "${ARTIFACTS_DIR:-${ARTIFACTS:-$SCRIPT_DIR/artifacts}}") || fedora_die 'artifact path'
     [[ $WORKDIR != / && $WORKDIR != "$HOME" && $WORKDIR != "$ROOT" && $WORKDIR != "$ROOT/"* ]] || fedora_die 'WORKDIR must be a separate cache'
@@ -52,7 +53,7 @@ import hashlib, pathlib, sys
 root, recipe = map(pathlib.Path, sys.argv[1:])
 h = hashlib.sha256()
 paths = [recipe/'build.sh', root/'producers/common/fedora-latest-srpm.sh',
-         root/'producers/common/latest-source.sh']
+         root/'producers/common/latest-source.sh', root/'producers/hyprland/build-dependencies.sh']
 for folder in (recipe, recipe.parent/'anland_backend', root/'libdisplay_producer', root/'common'):
     paths += [p for p in folder.rglob('*') if p.is_file() and 'artifacts' not in p.parts]
 for p in sorted(set(paths)):
@@ -200,7 +201,7 @@ fedora_dependencies pipewire-devel cairo-devel pango-devel libdrm-devel libxkbco
     libglvnd-devel mesa-libgbm-devel libinput-devel libseat-devel libdisplay-info-devel systemd-devel \
     libxcb-devel xcb-util-wm-devel xcb-util-errors-devel libXcursor-devel libXcomposite-devel \
     libXfixes-devel libXrender-devel libX11-devel wayland-devel wayland-protocols-devel \
-    libevdev-devel libei-devel lcms2-devel lua-devel muParser-devel pixman-devel re2-devel \
+    libevdev-devel libei-devel libeis-devel libcanberra-devel sdbus-cpp-devel lcms2-devel lua-devel muParser-devel pixman-devel re2-devel readline-devel \
     tomlplusplus-devel openssl-devel udis86-devel hwdata-devel \
     glslang-devel glm-devel libjpeg-turbo-devel libwebp-devel file-devel libspng-devel \
     librsvg2-devel libjxl-devel libheif-devel libzip-devel patchelf pugixml-devel xxd
@@ -266,6 +267,7 @@ fedora_run mkdir -p "$STAGE" "$TOOLS"
 export PATH="$TOOLS/bin:$STAGE$PREFIX/bin:$PATH"
 export PKG_CONFIG_PATH="$TOOLS/lib/pkgconfig:$TOOLS/share/pkgconfig:$STAGE$PREFIX/lib/pkgconfig:$STAGE$PREFIX/share/pkgconfig"
 export CMAKE_PREFIX_PATH="$TOOLS:$STAGE$PREFIX" LD_LIBRARY_PATH="$STAGE$PREFIX/lib"
+fedora_run hyprland_prepare_protocols "$SCRIPT_DIR/sources.json" "$WORKDIR" "$TOOLS" "$ANLAND_OFFLINE" "$JOBS"
 # The source export has no .git directory, so pass the current upstream identity to CMake.
 export GIT_COMMIT_HASH=${upstream_commits[hyprland]} GIT_TAG="git.${upstream_commits[hyprland]:0:12}"
 # Build the current scanner as a private host tool, outside the runtime and SDK stages.
@@ -282,7 +284,7 @@ fedora_run cmake -S "$SOURCE_ROOT/hyprland-protocols" -B "$BUILD_ROOT/hyprland-p
     -DCMAKE_INSTALL_PREFIX="$TOOLS" -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_DATADIR=share
 fedora_run cmake --build "$BUILD_ROOT/hyprland-protocols" --parallel "$JOBS"
 fedora_run cmake --install "$BUILD_ROOT/hyprland-protocols"
-fedora_run pkg-config --atleast-version=0.6.4 hyprland-protocols
+fedora_run pkg-config --atleast-version=0.8.0 hyprland-protocols
 [[ $(pkg-config --variable=pkgdatadir hyprland-protocols) -ef "$TOOLS/share/hyprland-protocols" ]] || fedora_die 'current protocol data is not first in pkg-config'
 printf 'FEDORA%s_BUILD_DATA hyprland-protocols %s (%s)\n' "$FEDORA_RELEASE" "$(pkg-config --modversion hyprland-protocols)" "$TOOLS/share/hyprland-protocols"
 stage_pc() {
