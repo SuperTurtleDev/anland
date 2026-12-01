@@ -9,6 +9,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$ROOT/producers/common/latest-source.sh"
+source "$ROOT/producers/hyprland/build-dependencies.sh"
 BACKEND="$SCRIPT_DIR/../anland_backend"
 WORKDIR="${WORKDIR:-${XDG_CACHE_HOME:-$HOME/.cache}/anland-hyprland}"
 JOBS="${JOBS:-4}"
@@ -39,7 +40,7 @@ find_patch() {
     die "$name.patch not found (set ${name^^}_PATCH)"
 }
 build_env() {
-    env PKG_CONFIG_PATH="$LIBDIR/pkgconfig" CMAKE_PREFIX_PATH="$SYSROOT/usr" \
+    env PKG_CONFIG_PATH="$TOOLS/share/pkgconfig:$TOOLS/lib/pkgconfig:$LIBDIR/pkgconfig" CMAKE_PREFIX_PATH="$TOOLS:$SYSROOT/usr" \
         LD_LIBRARY_PATH="$LIBDIR" "$@"
 }
 
@@ -51,6 +52,8 @@ import hashlib, json, pathlib, sys
 lock_path, root, backend, name, patch = sys.argv[1:]
 lock = json.loads(pathlib.Path(lock_path).read_text())
 h = hashlib.sha256()
+h.update(json.dumps(lock.get('build_dependencies', {}), sort_keys=True).encode())
+h.update((pathlib.Path(root) / 'producers/hyprland/build-dependencies.sh').read_bytes())
 entry = lock['plugins'] if name in lock['plugins'] else lock['sources']
 h.update(json.dumps(entry[name] if name != 'xwayland' else lock['xwayland'], sort_keys=True).encode())
 if name == 'hyprgrass':
@@ -79,6 +82,33 @@ reuse_source() {
 
 declare -A directory version runtime source_tree plugin patch_file build_dir
 declare -a PROJECTS=(hyprutils hyprlang hyprgraphics aquamarine hyprland) packages=()
+prepare_source_repositories() {
+    [[ ${ANLAND_OFFLINE:-0} != 1 ]] || return 0
+    local suite keyring
+    {
+        for suite in trixie trixie-backports sid; do
+            keyring=$(hyprland_debian_archive_keyring "$suite") || return 1
+            printf 'deb-src [signed-by=%s] https://deb.debian.org/debian %s main\n' "$keyring" "$suite"
+            if [[ $suite == trixie-backports && ${ANLAND_WITH_DEPS:-0} == 1 ]]; then
+                printf 'deb [signed-by=%s] https://deb.debian.org/debian %s main\n' "$keyring" "$suite"
+            fi
+        done
+    } | $SUDO tee /etc/apt/sources.list.d/anland-hyprland-sources.list >/dev/null || die 'cannot configure locked source suites'
+}
+
+debian_dependencies() {
+    [[ ${ANLAND_WITH_DEPS:-0} == 1 ]] || return 0
+    [[ ${ANLAND_OFFLINE:-0} != 1 ]] || die 'dependency installation requires network'
+    run $SUDO apt-get update
+    run $SUDO apt-get build-dep -y --no-install-recommends -t trixie-backports \
+        hyprutils hyprlang hyprgraphics aquamarine hyprland
+    run $SUDO apt-get build-dep -y --no-install-recommends -t trixie xwayland
+    run $SUDO apt-get install -y --no-install-recommends cpio gettext xxd libpipewire-0.3-dev \
+        libglm-dev libcanberra-dev libeis-dev libsdbus-c++-dev meson ninja-build
+    run $SUDO apt-get install -y --no-install-recommends -t trixie-backports \
+        hyprwayland-scanner hyprland-protocols hyprwire-scanner libhyprwire-dev libglaze-dev
+}
+
 fetch_sources() {
     local kind name a b result tree source_version
     run mkdir -p "$WORKDIR/downloads" "$WORKDIR/src" "$ARTIFACTS"
@@ -99,10 +129,11 @@ PY
     done
     while IFS=$'\t' read -r kind name a b; do
         if [[ $kind == source ]]; then
-            local extra requested_version
+            local extra requested_version requested_suite
             extra=$(source_identity "$name" "${patch_file[$name]:-}") || die "source identity: $name"
             requested_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sources"][sys.argv[2]].get("version", ""))' "$SCRIPT_DIR/sources.json" "$name") || die "source version: $name"
-            result=$(anland_prepare_latest_apt_source "$name" "$WORKDIR" "" "${ANLAND_OFFLINE:-0}" "$extra" trixie-backports "$requested_version") || die "cannot fetch compatible source: $name"
+            requested_suite=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sources"][sys.argv[2]]["suite"])' "$SCRIPT_DIR/sources.json" "$name") || die "source suite: $name"
+            result=$(anland_prepare_latest_apt_source "$name" "$WORKDIR" "" "${ANLAND_OFFLINE:-0}" "$extra" "$requested_suite" "$requested_version") || die "cannot fetch compatible source: $name"
             IFS=$'\t' read -r tree source_version <<< "$result"
             source_tree[$name]=$tree; version[$name]=$source_version; runtime[$name]=$a
         else
@@ -121,6 +152,7 @@ PY
     done
     input_set=$(printf '%s' "$input_set" | sha256sum | awk '{print $1}') || die 'source set identity'
     SYSROOT="$WORKDIR/sysroot-$input_set"
+    TOOLS="$WORKDIR/tools-$input_set"
     LIBDIR="$SYSROOT/usr/lib/$ARCH"
 }
 verify_patch() {
@@ -150,6 +182,10 @@ prepare_source() {
         printf '\nanland-%s.patch\n' "$name" >> "$tree/debian/patches/series" || die 'cannot update patch series'
         (cd "$tree" && QUILT_PATCHES=debian/patches quilt push --fuzz=2 -a) || die "quilt: $name"
     fi
+    if [ "$name" = hyprland ]; then
+        # The patched compositor and its matching plugin both use native Lua 5.4.
+        run sed -i 's/liblua5[.]5-dev/liblua5.4-dev/g' "$tree/debian/control"
+    fi
     { printf '%s (%s+anland5) UNRELEASED; urgency=medium\n\n  * Anland v5 backend.\n\n -- Anland <build@localhost>  Wed, 07 Oct 2026 00:00:00 +0000\n\n' "$name" "${version[$name]}"
       cat "$tree/debian/changelog"; } > "$tree/debian/changelog.new" || die 'cannot write changelog'
     run mv "$tree/debian/changelog.new" "$tree/debian/changelog"
@@ -171,6 +207,11 @@ cmake_build() {
     fi
     if [ "$name" != hyprutils ]; then
         args+=("-DCMAKE_CXX_FLAGS=-I$SYSROOT/usr/include" "-Dpkgcfg_lib_deps_hyprutils=$LIBDIR/libhyprutils.so")
+    fi
+    if [ "$name" = aquamarine ] || [ "$name" = hyprland ]; then
+        # FindPkgConfig combines system and staged library directories; pin the
+        # backported library to match the libinput headers/version it detected.
+        args+=("-Dpkgcfg_lib_deps_input=$LIBDIR/libinput.so")
     fi
     if [ "$name" = hyprland ]; then
         args+=(-DBUILD_TESTING=OFF -DBUILD_HYPRTESTER=OFF -DNO_HYPRPM=OFF "-DCMAKE_INSTALL_INCLUDEDIR=include/$ARCH")
@@ -213,10 +254,10 @@ build_hyprgrass() {
         "${build_dir[hyprland]}/hyprland.pc" > "$pc/hyprland.pc"
     local -a opts=()
     [ ! -f "$folder/meson-private/coredata.dat" ] || opts+=(--reconfigure)
-    run build_env env PKG_CONFIG_PATH="$pc:$LIBDIR/pkgconfig" CXXFLAGS="-I$SYSROOT/usr/include" \
+    run build_env env PKG_CONFIG_PATH="$pc:$TOOLS/share/pkgconfig:$TOOLS/lib/pkgconfig:$LIBDIR/pkgconfig" CXXFLAGS="-I$SYSROOT/usr/include" \
         meson setup "${opts[@]}" "$folder" "$tree" --prefix=/usr \
         "--libdir=lib/$ARCH/hyprland/plugins" --wrap-mode=nodownload -Dtests=disabled
-    run build_env env PKG_CONFIG_PATH="$pc:$LIBDIR/pkgconfig" CXXFLAGS="-I$SYSROOT/usr/include" \
+    run build_env env PKG_CONFIG_PATH="$pc:$TOOLS/share/pkgconfig:$TOOLS/lib/pkgconfig:$LIBDIR/pkgconfig" CXXFLAGS="-I$SYSROOT/usr/include" \
         meson compile -C "$folder" -j "$JOBS"
 }
 package_deb() {
@@ -226,10 +267,13 @@ package_deb() {
     log "Package $name"
     : > "$tree/debian/shlibs.local" || die 'cannot write shlibs.local'
     for dep in hyprutils hyprlang hyprgraphics aquamarine; do
-        case "$dep" in hyprutils) soname=12 ;; hyprlang) soname=2 ;; hyprgraphics) soname=4 ;; aquamarine) soname=14 ;; esac
+        soname=$(readelf -d "$LIBDIR/lib$dep.so" | sed -n "s/.*(SONAME).*\\[lib$dep[.]so[.]\\([0-9][0-9]*\\)\\].*/\\1/p") || die "cannot read $dep SONAME"
+        [[ $soname =~ ^[0-9]+$ ]] || die "invalid $dep SONAME"
+        [[ ${runtime[$dep]} == "lib$dep$soname" ]] || die "runtime package and SONAME differ: $dep"
         printf 'lib%s %s %s (= %s+anland5)\n' "$dep" "$soname" "${runtime[$dep]}" "${version[$dep]}" \
             >> "$tree/debian/shlibs.local" || die 'cannot write shlibs.local'
     done
+    printf 'libinput 10 libinput10 (= %s)\n' "$HYPRLAND_LIBINPUT_VERSION" >> "$tree/debian/shlibs.local" || die 'cannot write libinput dependency'
     cat > "$tree/debian/rules" <<EOF
 #!/usr/bin/make -f
 include /usr/share/dpkg/architecture.mk
@@ -241,7 +285,7 @@ override_dh_auto_configure override_dh_auto_build override_dh_auto_test override
 override_dh_strip:
 	dh_strip --no-automatic-dbgsym
 override_dh_shlibdeps:
-	dh_shlibdeps -l$LIBDIR
+	dh_shlibdeps -l$LIBDIR -- -S$HYPRLAND_LIBINPUT_PACKAGE_DIR
 override_dh_auto_install:
 	DESTDIR=\$(CURDIR)/debian/tmp cmake --install ${build_dir[$name]}
 EOF
@@ -311,7 +355,7 @@ build_xwayland() {
     patch="$(find_patch xwayland "${XWAYLAND_PATCH:-}")" || die 'cannot select Xwayland patch'
     verify_patch xwayland "$patch"
     run mkdir -p "$out"
-    result=$(anland_prepare_latest_apt_source xwayland "$out" "$patch" "${ANLAND_OFFLINE:-0}") || die 'cannot prepare latest Debian Xwayland source'
+    result=$(anland_prepare_latest_apt_source xwayland "$out" "$patch" "${ANLAND_OFFLINE:-0}" "" trixie) || die 'cannot prepare latest Debian Xwayland source'
     IFS=$'\t' read -r tree version <<< "$result"
     # dpkg-buildpackage writes packages beside the prepared source tree.
     out=$(dirname -- "$tree") || die 'cannot resolve Xwayland output directory'
@@ -333,7 +377,11 @@ main() {
     flock -n 8 || die 'another build owns WORKDIR'
     exec 9>"$ARTIFACTS/.build.lock" || die 'cannot open artifact lock'
     flock -n 9 || die 'another build owns artifacts'
+    prepare_source_repositories
+    debian_dependencies
     fetch_sources
+    run hyprland_prepare_protocols "$SCRIPT_DIR/sources.json" "$WORKDIR" "$TOOLS" "${ANLAND_OFFLINE:-0}" "$JOBS"
+    run hyprland_prepare_deb_libinput "$SCRIPT_DIR/sources.json" "$WORKDIR" "$SYSROOT" "$ARTIFACTS" "${ANLAND_OFFLINE:-0}" "$JOBS"
     local name file
     for name in "${PROJECTS[@]}"; do prepare_source "$name"; cmake_build "$name"; done
     build_hyprgrass

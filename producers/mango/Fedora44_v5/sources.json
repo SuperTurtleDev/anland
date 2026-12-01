@@ -2,7 +2,9 @@
   "suite": "Fedora 44",
   "sources": {
     "mango": {
-      "url": "https://github.com/DreamMaoMao/mango.git"
+      "url": "https://github.com/DreamMaoMao/mango.git",
+      "revision": "c67213ce117d33c8d2c40b2550ae844e0fecaf65",
+      "version": "0.19.6"
     },
     "wlroots": {
       "url": "https://gitlab.freedesktop.org/wlroots/wlroots.git",
@@ -14,7 +16,7 @@
     }
   },
   "patches": {
-    "mango.patch": "336da46680d9265abf46b1449e50f0061d1217f405425abe05ace37a8c66f73a",
+    "mango.patch": "7b992c973041689130c53f1f9537a649b15d47dde5e00902f90e0bbb47308a0e",
     "wlroots.patch": "aa6779bac078b448a31bd34dc1914aa99c7635cbfccc4ecd9a7d66543911c239",
     "scenefx.patch": "212c2a0972d6275180268869a6a7c2747d0f884b0831376eb9ef36b39743322c"
   },

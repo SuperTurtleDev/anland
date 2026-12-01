@@ -1,47 +1,58 @@
 {
-  "suite": "trixie-backports sources built natively on Ubuntu 26.04",
+  "suite": "Debian source packages rebuilt natively: Hyprland sid, dependencies trixie-backports",
   "sources": {
     "hyprutils": {
       "method": "apt",
-      "version": "0.13.1-2~bpo13+1"
+      "version": "0.14.4-2~bpo13+1",
+      "suite": "trixie-backports"
     },
     "hyprlang": {
-      "method": "apt"
+      "method": "apt",
+      "version": "0.6.8-4~bpo13+2",
+      "suite": "trixie-backports"
     },
     "hyprgraphics": {
-      "method": "apt"
+      "method": "apt",
+      "version": "0.5.1-2~bpo13+1",
+      "suite": "trixie-backports"
     },
     "aquamarine": {
-      "method": "apt"
+      "method": "apt",
+      "version": "0.16.0-3~bpo13+1",
+      "suite": "trixie-backports"
     },
     "hyprland": {
-      "method": "apt"
+      "method": "apt",
+      "version": "0.57.2+ds-1",
+      "suite": "sid"
     }
   },
   "patches": {
-    "aquamarine.patch": "da8f1577eb2a8d3907119b61b1c45104a6fe04f0297a82f2dec120071207df01",
-    "hyprland.patch": "0a4b128d53034026931076863c87236244a6d38b2453312802b49654725b5685",
-    "hyprgrass.patch": "24c05fef279dff8dcc7fa6b2bd2a20487c41abc56a995c042fa56ca59c7289cf",
+    "aquamarine.patch": "1c0504a30a7df7e9838cef687c47086845bd5fdb5d349052e2d9e7f75a45d1f4",
+    "hyprland.patch": "bb4221cf2ee5f4d5c955de22ff5a419dd70386fe8f8c2b172017ed95f00f51a5",
+    "hyprgrass.patch": "3e72ab4a26fa92c696537aef89e53506eee862d92916106913019adf5d985135",
     "xwayland.patch": "a71a000dbaa00ab122f7fa836e62c15c2bdf50d89803aa5d471210ed7515d41e"
   },
   "lua": "lua5.4",
   "public_linkage": "built-in-once-in-aquamarine",
   "runtime_packages": {
-    "hyprutils": "libhyprutils12",
+    "hyprutils": "libhyprutils13",
     "hyprlang": "libhyprlang2",
     "hyprgraphics": "libhyprgraphics4",
-    "aquamarine": "libaquamarine14",
+    "aquamarine": "libaquamarine15",
     "hyprland": "hyprland"
   },
   "abi_policy": {
-    "hyprutils_soname": 12,
-    "transitive_other_hyprutils": "reject"
+    "hyprutils_soname": 13,
+    "transitive_other_hyprutils": "reject",
+    "aquamarine_soname": 15
   },
   "plugins": {
     "hyprgrass": {
       "method": "git",
       "url": "https://github.com/horriblename/hyprgrass.git",
-      "revision": "a8979156cd87e7c58d126ac0437cae498a5b2d18"
+      "revision": "8ca1af717d5b4ea1215a781df52bcef02d7b15e6",
+      "compatibility": "Pinned post-v0.8.2 revision for Hyprland 0.57.x native APIs"
     },
     "wf-touch": {
       "method": "git",
@@ -52,5 +63,17 @@
   "xwayland": {
     "method": "apt",
     "patch_sha256": "a71a000dbaa00ab122f7fa836e62c15c2bdf50d89803aa5d471210ed7515d41e"
+  },
+  "build_dependencies": {
+    "wayland-protocols": {
+      "version": "1.50",
+      "url": "https://deb.debian.org/debian/pool/main/w/wayland-protocols/wayland-protocols_1.50.orig.tar.xz",
+      "sha256": "4460c20cfcf68b994a5ee206ed15fc19ad312f16c96075186e83b0e3f4aa48a5"
+    },
+    "hyprland-protocols": {
+      "version": "0.8.0",
+      "url": "https://deb.debian.org/debian/pool/main/h/hyprland-protocols/hyprland-protocols_0.8.0.orig.tar.gz",
+      "sha256": "666180030b7a63284b79112d7ffc7643ef76a33233f16aa5ea176848b4b89a38"
+    }
   }
 }

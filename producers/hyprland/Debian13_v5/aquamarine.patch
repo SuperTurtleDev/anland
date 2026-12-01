@@ -1,14 +1,16 @@
-Subject: Anland v5 aquamarine native integration (Debian 13)
-
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 8558e2e..d869ccc 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -173,3 +173,6 @@ install(TARGETS aquamarine)
+@@ -172,3 +172,6 @@ install(TARGETS aquamarine)
  install(DIRECTORY "include/aquamarine" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
  install(FILES ${CMAKE_BINARY_DIR}/aquamarine.pc
          DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
 +
 +# Generated self-contained public overlay: never link a second producer copy.
 +include(src/backend/anland/anland.cmake)
+diff --git a/include/aquamarine/allocator/Allocator.hpp b/include/aquamarine/allocator/Allocator.hpp
+index 2dc1ee5..b43a4ae 100644
 --- a/include/aquamarine/allocator/Allocator.hpp
 +++ b/include/aquamarine/allocator/Allocator.hpp
 @@ -27,5 +27,7 @@ namespace Aquamarine {
@@ -19,6 +21,8 @@ Subject: Anland v5 aquamarine native integration (Debian 13)
 +        virtual Hyprutils::Memory::CSharedPointer<IBuffer> nextBuffer(int* age) { return nullptr; }
      };
  };
+diff --git a/include/aquamarine/backend/Backend.hpp b/include/aquamarine/backend/Backend.hpp
+index bd55c7c..80eb80c 100644
 --- a/include/aquamarine/backend/Backend.hpp
 +++ b/include/aquamarine/backend/Backend.hpp
 @@ -28,6 +28,7 @@ namespace Aquamarine {
@@ -37,9 +41,11 @@ Subject: Anland v5 aquamarine native integration (Debian 13)
      };
  
      class IBackendImplementation {
+diff --git a/src/allocator/Swapchain.cpp b/src/allocator/Swapchain.cpp
+index edc4aff..426ed9f 100644
 --- a/src/allocator/Swapchain.cpp
 +++ b/src/allocator/Swapchain.cpp
-@@ -63,6 +63,9 @@ SP<IBuffer> Aquamarine::CSwapchain::next
+@@ -63,6 +63,9 @@ SP<IBuffer> Aquamarine::CSwapchain::next(int* age) {
      if (!allocator || options.length <= 0)
          return nullptr;
  
@@ -49,6 +55,8 @@ Subject: Anland v5 aquamarine native integration (Debian 13)
      lastAcquired = (lastAcquired + 1) % options.length;
  
      if (age)
+diff --git a/src/backend/Backend.cpp b/src/backend/Backend.cpp
+index dbd7147..7f44197 100644
 --- a/src/backend/Backend.cpp
 +++ b/src/backend/Backend.cpp
 @@ -3,6 +3,7 @@
@@ -59,7 +67,7 @@ Subject: Anland v5 aquamarine native integration (Debian 13)
  #include <aquamarine/allocator/GBM.hpp>
  #include <hyprutils/os/FileDescriptor.hpp>
  #include <ranges>
-@@ -37,6 +38,7 @@ static void timespecAddNs(timespec* pTim
+@@ -37,6 +38,7 @@ static void timespecAddNs(timespec* pTimespec, int64_t delta) {
  
  static const char* backendTypeToName(eBackendType type) {
      switch (type) {
@@ -67,7 +75,7 @@ Subject: Anland v5 aquamarine native integration (Debian 13)
          case AQ_BACKEND_DRM: return "drm";
          case AQ_BACKEND_HEADLESS: return "headless";
          case AQ_BACKEND_WAYLAND: return "wayland";
-@@ -75,7 +77,11 @@ Hyprutils::Memory::CSharedPointer<CBacke
+@@ -75,7 +77,11 @@ Hyprutils::Memory::CSharedPointer<CBackend> Aquamarine::CBackend::create(const s
      backend->log(AQ_LOG_DEBUG, "Creating an Aquamarine backend!");
  
      for (auto const& b : backends) {

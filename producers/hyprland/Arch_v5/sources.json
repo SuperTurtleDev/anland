@@ -4,12 +4,14 @@
     "hyprland": {
       "method": "git",
       "url": "https://github.com/hyprwm/Hyprland.git",
-      "revision": "0aa6745f705f2c4b0a5004eb019ef76e5bbdb426"
+      "revision": "11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947",
+      "version": "0.57.2"
     },
     "aquamarine": {
       "method": "git",
       "url": "https://github.com/hyprwm/aquamarine.git",
-      "revision": "f31c47a1b9d300847d8fc3108ad959448103dfc1"
+      "revision": "b77d67648336223a6c8fb88844ae316e7b72b574",
+      "version": "0.16.0"
     },
     "udis86": {
       "method": "git",
@@ -18,8 +20,8 @@
     }
   },
   "patches": {
-    "hyprland.patch": "3989f42f936f958c7fe1c74aeccbc777cab6cc0dba016e09e3b870c0e90e5857",
-    "aquamarine.patch": "089bf86d6ef34340b8a5363d084a35bc8d6ff1d83f4b8ca5948d589737de0a8f",
+    "hyprland.patch": "888f03a5187f3bd3381237db92114ef7085b674a27c862fd1ddf47e74aa0485a",
+    "aquamarine.patch": "1d232be1c314bec6d7b4f511d9075ddc4fd1ab1c5754de93ec015c72324c6cd5",
     "hyprgrass.patch": "c64d61c056553d54704a6d9fcbe8b1adba062f5a26e3257822155c50201cd89a"
   },
   "plugins": {
@@ -42,12 +44,17 @@
   "arch_package_baseline": {
     "repository": "extra",
     "architecture": "aarch64",
-    "package_version": "0.57.0-1",
+    "package_version": "0.57.1-1",
     "source_recipe_reference": "https://raw.githubusercontent.com/archlinuxarm/PKGBUILDs/master/extra/hyprland/PKGBUILD",
     "package_prefix": "/usr",
     "sdk_pkgconfig": "/usr/share/pkgconfig/hyprland.pc",
     "patched_aquamarine_pkgconfig": "/usr/lib/pkgconfig/aquamarine-anland.pc",
-    "patched_aquamarine_soname": "libaquamarine-anland.so.14",
+    "patched_aquamarine_soname": "libaquamarine-anland.so.15",
     "hyprpm_headers": "matching package-owned SDK; no unpatched upstream header checkout"
+  },
+  "upstream_refresh": {
+    "date": "2026-11-30",
+    "hyprland": "v0.57.2",
+    "aquamarine": "v0.16.0"
   }
 }
