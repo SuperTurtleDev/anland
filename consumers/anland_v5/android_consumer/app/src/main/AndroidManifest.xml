@@ -77,6 +77,16 @@
             android:taskAffinity="" />
 
         <activity
+            android:name=".SecondaryActivity$Projection"
+            android:exported="false"
+            android:enableOnBackInvokedCallback="false"
+            android:screenOrientation="fullUser"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode"
+            android:documentLaunchMode="always"
+            android:resizeableActivity="true"
+            android:taskAffinity="" />
+
+        <activity
             android:name=".SettingsActivity"
             android:exported="true"
             android:enableOnBackInvokedCallback="false"

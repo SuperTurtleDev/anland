@@ -61,6 +61,15 @@ final class SuCommand {
     static final class SuRunner implements CommandRunner {
         // Give the root-side timeout time to escalate from TERM to KILL.
         private static final long EXIT_GRACE_NANOS = TimeUnit.MILLISECONDS.toNanos(1100);
+        private final int maxOutputBytes;
+
+        SuRunner() {
+            this(MAX_OUTPUT_BYTES);
+        }
+
+        SuRunner(int maxOutputBytes) {
+            this.maxOutputBytes = maxOutputBytes;
+        }
 
         @Override
         public CommandResult run(String command, long timeoutMs) {
@@ -117,12 +126,12 @@ final class SuCommand {
 
         // Read only bytes that are ready. A descendant can keep a pipe open
         // after su exits, so waiting for EOF would defeat the deadline.
-        private static int readAvailable(InputStream in, ByteArrayOutputStream out, byte[] buffer)
+        private int readAvailable(InputStream in, ByteArrayOutputStream out, byte[] buffer)
                 throws IOException {
             int ready = in.available();
             if (ready <= 0)
                 return 0;
-            int remaining = MAX_OUTPUT_BYTES - out.size();
+            int remaining = maxOutputBytes - out.size();
             int read = in.read(buffer, 0, Math.min(ready, Math.min(buffer.length, remaining + 1)));
             if (read <= 0)
                 return 0;

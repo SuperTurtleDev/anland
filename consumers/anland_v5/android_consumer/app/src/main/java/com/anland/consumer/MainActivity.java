@@ -483,14 +483,17 @@ public class MainActivity extends Activity
     // The daemon socket this window targets: the launch-Intent override if any,
     // else the saved pref, else the built-in default. Never null/blank. This is
     // both the native connection target and this window's dedup key.
-    private String resolveSocketPath() {
+    String resolveSocketPath() {
         String sock = mSocketOverride;
         if (sock == null || sock.trim().isEmpty())
-            sock = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                    .getString(KEY_SOCKET_PATH, DEFAULT_SOCKET_PATH);
-        if (sock == null || sock.trim().isEmpty())
-            sock = DEFAULT_SOCKET_PATH;
+            return configuredSocket(this);
         return sock.trim();
+    }
+
+    static String configuredSocket(Context context) {
+        String socket = context.getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                .getString(KEY_SOCKET_PATH, DEFAULT_SOCKET_PATH);
+        return socket == null || socket.trim().isEmpty() ? DEFAULT_SOCKET_PATH : socket.trim();
     }
 
     // Start (or restart) this window's native pipeline, but only if the daemon
@@ -504,14 +507,22 @@ public class MainActivity extends Activity
         return projection != null && projection.isRequested();
     }
 
-    static ProjectionController projectionForTask(int task) {
-        if (task == -1)
-            return sInstance == null || sInstance.isFinishing() ? null : sInstance.projection;
-        for (MainActivity window : sWindowsBySocket.values()) {
-            if (window.getTaskId() == task && !window.isFinishing())
-                return window.projection;
-        }
-        return null;
+    static MainActivity windowForSocket(String socket) {
+        MainActivity window = sWindowsBySocket.get(socket);
+        return window != null && !window.isFinishing() ? window : null;
+    }
+
+    static void addOpenProjectionSources(java.util.Map<String, String> sources) {
+        sWindowsBySocket.forEach((socket, window) -> {
+            if (window.projection != null && window.projection.isAvailable())
+                sources.putIfAbsent(socket, window.mWindowName);
+        });
+    }
+
+    void startProjection(Context visibleContext, int displayId) {
+        if (projection != null)
+            projection.start(visibleContext, displayId, getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                    .getInt(ProjectionRefreshRate.KEY, 0));
     }
 
     boolean canProjectTo(Display display) {
@@ -675,7 +686,11 @@ public class MainActivity extends Activity
     private boolean isSocketFile(String path) {
         boolean useRoot = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                 .getBoolean(KEY_USE_ROOT, true);
-        return useRoot ? isSocketFileRoot(path) : isSocketFileLocal(path);
+        return isSocketFile(this, path, useRoot);
+    }
+
+    static boolean isSocketFile(Context context, String path, boolean useRoot) {
+        return useRoot ? Boolean.TRUE.equals(probeSocketRoot(context, path)) : isSocketFileLocal(path);
     }
 
     // stat(2) both resolves existence and reports the file type, so a stale
@@ -701,8 +716,8 @@ public class MainActivity extends Activity
     // prompt -- is *not* the same as a socket that is gone, which is why this
     // answers in three states rather than two. Treating "could not tell" as
     // "gone" closes a window that was working perfectly.
-    private Boolean probeSocketRoot(String path) {
-        String helperPath = getApplicationInfo().nativeLibraryDir + "/libfdhelper.so";
+    private static Boolean probeSocketRoot(Context context, String path) {
+        String helperPath = context.getApplicationInfo().nativeLibraryDir + "/libfdhelper.so";
         Process p = null;
         try {
             // `path` is not ours: it comes from the saved preference, which is
@@ -725,11 +740,6 @@ public class MainActivity extends Activity
         } finally {
             if (p != null) p.destroy();
         }
-    }
-
-    /** Whether the path is a socket, with "could not tell" folded into "no". */
-    private boolean isSocketFileRoot(String path) {
-        return Boolean.TRUE.equals(probeSocketRoot(path));
     }
 
     /** Guards against probes piling up while focus flips back and forth. */
@@ -802,7 +812,7 @@ public class MainActivity extends Activity
         final boolean useRoot = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                 .getBoolean(KEY_USE_ROOT, true);
         Thread worker = new Thread(() -> {
-            final Boolean present = useRoot ? probeSocketRoot(path)
+            final Boolean present = useRoot ? probeSocketRoot(this, path)
                     : Boolean.valueOf(isSocketFileLocal(path));
             runOnUiThread(() -> {
                 socketProbeInFlight = false;
@@ -845,6 +855,7 @@ public class MainActivity extends Activity
             sWindowsBySocket.remove(mRegisteredSocket, this);
         sWindowsBySocket.put(sock, this);
         mRegisteredSocket = sock;
+        ProjectionController.changed();
     }
 
     @Override
@@ -874,10 +885,14 @@ public class MainActivity extends Activity
 
         // Skip opening a duplicate: if another live window already targets this
         // socket, bring it to the front and drop this (freshly spawned) task.
-        MainActivity existing = sWindowsBySocket.get(resolveSocketPath());
-        if (existing != null && existing != this && !existing.isFinishing()) {
-            ActivityManager am = getSystemService(ActivityManager.class);
-            if (am != null) am.moveTaskToFront(existing.getTaskId(), 0);
+        MainActivity existing = windowForSocket(resolveSocketPath());
+        if (existing != null && existing != this) {
+            if (this instanceof SecondaryActivity.Projection)
+                ((SecondaryActivity.Projection) this).startIfPending(existing);
+            else {
+                ActivityManager am = getSystemService(ActivityManager.class);
+                if (am != null) am.moveTaskToFront(existing.getTaskId(), 0);
+            }
             finishAndRemoveTask();
             return;
         }

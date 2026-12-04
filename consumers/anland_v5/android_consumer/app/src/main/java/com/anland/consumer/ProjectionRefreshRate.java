@@ -3,6 +3,7 @@ package com.anland.consumer;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.text.TextUtils;
 import android.view.Display;
 import android.widget.Button;
 
@@ -41,8 +42,10 @@ final class ProjectionRefreshRate extends Button {
         TreeMap<Integer, Integer> modes = modeIds(target, allowed);
         int selected = prefs.getInt(KEY, 0);
         int actual = hardwareRate != 0 ? hardwareRate : millihertz(target.getMode());
-        setText(getContext().getString(R.string.projection_refresh_summary,
-                label(modes.containsKey(selected) ? selected : 0), label(actual)));
+        String summary = getContext().getString(R.string.projection_refresh_summary,
+                label(modes.containsKey(selected) ? selected : 0), label(actual));
+        if (!TextUtils.equals(getText(), summary))
+            setText(summary);
         setEnabled(!modes.isEmpty());
         setVisibility(VISIBLE);
     }

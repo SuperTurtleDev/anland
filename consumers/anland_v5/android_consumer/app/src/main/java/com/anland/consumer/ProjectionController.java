@@ -30,9 +30,7 @@ import java.util.Set;
 /** Owns the output switch and the foreground-service lifetime on the main thread. */
 final class ProjectionController implements DisplayManager.DisplayListener,
         ExternalDisplayPresentation.Listener {
-    static final String EXTRA_CONTROLLER_TASK = "projection_controller_task";
     static final String EXTRA_SHOW_SETTINGS = "show_projection_settings";
-    static final String KEY_DISPLAY = "projection_display";
     private static final String TAG = "AnlandProjection";
     private static final long SURFACE_TIMEOUT_MS = 5000;
     private static final long REFRESH_FALLBACK_DELAY_MS = 1200;
@@ -40,12 +38,12 @@ final class ProjectionController implements DisplayManager.DisplayListener,
 
     // One external session at a time. Each Activity still owns its own local desktop.
     private static ProjectionController current;
+    private static final Set<Runnable> observers = new LinkedHashSet<>();
 
     private final MainActivity owner;
     private final Native transport;
     private final DisplayManager displays;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Set<Runnable> observers = new LinkedHashSet<>();
     private final RelativePointerMotion mouse = new RelativePointerMotion(this::movePointer);
     private final Runnable surfaceTimeout = () -> fail(R.string.projection_failed);
     private final Runnable refreshFallback = this::tryHardwareRefresh;
@@ -96,7 +94,7 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     boolean isRequested() { return state == State.STARTING || isProjecting(); }
     boolean isAvailable() { return !closed && !owner.isFinishing(); }
     Display outputDisplay() { return isProjecting() ? display : owner.getDisplay(); }
-    Display controllerDisplay() { return owner.getDisplay(); }
+    MainActivity owner() { return owner; }
     Display projectionDisplay() { return display; }
     boolean canUseProjectionMode(Display.Mode mode) { return owner.canUseProjectionMode(mode); }
     int hardwareRefreshRate() { return hardwareRefreshRate; }
@@ -108,8 +106,7 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     static ProjectionController current() { return current; }
 
     static Intent settingsIntent(MainActivity owner) {
-        return new Intent(owner, SettingsActivity.class)
-                .putExtra(EXTRA_CONTROLLER_TASK, owner.getTaskId());
+        return new Intent(owner, SettingsActivity.class);
     }
 
     Intent projectionSettingsIntent() {
@@ -117,9 +114,9 @@ final class ProjectionController implements DisplayManager.DisplayListener,
                 .setIdentifier(Long.toString(session));
     }
 
-    void observe(Runnable observer) { observers.add(observer); }
-    void unobserve(Runnable observer) { observers.remove(observer); }
-    private void changed() {
+    static void observe(Runnable observer) { observers.add(observer); }
+    static void unobserve(Runnable observer) { observers.remove(observer); }
+    static void changed() {
         for (Runnable observer : new ArrayList<>(observers))
             observer.run();
     }
@@ -135,35 +132,19 @@ final class ProjectionController implements DisplayManager.DisplayListener,
         return choices;
     }
 
-    static String displayKey(Display display) {
-        return display.getDisplayId() + ":" + display.getName();
-    }
-
-    static Display select(List<Display> displays, String key) {
-        if (key.isEmpty())
-            return displays.isEmpty() ? null : displays.get(0);
-        String name = key.substring(key.indexOf(':') + 1);
-        Display match = null;
-        int nameMatches = 0;
-        for (Display candidate : displays) {
-            if (displayKey(candidate).equals(key))
-                return candidate;
-            if (candidate.getName().equals(name)) {
-                match = candidate;
-                nameMatches++;
-            }
-        }
-        return nameMatches == 1 ? match : null;
-    }
-
-    void start(Context visibleContext, String preferredDisplay, int refreshRate) {
+    void start(Context visibleContext, int displayId, int refreshRate) {
         if (!isAvailable() || state != State.IDLE)
             return;
         if (current != null) {
             toast(R.string.projection_in_use);
             return;
         }
-        display = select(choices(owner, owner.getDisplay()), preferredDisplay);
+        for (Display candidate : choices(owner, owner.getDisplay())) {
+            if (candidate.getDisplayId() == displayId) {
+                display = candidate;
+                break;
+            }
+        }
         if (display == null) {
             toast(R.string.projection_no_display);
             return;
@@ -394,16 +375,13 @@ final class ProjectionController implements DisplayManager.DisplayListener,
         stop();
         displays.unregisterDisplayListener(this);
         changed();
-        observers.clear();
     }
 
-    @Override public void onDisplayAdded(int id) { changed(); }
+    @Override public void onDisplayAdded(int id) {}
 
     @Override public void onDisplayRemoved(int id) {
         if (display != null && display.getDisplayId() == id) {
             fail(R.string.projection_disconnected);
-        } else {
-            changed();
         }
     }
 
@@ -416,7 +394,7 @@ final class ProjectionController implements DisplayManager.DisplayListener,
             applyWindowRefreshRate();
             if (isProjecting())
                 transport.setRefreshRate(outputRefreshRate());
+            changed();
         }
-        changed();
     }
 }
