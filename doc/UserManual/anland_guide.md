@@ -78,7 +78,7 @@ Before you begin, confirm the following:
 
 - **An Anland-enabled compositor.** Stock KWin and Mutter packages do not include the Anland backend. Install a patched version supplied by the project.
 
-- **Working GPU devices and drivers.** Snapdragon/Adreno devices are recommended. Linux must expose `/dev/dri/renderD128` and the corresponding KGSL/Mesa drivers. Other platforms may be limited to software rendering or may not start the desktop, depending on driver support.
+- **Working GPU devices and drivers.** Snapdragon/Adreno devices are recommended. Linux must expose `/dev/dri/renderD128` and the corresponding KGSL/Mesa drivers. MediaTek Dimensity (Arm Mali) uses `/dev/mali0` with PanVK kbase + Zink and has no render node; see the [MediaTek notes](../MediaTek.md). Launchers detect the stack automatically. Other platforms may be limited to software rendering or may not start the desktop, depending on driver support.
 
 - **Compatible component versions.** A protocol update may require updating the Android app and producer together. The standalone chroot daemon should also be from a similar release period; avoid mixing components from widely separated versions.
 
@@ -187,7 +187,7 @@ These are basic chroot mounts; Anland does not configure them for you.
      "$CHROOT_ROOT/run/display.sock"
    ```
 
-2. **Provide GPU device nodes.** Make sure the GPU is accessible inside the chroot. Adreno devices normally require at least `/dev/dri/renderD128` and `/dev/kgsl-3d0`; your chroot startup script should handle the exact mounts and permissions.
+2. **Provide GPU device nodes.** Make sure the GPU is accessible inside the chroot. Adreno devices normally require at least `/dev/dri/renderD128` and `/dev/kgsl-3d0`; MediaTek/Mali devices need `/dev/mali0` and `/dev/dma_heap/system` instead (no render node). Your chroot startup script should handle the exact mounts and permissions.
 
 3. **Verify the mapping.** Enter the chroot and confirm that the socket and render node exist:
 

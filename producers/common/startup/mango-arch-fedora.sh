@@ -20,14 +20,28 @@ export PATH="$PREFIX/bin:$PATH"
 # every Xwayland, panel and client process started by this session.
 private_lib=$PREFIX/lib
 export ANLAND=1 ANLAND_SOCKET=${ANLAND_SOCKET:-/run/display.sock}
-export ANLAND_DRM_DEVICE=${ANLAND_DRM_DEVICE:-/dev/dri/renderD128}
-export WLR_RENDER_DRM_DEVICE=${WLR_RENDER_DRM_DEVICE:-$ANLAND_DRM_DEVICE}
-export XWAYLAND_GBM_DEVICE=${XWAYLAND_GBM_DEVICE:-$ANLAND_DRM_DEVICE}
-# The kgsl Mesa EGLDevice may advertise EGL_MESA_device_software even while
-# GL_RENDERER is FD750/freedreno. Preserve the established Anland opt-in for
-# this explicitly selected driver only; never force a GPU or disable sync.
-if [[ ${MESA_LOADER_DRIVER_OVERRIDE:-} == kgsl || ${GALLIUM_DRIVER:-} == kgsl ]]; then
-    export WLR_RENDERER_ALLOW_SOFTWARE=${WLR_RENDERER_ALLOW_SOFTWARE:-1}
+# GPU stack: Adreno (kgsl) or Mali (kbase/panthor), detected at runtime.
+_gpu_lib=
+for _cand in "${ANLAND_GPU_LIB:-}" \
+    "$(dirname -- "$0")/gpu-profile.sh" \
+    "$(dirname -- "$0")/../common/startup/gpu-profile.sh" \
+    "$(dirname -- "$0")/../../common/startup/gpu-profile.sh" \
+    "$(dirname -- "$0")/../../../common/startup/gpu-profile.sh" \
+    /usr/lib/anland/gpu-profile.sh; do
+    if [[ -n $_cand && -r $_cand ]]; then _gpu_lib=$_cand; break; fi
+done
+if [[ -n $_gpu_lib ]]; then
+    . "$_gpu_lib"
+    anland_gpu_apply >/dev/null
+else
+    echo 'anland-gpu: gpu-profile.sh not found; assuming Adreno/kgsl' >&2
+    export MESA_LOADER_DRIVER_OVERRIDE=kgsl GALLIUM_DRIVER=freedreno FD_FORCE_KGSL=1
+fi
+# wlroots wants a DRM node for its GL renderer. Mali kbase has none, so the
+# profile already selected the pixman fallback; only pin the node when one
+# actually exists.
+if [[ ${ANLAND_GPU_HAS_DRM_NODE:-0} == 1 ]]; then
+    export WLR_RENDER_DRM_DEVICE=${WLR_RENDER_DRM_DEVICE:-$ANLAND_DRM_DEVICE}
 fi
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 export PULSE_SERVER=${PULSE_SERVER:-unix:$XDG_RUNTIME_DIR/pulse/native}
@@ -43,7 +57,11 @@ fi
 [[ -r "$config" ]] || die "configuration is not readable: $config"
 [[ -d "$XDG_RUNTIME_DIR" && -w "$XDG_RUNTIME_DIR" && -O "$XDG_RUNTIME_DIR" ]] || die 'runtime directory must exist, be owned and writable'
 if [[ "${1:-}" == --check ]]; then
-    [[ -S "$ANLAND_SOCKET" && -r "$ANLAND_DRM_DEVICE" && -w "$ANLAND_DRM_DEVICE" ]] || die 'socket or DRM device unavailable'
+    if [[ ${ANLAND_GPU_HAS_DRM_NODE:-0} == 1 ]]; then
+        [[ -S "$ANLAND_SOCKET" && -r "$ANLAND_DRM_DEVICE" && -w "$ANLAND_DRM_DEVICE" ]] || die 'socket or DRM device unavailable'
+    else
+        [[ -S "$ANLAND_SOCKET" ]] || die 'socket unavailable'
+    fi
     # The private prefix must be self-contained through RUNPATH alone, otherwise
     # a launcher-level LD_LIBRARY_PATH would be hiding a packaging defect.
     linkage=$(env -u LD_LIBRARY_PATH ldd "$PREFIX/bin/mango") || die 'ldd failed'

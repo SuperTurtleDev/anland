@@ -78,6 +78,23 @@ for name in kwin_wayland gamescope gnome-shell niri Hyprland weston; do
 done
 # Select the backend on Gamescope only, not on games or nested compositors.
 unset ANLAND DISPLAY WAYLAND_DISPLAY QT_QPA_PLATFORM
+# GPU stack: Adreno (kgsl) or Mali (kbase/panthor). On Mali the profile selects
+# Zink + PanVK kbase and points VK_ICD_FILENAMES at the kbase ICD.
+_gpu_lib=
+for _cand in "${ANLAND_GPU_LIB:-}" \
+    "$HERE/gpu-profile.sh" \
+    "$HERE/../common/startup/gpu-profile.sh" \
+    "$HERE/../../../common/startup/gpu-profile.sh" \
+    /usr/lib/anland/gpu-profile.sh; do
+    if [[ -n $_cand && -r $_cand ]]; then _gpu_lib=$_cand; break; fi
+done
+if [[ -n $_gpu_lib ]]; then
+    . "$_gpu_lib"
+    anland_gpu_apply >/dev/null
+else
+    echo 'anland-gpu: gpu-profile.sh not found; assuming Adreno/kgsl' >&2
+    export MESA_LOADER_DRIVER_OVERRIDE=kgsl GALLIUM_DRIVER=freedreno FD_FORCE_KGSL=1
+fi
 if [[ ${ANLAND_USE_ZINK:-1} == 1 ]]; then
     export MESA_LOADER_DRIVER_OVERRIDE=${MESA_LOADER_DRIVER_OVERRIDE:-zink}
     export GALLIUM_DRIVER=${GALLIUM_DRIVER:-zink}

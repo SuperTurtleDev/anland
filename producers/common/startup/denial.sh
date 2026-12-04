@@ -65,15 +65,37 @@ if [[ $mode == check ]]; then
 elif [[ ! -S "$ANLAND_SOCKET" ]]; then
     printf 'denial: daemon socket not ready (%s); the compositor will keep retrying.\n' "$ANLAND_SOCKET" >&2
 fi
-render="${ANLAND_DRM_DEVICE:-/dev/dri/renderD128}"
-[[ -c "$render" && -r "$render" && -w "$render" ]] || fail "Render device is not accessible: $render"
+# GPU stack: Adreno (kgsl) or Mali (kbase/panthor), detected at runtime.
+_gpu_lib=
+for _cand in "${ANLAND_GPU_LIB:-}" \
+    "$(dirname -- "$0")/gpu-profile.sh" \
+    "$(dirname -- "$0")/../common/startup/gpu-profile.sh" \
+    "$(dirname -- "$0")/../../common/startup/gpu-profile.sh" \
+    "$(dirname -- "$0")/../../../common/startup/gpu-profile.sh" \
+    /usr/lib/anland/gpu-profile.sh; do
+    if [[ -n $_cand && -r $_cand ]]; then _gpu_lib=$_cand; break; fi
+done
+if [[ -n $_gpu_lib ]]; then
+    . "$_gpu_lib"
+    anland_gpu_apply >/dev/null
+else
+    echo 'anland-gpu: gpu-profile.sh not found; assuming Adreno/kgsl' >&2
+    export MESA_LOADER_DRIVER_OVERRIDE=kgsl GALLIUM_DRIVER=freedreno FD_FORCE_KGSL=1
+fi
+render=""
+if [[ ${ANLAND_GPU_HAS_DRM_NODE:-0} == 1 ]]; then
+    render="${ANLAND_DRM_DEVICE:-/dev/dri/renderD128}"
+    [[ -c "$render" && -r "$render" && -w "$render" ]] || fail "Render device is not accessible: $render"
+fi
 # Preserve the caller's proven Mesa/GBM settings; never change clocks or drivers.
 for process in deniald niri niri-anland Hyprland kwin_wayland gnome-shell mango sway gamescope weston; do
     if pgrep -u "$(id -u)" -x "$process" >/dev/null; then
         fail "Existing $process session; refusing to take over."
     fi
 done
-args=(--backend anland --render-device "$render" --wayland --flutter-bundle "$bundle")
+args=(--backend anland --wayland --flutter-bundle "$bundle")
+# A Mali kbase SoC has no DRM render node; the backend renders surfaceless.
+if [[ -n $render ]]; then args+=(--render-device "$render"); fi
 export DENIAL_ANLAND_DESKTOP=$full
 [[ $full == 1 ]] || args+=(--no-polkit-agent)
 xwayland=${DENIAL_ANLAND_XWAYLAND:-$full}

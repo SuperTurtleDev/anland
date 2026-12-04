@@ -80,6 +80,15 @@ using AnlandRenderDevice = DrmDevice;
 #endif
 static std::unique_ptr<AnlandRenderDevice> openRenderDevice()
 {
+    /* A Mali kbase SoC exposes the GPU only through /dev/mali0: no DRM render
+     * node exists, and probing /dev/dri/renderD128 would only log a misleading
+     * failure. The launcher sets ANLAND_ALLOW_NO_DRM for that stack; KWin 6.8
+     * composites through the surfaceless EGL display and never asks for this
+     * device, while KWin 6.7 cannot work without one (see initialize()). */
+    if (qEnvironmentVariableIsSet("ANLAND_ALLOW_NO_DRM")) {
+        return nullptr;
+    }
+
     const QString override = qEnvironmentVariable("ANLAND_DRM_DEVICE");
     if (!override.isEmpty()) {
         if (auto dev = AnlandRenderDevice::open(override)) {
@@ -227,7 +236,14 @@ bool AnlandBackend::initialize()
     m_drmDevice = openRenderDevice();
     if (!m_drmDevice) {
 #endif
-        qCWarning(KWIN_ANLAND) << "no usable DRM render device; cannot bring up OpenGL compositing";
+        if (qEnvironmentVariableIsSet("ANLAND_ALLOW_NO_DRM")) {
+            qCWarning(KWIN_ANLAND)
+                << "this stack has no DRM render node (Mali kbase); KWin 6.7 needs one."
+                   " Use KWin 6.8+ or the niri producer instead.";
+        } else {
+            qCWarning(KWIN_ANLAND)
+                << "no usable DRM render device; cannot bring up OpenGL compositing";
+        }
         return false;
     }
 #endif

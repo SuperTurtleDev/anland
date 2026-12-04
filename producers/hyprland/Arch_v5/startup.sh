@@ -12,7 +12,26 @@ export PATH="$PREFIX/bin:$PATH"
 export ANLAND=1
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Hyprland
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-export ANLAND_DRM_DEVICE=${ANLAND_DRM_DEVICE:-/dev/dri/renderD128}
+# GPU stack: Adreno (kgsl) or Mali (kbase/panthor), detected at runtime.
+_gpu_lib=
+for _cand in "${ANLAND_GPU_LIB:-}" \
+    "$(dirname -- "$0")/gpu-profile.sh" \
+    "$(dirname -- "$0")/../common/startup/gpu-profile.sh" \
+    "$(dirname -- "$0")/../../common/startup/gpu-profile.sh" \
+    "$(dirname -- "$0")/../../../common/startup/gpu-profile.sh" \
+    /usr/lib/anland/gpu-profile.sh; do
+    if [[ -n $_cand && -r $_cand ]]; then _gpu_lib=$_cand; break; fi
+done
+if [[ -n $_gpu_lib ]]; then
+    . "$_gpu_lib"
+    anland_gpu_apply >/dev/null
+else
+    echo 'anland-gpu: gpu-profile.sh not found; assuming Adreno/kgsl' >&2
+    export MESA_LOADER_DRIVER_OVERRIDE=kgsl GALLIUM_DRIVER=freedreno FD_FORCE_KGSL=1
+fi
+if [[ ${ANLAND_GPU_PROFILE:-} == mali-kbase ]]; then
+    die 'Hyprland (aquamarine) needs a DRM render node; use KWin 6.8+, niri or denial on Mali'
+fi
 # Explicit session logging, without rewriting the user configuration.
 if [[ ${1:-} == --diagnose ]]; then
     export HYPRLAND_ANLAND_DIAGNOSTICS=1
@@ -25,7 +44,9 @@ case ${1:-} in
     --version) exec "$BIN" --version ;;
     --check)
         [[ -d "$XDG_RUNTIME_DIR" && -O "$XDG_RUNTIME_DIR" && -w "$XDG_RUNTIME_DIR" ]] || die 'runtime directory must exist and be owned/writable'
-        [[ -r "$ANLAND_DRM_DEVICE" && -w "$ANLAND_DRM_DEVICE" ]] || die 'render node unavailable'
+        if [[ ${ANLAND_GPU_HAS_DRM_NODE:-0} == 1 ]]; then
+            [[ -r "$ANLAND_DRM_DEVICE" && -w "$ANLAND_DRM_DEVICE" ]] || die 'render node unavailable'
+        fi
         linkage=$(env -u LD_LIBRARY_PATH ldd "$BIN") || die "ldd failed"; printf '%s\n' "$linkage"
         [[ "$linkage" != *'not found'* ]] || die 'runtime library missing'
         printf '%s\n' 'HYPRLAND_ANLAND_PREFLIGHT_OK (not a consumer handshake or graphical test)'; exit 0 ;;

@@ -501,6 +501,8 @@ stage_packages() {
     install -m 0755 "$ANLAND_DENIAL_LIB_DIR/libanland_denial_bridge.so" "$root/usr/lib/"
     install -m 0755 "$ANLAND_DENIAL_LIB_DIR/libdisplay_producer.so" "$root/usr/lib/"
     install -m 0755 "$SCRIPT_DIR/startup.sh" "$root/usr/bin/denial-anland"
+    install -Dm644 "$SCRIPT_DIR/../../common/startup/gpu-profile.sh" \
+        "$root/usr/lib/anland/gpu-profile.sh"
 
     # The payload inventory and checksum sidecars are written by the staging
     # tool before the Anland files are added. Rebuild them so the packaged

@@ -19,6 +19,37 @@
 
 ---
 
+## GPU 支持
+
+Anland 支持两条 GPU 栈。所有 producer 启动脚本都通过
+`producers/common/startup/gpu-profile.sh` 在运行时自动探测，无需手写 Mesa 环境变量。
+
+| 平台 | 内核接口 | GL / Vulkan | 说明 |
+|---|---|---|---|
+| **高通 Adreno** | `/dev/kgsl-3d0` + `msm` render node | Mesa freedreno（GL） | 存在 `/dev/dri/renderD128` |
+| **联发科天玑（Arm Mali）** | 厂商 `mali_kbase` CSF，`/dev/mali0` | Zink → PanVK kbase | **没有 DRM render node** |
+| Arm Mali（上游） | DRM `panthor` | panfrost / PanVK | 有 render node |
+| 软件渲染 | — | llvmpipe | 调试与 CI |
+
+天玑需要带 PanVK kbase 后端的 Mesa：
+
+```sh
+cd producers/mesa-kbase
+./build.sh --check          # 检查 meson/ninja/mako/yaml
+sudo ./build.sh --install   # 构建、安装并 apt-mark hold
+```
+
+完整说明、合成器支持矩阵（KWin 6.8+ / niri / denial 可用，KWin 6.7 与
+Hyprland 不可用）以及已知限制见 [doc/MediaTek.md](doc/MediaTek.md)。
+探测与启动器的回归测试：
+
+```sh
+producers/common/tests/gpu-profile-test.sh
+producers/common/tests/launcher-integration-test.sh
+```
+
+---
+
 ## 1. 角色
 
 | 角色 | 程序 | 职责 |

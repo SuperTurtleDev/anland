@@ -76,7 +76,7 @@ PRoot 用户请阅读 [Anland: Termux 中文用户指南](https://github.com/lfd
 
 - **支持 Anland 的合成器。** 普通发行版自带的 KWin 或 Mutter 不含 Anland 后端，需安装项目提供的补丁版本。
 
-- **GPU 设备和驱动可用。** 推荐 Snapdragon / Adreno，并确保 Linux 环境能访问 `/dev/dri/renderD128` 及对应的 KGSL/Mesa 驱动。其他平台的支持取决于驱动，可能只能软件渲染或无法启动桌面。
+- **GPU 设备和驱动可用。** 推荐 Snapdragon / Adreno，并确保 Linux 环境能访问 `/dev/dri/renderD128` 及对应的 KGSL/Mesa 驱动。天玑（Arm Mali）走 `/dev/mali0` + PanVK kbase + Zink，没有 render node，需要按 [MediaTek 适配说明](../MediaTek.md) 安装对应 Mesa；启动器会自动探测，无需手写环境变量。其他平台的支持取决于驱动，可能只能软件渲染或无法启动桌面。
 
 - **组件版本兼容。** 协议更新时，Android 应用和 producer 可能需要一起更新。chroot 使用的独立 daemon 也应与其他组件版本接近。
 
@@ -181,7 +181,7 @@ Droidspaces 会在宿主的 `/data/local/tmp` 下为每个容器创建独立 soc
      "$CHROOT_ROOT/run/display.sock"
    ```
 
-2. **提供 GPU 设备节点。** 确保 chroot 内可访问 GPU。Adreno 设备通常至少需要 `/dev/dri/renderD128` 和 `/dev/kgsl-3d0`；由 chroot 启动脚本处理具体挂载与权限。
+2. **提供 GPU 设备节点。** 确保 chroot 内可访问 GPU。Adreno 设备通常至少需要 `/dev/dri/renderD128` 和 `/dev/kgsl-3d0`；天玑/Mali 设备需要 `/dev/mali0` 与 `/dev/dma_heap/system`（没有 render node）。由 chroot 启动脚本处理具体挂载与权限，启动器会按节点自动选择 `adreno-kgsl` 或 `mali-kbase` 驱动栈。
 
 3. **检查映射。** 进入 chroot 后确认 socket 和渲染节点存在：
 
@@ -431,7 +431,7 @@ printf '%s\n' "$ANLAND_SOCKET"
 
 ### 桌面启动失败或只能软件渲染
 
-先确认 Linux 环境可以访问 `/dev/dri/renderD128`。Adreno 设备还需要可用的 KGSL 节点和匹配的 Mesa 驱动。
+先确认 Linux 环境可以访问 `/dev/dri/renderD128`。Adreno 设备还需要可用的 KGSL 节点和匹配的 Mesa 驱动。天玑/Mali 没有 render node：确认 `/dev/mali0` 存在、已安装 PanVK kbase 的 Mesa，并运行 `anland_gpu_report` 查看探测结果（详见 [MediaTek 适配说明](../MediaTek.md)）。
 
 - **Droidspaces：** 复查 GPU/硬件访问设置。
 - **chroot：** 检查设备节点挂载和用户权限。

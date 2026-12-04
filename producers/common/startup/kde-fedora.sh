@@ -18,8 +18,23 @@ mkdir -p "$XDG_RUNTIME_DIR"; chmod 0700 "$XDG_RUNTIME_DIR"
 unset DISPLAY
 export ANLAND_SOCKET="$SOCK"
 export ANLAND=1
-export ANLAND_DRM_DEVICE=/dev/dri/renderD128
+# GPU stack: Adreno (kgsl) or Mali (kbase/panthor), detected at runtime.
+_gpu_lib=
+for _cand in "${ANLAND_GPU_LIB:-}" \
+    "$(dirname -- "$0")/gpu-profile.sh" \
+    "$(dirname -- "$0")/../common/startup/gpu-profile.sh" \
+    "$(dirname -- "$0")/../../common/startup/gpu-profile.sh" \
+    "$(dirname -- "$0")/../../../common/startup/gpu-profile.sh" \
+    /usr/lib/anland/gpu-profile.sh; do
+    if [[ -n $_cand && -r $_cand ]]; then _gpu_lib=$_cand; break; fi
+done
+if [[ -n $_gpu_lib ]]; then
+    . "$_gpu_lib"
+    anland_gpu_apply >/dev/null
+else
+    echo 'anland-gpu: gpu-profile.sh not found; assuming Adreno/kgsl' >&2
+    export MESA_LOADER_DRIVER_OVERRIDE=kgsl GALLIUM_DRIVER=freedreno FD_FORCE_KGSL=1
+fi
 export ANLAND_SKIP_IMPLICIT_SYNC_WAIT=1
-export MESA_LOADER_DRIVER_OVERRIDE=kgsl GALLIUM_DRIVER=kgsl FD_FORCE_KGSL=1
 export QT_QPA_PLATFORM=wayland
 exec dbus-run-session startplasma-wayland

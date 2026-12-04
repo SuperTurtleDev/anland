@@ -9,14 +9,31 @@ mode=run
 [[ ${1:-} != --check ]] || { mode=check; shift; }
 [[ $# -le 1 ]] || die 'expected at most one Anland socket'
 export ANLAND=1 ANLAND_SOCKET=${1:-${ANLAND_SOCKET:-/run/display.sock}}
-export ANLAND_DRM_DEVICE=${ANLAND_DRM_DEVICE:-/dev/dri/renderD128}
-export XWAYLAND_GBM_DEVICE=${XWAYLAND_GBM_DEVICE:-$ANLAND_DRM_DEVICE}
+# GPU stack: Adreno (kgsl) or Mali (kbase/panthor), detected at runtime.
+_gpu_lib=
+for _cand in "${ANLAND_GPU_LIB:-}" \
+    "$(dirname -- "$0")/gpu-profile.sh" \
+    "$(dirname -- "$0")/../common/startup/gpu-profile.sh" \
+    "$(dirname -- "$0")/../../common/startup/gpu-profile.sh" \
+    "$(dirname -- "$0")/../../../common/startup/gpu-profile.sh" \
+    /usr/lib/anland/gpu-profile.sh; do
+    if [[ -n $_cand && -r $_cand ]]; then _gpu_lib=$_cand; break; fi
+done
+if [[ -n $_gpu_lib ]]; then
+    . "$_gpu_lib"
+    anland_gpu_apply >/dev/null
+else
+    echo 'anland-gpu: gpu-profile.sh not found; assuming Adreno/kgsl' >&2
+    export MESA_LOADER_DRIVER_OVERRIDE=kgsl GALLIUM_DRIVER=freedreno FD_FORCE_KGSL=1
+fi
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_DESKTOP=gnome
 export GNOME_SHELL_SESSION_MODE=gnome
 [[ -d $XDG_RUNTIME_DIR && ! -L $XDG_RUNTIME_DIR && -O $XDG_RUNTIME_DIR && $(stat -c %a "$XDG_RUNTIME_DIR") == 700 ]] || die 'runtime directory must exist, owned, mode 0700'
 [[ -S $ANLAND_SOCKET ]] || die "missing Anland socket: $ANLAND_SOCKET"
-[[ -c $ANLAND_DRM_DEVICE && -r $ANLAND_DRM_DEVICE && -w $ANLAND_DRM_DEVICE ]] || die 'render device inaccessible'
+if [[ ${ANLAND_GPU_HAS_DRM_NODE:-0} == 1 ]]; then
+    [[ -c $ANLAND_DRM_DEVICE && -r $ANLAND_DRM_DEVICE && -w $ANLAND_DRM_DEVICE ]] || die 'render device inaccessible'
+fi
 for tool in gnome-shell gnome-session Xwayland; do command -v "$tool" >/dev/null || die "missing $tool"; done
 if [[ $mode == check ]]; then
     gnome-shell --help 2>&1 | grep -q -- '--anland' || die 'Mutter lacks Anland support'

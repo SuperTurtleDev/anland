@@ -62,10 +62,23 @@ fi
 exec 9>"$XDG_RUNTIME_DIR/anland-producer-session.lock"
 flock -n 9 || { echo 'Another Anland session entry is active' >&2; exit 1; }
 
-# kgsl/turnip (Adreno) environment
-export MESA_LOADER_DRIVER_OVERRIDE=kgsl
-export GALLIUM_DRIVER=kgsl
-export FD_FORCE_KGSL=1
+# GPU stack: Adreno (kgsl) or Mali (kbase/panthor), detected at runtime.
+_gpu_lib=
+for _cand in "${ANLAND_GPU_LIB:-}" \
+    "$(dirname -- "$0")/gpu-profile.sh" \
+    "$(dirname -- "$0")/../common/startup/gpu-profile.sh" \
+    "$(dirname -- "$0")/../../common/startup/gpu-profile.sh" \
+    "$(dirname -- "$0")/../../../common/startup/gpu-profile.sh" \
+    /usr/lib/anland/gpu-profile.sh; do
+    if [[ -n $_cand && -r $_cand ]]; then _gpu_lib=$_cand; break; fi
+done
+if [[ -n $_gpu_lib ]]; then
+    . "$_gpu_lib"
+    anland_gpu_apply >/dev/null
+else
+    echo 'anland-gpu: gpu-profile.sh not found; assuming Adreno/kgsl' >&2
+    export MESA_LOADER_DRIVER_OVERRIDE=kgsl GALLIUM_DRIVER=freedreno FD_FORCE_KGSL=1
+fi
 export MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE=1
 export FD_DEV_FEATURES=enable_tp_ubwc_flag_hint=1
 export ANLAND_SKIP_IMPLICIT_SYNC_WAIT=1
@@ -73,16 +86,17 @@ export XCURSOR_THEME=breeze_cursors
 export XCURSOR_SIZE=24
 export QT_QPA_PLATFORM=wayland
 export ANLAND_SOCKET="$SOCK"
-export ANLAND_DRM_DEVICE="${ANLAND_DRM_DEVICE:-/dev/dri/renderD128}"
 # KWin 6.8 moved render-device selection into GpuManager. An explicit real
 # node avoids relying on udev enumeration inside DroidSpaces containers.
-export KWIN_RENDER_NODES="${KWIN_RENDER_NODES:-$ANLAND_DRM_DEVICE}"
-# Xwayland inherits this from KWin and uses it when linux-dmabuf feedback has
-# no usable DRM render node on the kgsl/turnip stack.
-export XWAYLAND_GBM_DEVICE="${XWAYLAND_GBM_DEVICE:-$ANLAND_DRM_DEVICE}"
-[[ -r "$ANLAND_DRM_DEVICE" && -w "$ANLAND_DRM_DEVICE" ]] || {
-    echo "Render node is not accessible: $ANLAND_DRM_DEVICE" >&2; exit 1;
-}
+# On Mali kbase there is no render node at all: KWin 6.8 composites through
+# the surfaceless EGL display, and KWin 6.7 cannot run on this stack.
+if [[ ${ANLAND_GPU_HAS_DRM_NODE:-0} == 1 ]]; then
+    [[ -r "$ANLAND_DRM_DEVICE" && -w "$ANLAND_DRM_DEVICE" ]] || {
+        echo "Render node is not accessible: $ANLAND_DRM_DEVICE" >&2; exit 1;
+    }
+else
+    echo 'anland-gpu: no DRM render node (Mali kbase); KWin 6.8+ required' >&2
+fi
 unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET
 export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=KDE

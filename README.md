@@ -26,6 +26,39 @@
 
 ---
 
+## GPU support
+
+Anland drives two GPU stacks. Every producer launcher detects the stack at
+runtime through `producers/common/startup/gpu-profile.sh`, so no launcher needs
+a hand-written Mesa environment.
+
+| Stack | Kernel interface | GL / Vulkan | Notes |
+|---|---|---|---|
+| **Qualcomm Adreno** | `/dev/kgsl-3d0` + `msm` render node | Mesa freedreno (GL) | `/dev/dri/renderD128` present |
+| **MediaTek Dimensity (Arm Mali)** | vendor `mali_kbase` CSF, `/dev/mali0` | Zink → PanVK kbase | **no DRM render node** |
+| Arm Mali (upstream) | DRM `panthor` | panfrost / PanVK | render node present |
+| Software | — | llvmpipe | bring-up and CI |
+
+MediaTek support needs a Mesa fork with the PanVK kbase backend:
+
+```sh
+cd producers/mesa-kbase
+./build.sh --check          # verify meson/ninja/mako/yaml
+sudo ./build.sh --install   # build, install, apt-mark hold
+```
+
+Full details, the compositor support matrix (KWin 6.8+ / niri / denial work,
+KWin 6.7 and Hyprland do not) and known limitations are in
+[doc/MediaTek.md](doc/MediaTek.md). Detection and launcher regressions are
+covered by:
+
+```sh
+producers/common/tests/gpu-profile-test.sh
+producers/common/tests/launcher-integration-test.sh
+```
+
+---
+
 ## 1. Roles
 
 | Role | Binary | Responsibility |

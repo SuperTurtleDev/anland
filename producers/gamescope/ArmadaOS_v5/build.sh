@@ -54,6 +54,7 @@ cp "$ARMADA_ROOT/packages/gamescope/patches/"*.patch "$TOP/SOURCES/"
 # the native Armada/Terra set and the wrap overlays.
 cp "$HERE/gamescope.patch" "$TOP/SOURCES/anland.patch"
 cp "$HERE/startup.sh" "$TOP/SOURCES/anland-startup.sh"
+cp "$HERE/../../common/startup/gpu-profile.sh" "$TOP/SOURCES/anland-gpu-profile.sh"
 tar -chf "$TOP/SOURCES/anland-overlay.tar" -C "$HERE/gamescope" .
 # Preserve Git version identity; exclude the unused OpenVR download and its objects.
 tar -cf "$TOP/SOURCES/gamescope-source.tar" --exclude='./subprojects/openvr' --exclude='./.git/modules/subprojects/openvr' -C "$SOURCE" .
@@ -62,6 +63,7 @@ from pathlib import Path
 import re,sys
 
 SOURCE_FILES = ("anland.patch", "anland-overlay.tar", "anland-startup.sh",
+                "anland-gpu-profile.sh",
                 "armada-anland-game-mode", "armada-anland-game-mode.service",
                 "armada-anland-game-mode.desktop")
 
@@ -108,6 +110,7 @@ def adapt_spec(text):
     )
     install = (
         "install -Dm755 %{SOURCE" + str(numbers["anland-startup.sh"]) + "} %{buildroot}%{_libexecdir}/gamescope-anland/startup.sh\n"
+        "install -Dm755 %{SOURCE" + str(numbers["anland-gpu-profile.sh"]) + "} %{buildroot}%{_libexecdir}/gamescope-anland/gpu-profile.sh\n"
         "install -Dm755 %{SOURCE" + str(numbers["armada-anland-game-mode"]) + "} %{buildroot}%{_bindir}/armada-anland-game-mode\n"
         "install -Dm644 %{SOURCE" + str(numbers["armada-anland-game-mode.service"]) + "} %{buildroot}%{_userunitdir}/armada-anland-game-mode.service\n"
         "install -Dm644 %{SOURCE" + str(numbers["armada-anland-game-mode.desktop"]) + "} %{buildroot}%{_datadir}/applications/armada-anland-game-mode.desktop\n\n"

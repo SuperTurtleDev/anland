@@ -113,16 +113,36 @@ if [[ -n "$socket_arg" ]]; then
 fi
 export ANLAND_SOCKET="${ANLAND_SOCKET:-/run/display.sock}"
 
-render="${ANLAND_DRM_DEVICE:-/dev/dri/renderD128}"
-[[ -c "$render" && -r "$render" && -w "$render" ]] || fail "render node is not accessible: $render"
-export ANLAND_DRM_DEVICE="$render"
+# GPU stack: Adreno (kgsl) or Mali (kbase/panthor), detected at runtime.
+_gpu_lib=
+for _cand in "${ANLAND_GPU_LIB:-}" \
+    "$(dirname -- "$0")/gpu-profile.sh" \
+    "$(dirname -- "$0")/../common/startup/gpu-profile.sh" \
+    "$(dirname -- "$0")/../../common/startup/gpu-profile.sh" \
+    "$(dirname -- "$0")/../../../common/startup/gpu-profile.sh" \
+    /usr/lib/anland/gpu-profile.sh; do
+    if [[ -n $_cand && -r $_cand ]]; then _gpu_lib=$_cand; break; fi
+done
+if [[ -n $_gpu_lib ]]; then
+    . "$_gpu_lib"
+    anland_gpu_apply >/dev/null
+else
+    echo 'anland-gpu: gpu-profile.sh not found; assuming Adreno/kgsl' >&2
+    export MESA_LOADER_DRIVER_OVERRIDE=kgsl GALLIUM_DRIVER=freedreno FD_FORCE_KGSL=1
+fi
+render=""
+if [[ ${ANLAND_GPU_HAS_DRM_NODE:-0} == 1 ]]; then
+    render="${ANLAND_DRM_DEVICE:-/dev/dri/renderD128}"
+    [[ -c "$render" && -r "$render" && -w "$render" ]] || fail "render node is not accessible: $render"
+    export ANLAND_DRM_DEVICE="$render"
+fi
 
 xwayland=${DENIAL_ANLAND_XWAYLAND:-$full}
 [[ "$xwayland" == 0 || "$xwayland" == 1 ]] || fail 'DENIAL_ANLAND_XWAYLAND must be 0 or 1'
 if [[ "$xwayland" == 1 ]]; then
     command -v Xwayland >/dev/null 2>&1 \
         || fail 'Xwayland is not installed; set DENIAL_ANLAND_XWAYLAND=0 to skip it'
-    export XWAYLAND_GBM_DEVICE="${XWAYLAND_GBM_DEVICE:-$render}"
+    if [[ -n $render ]]; then export XWAYLAND_GBM_DEVICE="${XWAYLAND_GBM_DEVICE:-$render}"; fi
 fi
 
 if [[ "$mode" == check ]]; then
@@ -194,10 +214,11 @@ flock -n 9 || fail 'another producer owns the Anland session lock'
 args=(
     --backend anland
     --wayland
-    --render-device "$render"
     --flutter-bundle "$bundle"
     --output-config "$output_config"
 )
+# A Mali kbase SoC has no DRM render node; the backend renders surfaceless.
+if [[ -n $render ]]; then args+=(--render-device "$render"); fi
 if ((full)); then
     log 'starting the Denial desktop: shell, Polkit, portal and applications'
 else
