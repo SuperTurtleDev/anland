@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.hardware.display.DisplayManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -34,6 +35,7 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     static final String KEY_DISPLAY = "projection_display";
     private static final String TAG = "AnlandProjection";
     private static final long SURFACE_TIMEOUT_MS = 5000;
+    private static final long REFRESH_FALLBACK_DELAY_MS = 1200;
     private enum State { IDLE, STARTING, ACTIVE, STOPPING }
 
     // One external session at a time. Each Activity still owns its own local desktop.
@@ -46,10 +48,16 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     private final Set<Runnable> observers = new LinkedHashSet<>();
     private final RelativePointerMotion mouse = new RelativePointerMotion(this::movePointer);
     private final Runnable surfaceTimeout = () -> fail(R.string.projection_failed);
+    private final Runnable refreshFallback = this::tryHardwareRefresh;
+    private final QualcommDisplayConfig hardware = new QualcommDisplayConfig(new SuCommand.SuRunner());
     private final FrameLayout controls;
     private State state = State.IDLE;
     private Display display;
     private ExternalDisplayPresentation presentation;
+    private int preferredRefreshRate;
+    private int hardwareRefreshRate;
+    private volatile int refreshGeneration;
+    private boolean hardwareRequested;
     private long session;
     private int width;
     private int height;
@@ -89,6 +97,12 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     boolean isAvailable() { return !closed && !owner.isFinishing(); }
     Display outputDisplay() { return isProjecting() ? display : owner.getDisplay(); }
     Display controllerDisplay() { return owner.getDisplay(); }
+    Display projectionDisplay() { return display; }
+    boolean canUseProjectionMode(Display.Mode mode) { return owner.canUseProjectionMode(mode); }
+    int hardwareRefreshRate() { return hardwareRefreshRate; }
+    float outputRefreshRate() {
+        return hardwareRefreshRate != 0 ? hardwareRefreshRate / 1000f : display.getRefreshRate();
+    }
     long session() { return session; }
     String displayName() { return display == null ? "" : display.getName(); }
     static ProjectionController current() { return current; }
@@ -142,7 +156,7 @@ final class ProjectionController implements DisplayManager.DisplayListener,
         return nameMatches == 1 ? match : null;
     }
 
-    void start(Context visibleContext, String preferredDisplay) {
+    void start(Context visibleContext, String preferredDisplay, int refreshRate) {
         if (!isAvailable() || state != State.IDLE)
             return;
         if (current != null) {
@@ -160,6 +174,8 @@ final class ProjectionController implements DisplayManager.DisplayListener,
             return;
         }
 
+        preferredRefreshRate = refreshRate;
+        width = 0;
         state = State.STARTING;
         session = SystemClock.elapsedRealtimeNanos();
         current = this;
@@ -182,10 +198,85 @@ final class ProjectionController implements DisplayManager.DisplayListener,
         }
         try {
             presentation = new ExternalDisplayPresentation(owner, display, this);
+            applyWindowRefreshRate();
             presentation.show();
         } catch (WindowManager.InvalidDisplayException | WindowManager.BadTokenException | SecurityException error) {
             Log.w(TAG, "Could not show external display", error);
             fail(R.string.projection_failed);
+        }
+    }
+
+    void setPreferredRefreshRate(int rate) {
+        preferredRefreshRate = rate;
+        applyWindowRefreshRate();
+        if (rate == 0) {
+            restoreHardwareRefresh();
+            if (isProjecting())
+                transport.setRefreshRate(outputRefreshRate());
+        } else {
+            scheduleHardwareRefresh();
+        }
+        changed();
+    }
+
+    private void applyWindowRefreshRate() {
+        if (presentation != null && display.isValid()) {
+            int modeId = preferredRefreshRate == 0 ? 0 : ProjectionRefreshRate
+                    .modeIds(display, this::canUseProjectionMode).getOrDefault(preferredRefreshRate, 0);
+            presentation.setPreferredMode(modeId);
+        }
+    }
+
+    private void scheduleHardwareRefresh() {
+        refreshGeneration++;
+        handler.removeCallbacks(refreshFallback);
+        if (isRequested() && width > 0 && preferredRefreshRate > 0
+                && Build.VERSION.SDK_INT >= 34 && owner.allowsProjectionRoot()
+                && ("QTI".equalsIgnoreCase(Build.SOC_MANUFACTURER)
+                    || "Qualcomm".equalsIgnoreCase(Build.SOC_MANUFACTURER)))
+            handler.postDelayed(refreshFallback, REFRESH_FALLBACK_DELAY_MS);
+    }
+
+    private void tryHardwareRefresh() {
+        int rate = preferredRefreshRate;
+        if (!isRequested() || !display.isValid() || !owner.allowsProjectionRoot()
+                || !ProjectionRefreshRate.modeIds(display, this::canUseProjectionMode).containsKey(rate))
+            return;
+        Display.Mode mode = display.getMode();
+        if (hardwareRefreshRate == 0 && ProjectionRefreshRate.millihertz(mode) == rate)
+            return;
+        int id = display.getDisplayId();
+        int generation = refreshGeneration;
+        hardwareRequested = true;
+        QualcommDisplayConfig.WORKER.execute(() -> {
+            if (generation != refreshGeneration)
+                return;
+            boolean applied = hardware.switchMode(id, mode.getPhysicalWidth(), mode.getPhysicalHeight(),
+                    rate, () -> generation == refreshGeneration);
+            handler.post(() -> {
+                if (generation != refreshGeneration)
+                    return;
+                if (applied) {
+                    hardwareRefreshRate = rate;
+                    Log.i(TAG, "External display " + id + " hardware refresh: " + rate + " mHz");
+                    if (isProjecting())
+                        transport.setRefreshRate(outputRefreshRate());
+                    changed();
+                } else {
+                    Log.w(TAG, "External display " + id + " rejected hardware refresh: " + rate + " mHz");
+                    toast(R.string.projection_hardware_refresh_failed);
+                }
+            });
+        });
+    }
+
+    private void restoreHardwareRefresh() {
+        refreshGeneration++;
+        handler.removeCallbacks(refreshFallback);
+        hardwareRefreshRate = 0;
+        if (hardwareRequested) {
+            hardwareRequested = false;
+            QualcommDisplayConfig.WORKER.execute(hardware::restore);
         }
     }
 
@@ -197,6 +288,7 @@ final class ProjectionController implements DisplayManager.DisplayListener,
             return;
         }
         boolean first = state == State.STARTING;
+        boolean initial = width == 0;
         state = State.ACTIVE;
         width = w;
         height = h;
@@ -211,6 +303,8 @@ final class ProjectionController implements DisplayManager.DisplayListener,
         }
         handler.removeCallbacks(surfaceTimeout);
         owner.useProjectionSurface(surface, display, w, h);
+        if (initial)
+            scheduleHardwareRefresh();
         changed();
     }
 
@@ -272,6 +366,7 @@ final class ProjectionController implements DisplayManager.DisplayListener,
         boolean hadOutput = isProjecting();
         state = State.STOPPING;
         handler.removeCallbacks(surfaceTimeout);
+        restoreHardwareRefresh();
         if (hadOutput)
             owner.releaseProjectionSurface();
         ExternalDisplayPresentation closing = presentation;
@@ -313,12 +408,14 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     }
 
     @Override public void onDisplayChanged(int id) {
-        if (isProjecting() && display.getDisplayId() == id) {
-            if (!owner.canProjectTo(display)) {
+        if (isRequested() && display.getDisplayId() == id) {
+            if (isProjecting() && !owner.canProjectTo(display)) {
                 fail(R.string.projection_hdr_unsupported);
                 return;
             }
-            transport.setRefreshRate(display.getRefreshRate());
+            applyWindowRefreshRate();
+            if (isProjecting())
+                transport.setRefreshRate(outputRefreshRate());
         }
         changed();
     }

@@ -415,6 +415,9 @@
     <string name="projection_target">目标外接屏 · %1$s</string>
     <string name="projection_display_label">%1$s（%2$d）</string>
     <string name="projection_automatic">自动选择</string>
+    <string name="projection_refresh_rate">外屏刷新率</string>
+    <string name="projection_refresh_summary">刷新率 · %1$s（当前 %2$s）</string>
+    <string name="projection_hardware_refresh_failed">高通接口未能切换外屏刷新率。</string>
     <string name="projection_status_idle">桌面显示在本机</string>
     <string name="projection_starting">正在连接外接屏…</string>
     <string name="projection_status_active">正在投屏到 %1$s</string>

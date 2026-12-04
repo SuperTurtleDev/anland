@@ -55,6 +55,15 @@ final class ExternalDisplayPresentation extends Presentation implements SurfaceH
             insets.hide(WindowInsets.Type.systemBars());
     }
 
+    void setPreferredMode(int modeId) {
+        Window window = getWindow();
+        WindowManager.LayoutParams attrs = window.getAttributes();
+        if (attrs.preferredDisplayModeId != modeId) {
+            attrs.preferredDisplayModeId = modeId;
+            window.setAttributes(attrs);
+        }
+    }
+
     @Override public void surfaceCreated(SurfaceHolder holder) {}
 
     @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {

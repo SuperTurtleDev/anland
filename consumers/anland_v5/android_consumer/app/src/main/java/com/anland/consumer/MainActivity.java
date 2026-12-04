@@ -402,7 +402,7 @@ public class MainActivity extends Activity
     private void pushRefreshRate() {
         Display d = projection == null ? getDisplay() : projection.outputDisplay();
         if (d != null)
-            mNative.setRefreshRate(d.getRefreshRate());
+            mNative.setRefreshRate(projecting() ? projection.outputRefreshRate() : d.getRefreshRate());
     }
 
     private boolean supportsHdr10() {
@@ -420,6 +420,10 @@ public class MainActivity extends Activity
             Display.HdrCapabilities caps = display.getHdrCapabilities();
             types = caps == null ? new int[0] : caps.getSupportedHdrTypes();
         }
+        return hasHdr10(types);
+    }
+
+    private static boolean hasHdr10(int[] types) {
         for (int type : types) {
             if (type == Display.HdrCapabilities.HDR_TYPE_HDR10)
                 return true;
@@ -513,6 +517,14 @@ public class MainActivity extends Activity
     boolean canProjectTo(Display display) {
         return !displayFailed && !isFinishing() && display != null && display.isValid()
                 && (!hdrEnabled || supportsHdr10(display));
+    }
+
+    boolean canUseProjectionMode(Display.Mode mode) {
+        return !hdrEnabled || Build.VERSION.SDK_INT < 34 || hasHdr10(mode.getSupportedHdrTypes());
+    }
+
+    boolean allowsProjectionRoot() {
+        return getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(KEY_USE_ROOT, true);
     }
 
     void useProjectionSurface(Surface surface, Display display, int width, int height) {
@@ -627,7 +639,7 @@ public class MainActivity extends Activity
         applyConnectionConfig(display);
         mNative.setScreenSize(width, height);
         if (display != null)
-            mNative.setRefreshRate(display.getRefreshRate());
+            mNative.setRefreshRate(projecting() ? projection.outputRefreshRate() : display.getRefreshRate());
         mNative.start(surface, clipboard, this);
         connectedW = width;
         connectedH = height;

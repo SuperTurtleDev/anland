@@ -375,26 +375,36 @@ public class SettingsActivity extends Activity {
 
     private void showProjectionPage() {
         currentPage = Page.PROJECTION;
+        int task = getIntent().getIntExtra(ProjectionController.EXTRA_CONTROLLER_TASK, -1);
+        ProjectionController controller = MainActivity.projectionForTask(task);
+        Display local = controller == null ? getDisplay() : controller.controllerDisplay();
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+
         LinearLayout root = newPage(R.string.projection_title);
         Switch toggle = new Switch(this);
         toggle.setText(R.string.projection_title);
         root.addView(toggle);
         Button target = new Button(this);
         root.addView(target);
+        ProjectionRefreshRate refresh = new ProjectionRefreshRate(this, prefs,
+                mode -> controller == null || controller.canUseProjectionMode(mode),
+                rate -> {
+                    if (controller != null)
+                        controller.setPreferredRefreshRate(rate);
+                });
+        root.addView(refresh);
         TextView status = new TextView(this);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         root.addView(status);
         setContent(root);
 
-        int task = getIntent().getIntExtra(ProjectionController.EXTRA_CONTROLLER_TASK, -1);
-        ProjectionController controller = MainActivity.projectionForTask(task);
-        Display local = controller == null ? getDisplay() : controller.controllerDisplay();
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         String key = ProjectionController.KEY_DISPLAY;
         Runnable update = () -> {
             String preference = prefs.getString(key, "");
             Display selected = ProjectionController.select(ProjectionController.choices(this, local), preference);
             boolean requested = controller != null && controller.isRequested();
+            refresh.update(requested ? controller.projectionDisplay() : selected,
+                    requested ? controller.hardwareRefreshRate() : 0);
             toggle.setChecked(requested);
             toggle.setEnabled(requested || (controller != null && controller.isAvailable() && selected != null));
             target.setEnabled(!requested);
@@ -414,7 +424,7 @@ public class SettingsActivity extends Activity {
             if (controller == null)
                 return;
             if (toggle.isChecked())
-                controller.start(this, prefs.getString(key, ""));
+                controller.start(this, prefs.getString(key, ""), prefs.getInt(ProjectionRefreshRate.KEY, 0));
             else
                 controller.stop();
             update.run();
