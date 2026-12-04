@@ -3,6 +3,9 @@ package com.anland.consumer;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
 
 import java.nio.charset.StandardCharsets;
 
@@ -16,73 +19,94 @@ import java.nio.charset.StandardCharsets;
  * with {@code jni/native_consumer.c}.
  */
 public final class Clipboard {
-    private final Context context;
-    // The owning window's native transport; clipboard pushes go through it.
+    private static final String TAG = "AnlandClipboard";
+    private final ClipboardManager manager;
     private final Native mNative;
-    // Last text we pushed either way; used to skip the clipListener echo.
-    private String mLastSentClip = null;
-    private boolean mClipListening = false;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ClipboardManager.OnPrimaryClipChangedListener listener = this::pushClipboard;
+
+    // JNI updates the epoch before posting work. Clipboard state lives on the main thread.
+    private volatile long transportEpoch;
+    private long appliedEpoch;
+    private String lastSentClip;
+    private boolean listening;
 
     Clipboard(Context context, Native n) {
-        this.context = context;
-        this.mNative = n;
+        manager = context.getSystemService(ClipboardManager.class);
+        mNative = n;
     }
 
-    private final ClipboardManager.OnPrimaryClipChangedListener clipListener =
-        () -> pushClipboard();
-
-    // Called from the native event thread to set clipboard text on Android.
-    public void nativeSetClipboardText(String text) {
-        ClipboardManager cm = context.getSystemService(ClipboardManager.class);
-        if (cm != null) {
-            mLastSentClip = text;  // 记录，clipListener 回环时会比对跳过
-            cm.setPrimaryClip(ClipData.newPlainText("anland", text));
-        }
-    }
-
-    // Called from native C on exit_fallback to send initial clipboard sync.
-    public void nativeClipboardSync() {
-        ClipboardManager cm = context.getSystemService(ClipboardManager.class);
-        if (cm == null) return;
-        ClipData clip = cm.getPrimaryClip();
-        if (clip != null && clip.getItemCount() > 0) {
-            CharSequence text = clip.getItemAt(0).getText();
-            if (text != null) {
-                mLastSentClip = text.toString();
-                mNative.sendClipboard(text.toString().getBytes(StandardCharsets.UTF_8));
+    public void nativeSetClipboardText(long epoch, byte[] utf8) {
+        handler.post(() -> {
+            if (manager == null || !isCurrentTransport(epoch))
+                return;
+            String text = new String(utf8, StandardCharsets.UTF_8);
+            if (text.equals(lastSentClip))
+                return;
+            String previous = lastSentClip;
+            lastSentClip = text; // Suppress the listener echo.
+            try {
+                manager.setPrimaryClip(ClipData.newPlainText("anland", text));
+            } catch (RuntimeException e) {
+                lastSentClip = previous;
+                Log.w(TAG, "Could not set system clipboard", e);
             }
+        });
+    }
+
+    public void nativeClipTransport(long epoch) {
+        transportEpoch = epoch;
+        handler.post(() -> {
+            if (epoch != transportEpoch)
+                return;
+            appliedEpoch = epoch;
+            lastSentClip = null;
+            boolean active = isCurrentTransport(epoch);
+            setListening(active);
+            if (active)
+                pushClipboard();
+        });
+    }
+
+    private boolean isCurrentTransport(long epoch) {
+        return epoch != 0 && epoch == transportEpoch && epoch == appliedEpoch
+                && epoch == mNative.activeTransportEpoch();
+    }
+
+    private void setListening(boolean enable) {
+        if (manager == null || listening == enable)
+            return;
+        try {
+            if (enable) {
+                manager.addPrimaryClipChangedListener(listener);
+            } else {
+                manager.removePrimaryClipChangedListener(listener);
+            }
+            listening = enable;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not update system clipboard listener", e);
         }
     }
 
-    // Called from native C: true = register clip listener, false = unregister.
-    public void nativeClipListening(boolean enable) {
-        ClipboardManager cm = context.getSystemService(ClipboardManager.class);
-        if (cm == null) return;
-        if (enable) {
-            if (mClipListening) return;  // already registered
-            cm.addPrimaryClipChangedListener(clipListener);
-            mClipListening = true;
-        } else {
-            if (!mClipListening) return;  // not registered
-            cm.removePrimaryClipChangedListener(clipListener);
-            mClipListening = false;
-        }
-    }
-
-    // Push clipboard only if content actually changed.
     public void pushClipboard() {
-        ClipboardManager cm = context.getSystemService(ClipboardManager.class);
-        if (cm == null) return;
-        ClipData clip = cm.getPrimaryClip();
-        if (clip != null && clip.getItemCount() > 0) {
+        long epoch = transportEpoch;
+        if (manager == null || !isCurrentTransport(epoch))
+            return;
+        String clipText;
+        try {
+            ClipData clip = manager.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0)
+                return;
             CharSequence text = clip.getItemAt(0).getText();
-            if (text != null) {
-                String clipText = text.toString();
-                if (!clipText.equals(mLastSentClip)) {
-                    mLastSentClip = clipText;
-                    mNative.sendClipboard(clipText.getBytes(StandardCharsets.UTF_8));
-                }
-            }
+            if (text == null)
+                return;
+            clipText = text.toString();
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Could not read system clipboard", e);
+            return;
         }
+        if (!clipText.equals(lastSentClip)
+                && mNative.sendClipboard(epoch, clipText.getBytes(StandardCharsets.UTF_8)))
+            lastSentClip = clipText;
     }
 }

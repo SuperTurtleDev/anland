@@ -14,6 +14,9 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
 
 /**
  * Bridges the Android system soft keyboard to the remote compositor.
@@ -60,6 +63,7 @@ public final class SystemIME {
     private final Native mNative;
     private InputMethodManager imm;
     private EditText hiddenInput;
+    private ForwardingInputConnection activeConnection;
     /** Incremented whenever a pending show becomes obsolete (for example, hide). */
     private int showRequestId;
 
@@ -85,9 +89,15 @@ public final class SystemIME {
             @Override
             public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
                 super.onCreateInputConnection(outAttrs); // fills outAttrs only
-                return new ForwardingInputConnection(this);
+                resetTransportInput();
+                activeConnection = new ForwardingInputConnection(this);
+                return activeConnection;
             }
         };
+        hiddenInput.setOnFocusChangeListener((view, focused) -> {
+            if (!focused)
+                resetTransportInput();
+        });
         hiddenInput.setBackgroundColor(Color.TRANSPARENT);
         hiddenInput.setCursorVisible(false);
         hiddenInput.setAlpha(0f);
@@ -123,7 +133,10 @@ public final class SystemIME {
         if (text.isEmpty()) return;
         mMirror.append(text);
         if (mMirror.length() > MIRROR_CAP) {
-            mMirror.delete(0, mMirror.length() - MIRROR_CAP);
+            int start = mMirror.length() - MIRROR_CAP;
+            if (Character.isSurrogatePair(mMirror.charAt(start - 1), mMirror.charAt(start)))
+                start++;
+            mMirror.delete(0, start);
         }
         mNative.sendTextInput(text.getBytes(StandardCharsets.UTF_8));
     }
@@ -131,6 +144,27 @@ public final class SystemIME {
     private void tapKey(int evdevCode) {
         mNative.sendKey(0, evdevCode);
         mNative.sendKey(1, evdevCode);
+    }
+
+    private static void trimCodePoints(StringBuilder text, int count) {
+        if (count == 0)
+            return;
+        int end = text.length();
+        int known = text.codePointCount(0, end);
+        text.setLength(text.offsetByCodePoints(end, -Math.min(count, known)));
+    }
+
+    void resetTransportInput() {
+        if (activeConnection != null)
+            activeConnection.clearInput();
+        mMirror.setLength(0);
+    }
+
+    void sendBackspaceTap(int evdev) {
+        if (activeConnection != null && activeConnection.canSendImeInput()) {
+            tapKey(evdev);
+            activeConnection.recordBackspace(1);
+        }
     }
 
     // Maps soft-keyboard characters to Android key codes so a bar modifier can be
@@ -209,13 +243,49 @@ public final class SystemIME {
     private final class ForwardingInputConnection extends BaseInputConnection {
         // What we have already forwarded for the in-progress composition.
         private final StringBuilder composing = new StringBuilder();
+        private final Map<Long, Integer> forwardedKeys = new HashMap<>();
+        private long inputEpoch;
 
         ForwardingInputConnection(View target) {
             super(target, false);
         }
 
+        private boolean canSendImeInput() {
+            if (activeConnection != this)
+                return false;
+            long epoch = mNative.activeTransportEpoch();
+            if (epoch != inputEpoch) {
+                forwardedKeys.clear();
+                composing.setLength(0);
+                mMirror.setLength(0);
+                inputEpoch = epoch;
+            }
+            return epoch != 0 && hiddenInput.isEnabled() && hiddenInput.hasFocus()
+                    && activity.hasWindowFocus();
+        }
+
+        private void clearInput() {
+            if (!forwardedKeys.isEmpty() && inputEpoch == mNative.activeTransportEpoch()) {
+                for (int evdev : new HashSet<>(forwardedKeys.values()))
+                    mNative.sendKey(1, evdev);
+            }
+            forwardedKeys.clear();
+            composing.setLength(0);
+        }
+
+        @Override
+        public void closeConnection() {
+            super.closeConnection();
+            if (activeConnection == this) {
+                resetTransportInput();
+                activeConnection = null;
+            }
+        }
+
         @Override
         public boolean commitText(CharSequence text, int newCursorPosition) {
+            if (!canSendImeInput())
+                return true;
             final String s = text == null ? "" : text.toString();
             // If a bar modifier (CTRL/ALT/...) is held, combine it with the typed
             // character and send as a key combo instead of inserting text.
@@ -236,6 +306,8 @@ public final class SystemIME {
 
         @Override
         public boolean setComposingText(CharSequence text, int newCursorPosition) {
+            if (!canSendImeInput())
+                return true;
             final String s = text == null ? "" : text.toString();
             if (maybeSendModifierCombo(s)) {
                 composing.setLength(0);
@@ -253,30 +325,33 @@ public final class SystemIME {
 
         @Override
         public boolean deleteSurroundingText(int beforeLength, int afterLength) {
-            for (int i = 0; i < beforeLength; i++) {
-                if (mMirror.length() > 0) {
-                    mMirror.setLength(mMirror.offsetByCodePoints(mMirror.length(), -1));
-                }
-                tapKey(EVDEV_BACKSPACE);
-            }
-            for (int i = 0; i < afterLength; i++) {
-                tapKey(EVDEV_DELETE);
-            }
+            if (!canSendImeInput() || beforeLength < 0 || afterLength < 0)
+                return true;
+            int end = mMirror.length();
+            int knownUnits = Math.min(beforeLength, end);
+            int codePoints = mMirror.codePointCount(end - knownUnits, end);
+            deleteCodePoints(codePoints + (beforeLength - knownUnits), afterLength);
             return true;
         }
 
         @Override
         public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
-            for (int i = 0; i < beforeLength; i++) {
-                if (mMirror.length() > 0) {
-                    mMirror.setLength(mMirror.offsetByCodePoints(mMirror.length(), -1));
-                }
-                tapKey(EVDEV_BACKSPACE);
-            }
-            for (int i = 0; i < afterLength; i++) {
-                tapKey(EVDEV_DELETE);
-            }
+            if (canSendImeInput() && beforeLength >= 0 && afterLength >= 0)
+                deleteCodePoints(beforeLength, afterLength);
             return true;
+        }
+
+        private void deleteCodePoints(int before, int after) {
+            recordBackspace(before);
+            for (int i = 0; i < before; i++)
+                tapKey(EVDEV_BACKSPACE);
+            for (int i = 0; i < after; i++)
+                tapKey(EVDEV_DELETE);
+        }
+
+        private void recordBackspace(int count) {
+            trimCodePoints(mMirror, count);
+            trimCodePoints(composing, count);
         }
 
         // The IME reclaims text it previously committed as a fresh composing region
@@ -292,6 +367,8 @@ public final class SystemIME {
         // word-relative.
         @Override
         public boolean setComposingRegion(int start, int end) {
+            if (!canSendImeInput())
+                return true;
             final int len = end - start;
             if (len >= 0 && len <= mMirror.length()) {
                 composing.setLength(0);
@@ -302,21 +379,29 @@ public final class SystemIME {
 
         @Override
         public boolean sendKeyEvent(KeyEvent event) {
+            if (!canSendImeInput())
+                return true;
             final int evdev = toEvdevKey(event.getKeyCode());
             if (evdev == 0) {
                 return super.sendKeyEvent(event);
             }
-            if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                mNative.sendKey(0, evdev);
+            long key = KeyPresses.identity(event);
+            if (KeyPresses.isFreshDown(event) && !forwardedKeys.containsKey(key)) {
+                boolean alreadyHeld = forwardedKeys.containsValue(evdev);
+                forwardedKeys.put(key, evdev);
+                if (!alreadyHeld)
+                    mNative.sendKey(0, evdev);
             } else if (event.getAction() == KeyEvent.ACTION_UP) {
-                mNative.sendKey(1, evdev);
+                Integer held = forwardedKeys.remove(key);
+                if (held == null || forwardedKeys.containsValue(held))
+                    return true;
+                mNative.sendKey(1, held);
                 // Keep the mirror consistent with a raw key edit. A backspace pops the
                 // tail; anything else (Enter, Tab, arrows, ...) moves the cursor or
                 // inserts content our tail-only model can't track, so drop the mirror
                 // and composing tracker rather than risk seeding a bad region later.
-                if (evdev == EVDEV_BACKSPACE) {
-                    if (mMirror.length() > 0)
-                        mMirror.setLength(mMirror.offsetByCodePoints(mMirror.length(), -1));
+                if (held == EVDEV_BACKSPACE) {
+                    recordBackspace(1);
                 } else {
                     mMirror.setLength(0);
                     composing.setLength(0);
@@ -338,12 +423,9 @@ public final class SystemIME {
                 prefix--; // never split a surrogate pair
             }
             final int erase = prev.codePointCount(prefix, prev.length());
-            for (int i = 0; i < erase; i++) {
-                if (mMirror.length() > 0) {
-                    mMirror.setLength(mMirror.offsetByCodePoints(mMirror.length(), -1));
-                }
+            trimCodePoints(mMirror, erase);
+            for (int i = 0; i < erase; i++)
                 tapKey(EVDEV_BACKSPACE);
-            }
             if (prefix < next.length()) {
                 sendText(next.substring(prefix));
             }
@@ -353,12 +435,9 @@ public final class SystemIME {
 
         private void eraseComposing() {
             final int erase = composing.codePointCount(0, composing.length());
-            for (int i = 0; i < erase; i++) {
-                if (mMirror.length() > 0) {
-                    mMirror.setLength(mMirror.offsetByCodePoints(mMirror.length(), -1));
-                }
+            trimCodePoints(mMirror, erase);
+            for (int i = 0; i < erase; i++)
                 tapKey(EVDEV_BACKSPACE);
-            }
             composing.setLength(0);
         }
     }

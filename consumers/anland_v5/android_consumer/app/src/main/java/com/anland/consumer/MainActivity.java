@@ -372,6 +372,8 @@ public class MainActivity extends Activity
             lifecycleHandler.postDelayed(delayedFocusStop, FOCUS_STOP_DELAY_MS);
         }
         if (!hasFocus) {
+            if (systemIme != null)
+                systemIme.resetTransportInput();
             softKeyboardChord.clearHeld();
             cancelOverlayTouches();
             tabletInput.cancelAll(SystemClock.uptimeMillis());
@@ -508,6 +510,8 @@ public class MainActivity extends Activity
         tabletInput.cancelAll(SystemClock.uptimeMillis());
         cancelOverlayTouches();
         cancelPendingReconnect();
+        if (systemIme != null)
+            systemIme.resetTransportInput();
         if (mNative != null)
             mNative.stop();
         resetTabletIdentitySession();
@@ -545,6 +549,8 @@ public class MainActivity extends Activity
         applyCameraState();
         tabletInput.cancelAll(SystemClock.uptimeMillis());
         releaseScreenTouches();
+        if (systemIme != null)
+            systemIme.resetTransportInput();
         mNative.stop();
         resetTabletIdentitySession();
         connectedW = 0;
@@ -3102,10 +3108,8 @@ public class MainActivity extends Activity
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             int evdev = KeyResolver.resolveEvdevCode(event.getKeyCode(),
                     event.getScanCode(), false);
-            if (evdev > 0) {
-                mNative.sendKey(0, evdev);
-                mNative.sendKey(1, evdev);
-            }
+            if (evdev > 0)
+                systemIme.sendBackspaceTap(evdev);
         }
         return true;   /* UP swallowed — already released with the tap */
     }

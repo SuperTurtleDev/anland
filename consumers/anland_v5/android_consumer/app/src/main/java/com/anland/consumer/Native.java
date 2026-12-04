@@ -62,6 +62,8 @@ public final class Native {
             nativeStop(handle);
         }
     }
+    /** Zero when the producer cannot accept input. */
+    synchronized long activeTransportEpoch() { return nativeActiveTransportEpoch(handle); }
     /** Mark this instance focused: its camera client receives real frames, others blank. */
     public synchronized void setFocused(boolean focused) { nativeSetFocused(handle, focused); }
     public synchronized void setCustomResolution(int width, int height) { nativeSetCustomResolution(handle, width, height); }
@@ -81,7 +83,9 @@ public final class Native {
                 x, y, pressure, tiltX, tiltY, distance, flags, buttons, timeMsec);
     }
     public synchronized void setRefreshRate(float hz) { nativeSetRefreshRate(handle, hz); }
-    public synchronized void sendClipboard(byte[] data) { nativeSendClipboard(handle, data); }
+    synchronized boolean sendClipboard(long epoch, byte[] data) {
+        return nativeSendClipboard(handle, epoch, data);
+    }
     public synchronized void sendTextInput(byte[] data) { nativeSendTextInput(handle, data); }
     public synchronized void setMicEnabled(boolean enabled) { nativeSetMicEnabled(handle, enabled); }
     public synchronized void setAudioLatency(int speakerMs, int micMs) { nativeSetAudioLatency(handle, speakerMs, micMs); }
@@ -101,13 +105,14 @@ public final class Native {
 
     // With static natives there is no `thiz`, so native is handed the object it
     // calls back into (the Clipboard hosting nativeSetClipboardText /
-    // nativeClipListening / nativeClipboardSync). It is stored per-instance as the
+    // nativeClipTransport). It is stored per-instance as the
     // global ref used by the event thread's clipboard callbacks.
     // activityTarget is the owning MainActivity; native calls its onFallback() when the
     // display lib drops the connection (see on_fallback in native_consumer.c).
     private static native void nativeStart(long handle, Surface surface, Object clipboardTarget,
                                            Object activityTarget);
     private static native void nativeStop(long handle);
+    private static native long nativeActiveTransportEpoch(long handle);
     private static native void nativeSetCustomResolution(long handle, int width, int height);
     private static native void nativeSetScreenSize(long handle, int width, int height);
     private static native void nativeSetHdrSdrWhiteNits(long handle, int nits);
@@ -124,7 +129,7 @@ public final class Native {
                                                        float tiltX, float tiltY, float distance,
                                                        int flags, int buttons, long timeMsec);
     private static native void nativeSetRefreshRate(long handle, float hz);
-    private static native void nativeSendClipboard(long handle, byte[] data);
+    private static native boolean nativeSendClipboard(long handle, long epoch, byte[] data);
     private static native void nativeSendTextInput(long handle, byte[] data);
     private static native void nativeSetMicEnabled(long handle, boolean enabled);
     private static native void nativeSetAudioLatency(long handle, int speakerMs, int micMs);

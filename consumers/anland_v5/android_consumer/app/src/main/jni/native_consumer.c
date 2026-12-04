@@ -80,6 +80,9 @@ struct consumer_state {
     bool input_hdr_enabled; /* connected stream mode, guarded by input_lock */
     ANativeWindow *window;
     display_ctx *ctx;
+    /* Both fields are updated under input_lock then ctx_lock. A ctx can reconnect. */
+    uint64_t transport_epoch;
+    bool transport_active;
     pthread_t render_thread;
     atomic_bool running;
     bool render_joinable;
@@ -139,8 +142,7 @@ struct consumer_state {
     bool  motion_has_last;
     float motion_last_x, motion_last_y;
 
-    /* Clipboard callback target: the Java object whose nativeSetClipboardText /
-     * nativeClipListening / nativeClipboardSync the event thread calls (per-instance). */
+    /* Per-instance Java clipboard callback target. */
     jobject clipboard_obj;
 
     /* Owning MainActivity: on_fallback() calls its onFallback() when the display lib
@@ -189,11 +191,11 @@ static void call_display_error(JNIEnv *env, jobject activity, int error)
     }
 }
 
-static void set_clip_listening(JNIEnv *env, jobject clipboard, jboolean listening)
+static void set_clip_transport(JNIEnv *env, jobject clipboard, jlong epoch)
 {
-    jmethodID method = callback_method(env, clipboard, "nativeClipListening", "(Z)V");
+    jmethodID method = callback_method(env, clipboard, "nativeClipTransport", "(J)V");
     if (method) {
-        (*env)->CallVoidMethod(env, clipboard, method, listening);
+        (*env)->CallVoidMethod(env, clipboard, method, epoch);
         clear_jni_exception(env);
     }
 }
@@ -508,10 +510,10 @@ static void *event_thread_func(void *arg)
         return NULL;
     }
 
-    jmethodID set_clip = callback_method(env, s->clipboard_obj,
-                                         "nativeSetClipboardText", "(Ljava/lang/String;)V");
+    jmethodID set_clip = callback_method(env, s->clipboard_obj, "nativeSetClipboardText", "(J[B)V");
     jmethodID set_var = callback_method(env, s->activity_obj, "nativeSetConsumerVar", "(II)V");
     display_ctx *ctx = s->ctx;
+    jlong epoch = (jlong)s->transport_epoch;
 
     while (s->event_running) {
         struct OutputEvent ev;
@@ -529,19 +531,21 @@ static void *event_thread_func(void *arg)
              * pre-created fds back over SCM_RIGHTS. */
             handle_resource_request(ctx, &ev);
         } else if (ev.type == OUTPUT_TYPE_CLIPBOARD && ev.clipboard.size > 0) {
-            char *buf = set_clip ? malloc((size_t)ev.clipboard.size + 1) : NULL;
+            uint32_t size = ev.clipboard.size;
+            char *buf = set_clip && size <= INT32_MAX ? malloc(size) : NULL;
             if (!buf) {
                 handle_unhandled_event(ctx, &ev);
                 continue;
             }
 
-            if (poll_output_event_extend_data(ctx, buf, ev.clipboard.size, 5000) == 1
+            if (poll_output_event_extend_data(ctx, buf, size, 5000) == 1
                     && s->event_running) {
-                buf[ev.clipboard.size] = '\0';
-                jstring jstr = (*env)->NewStringUTF(env, buf);
-                if (jstr) {
-                    (*env)->CallVoidMethod(env, s->clipboard_obj, set_clip, jstr);
-                    (*env)->DeleteLocalRef(env, jstr);
+                jbyteArray bytes = (*env)->NewByteArray(env, (jsize)size);
+                if (bytes) {
+                    (*env)->SetByteArrayRegion(env, bytes, 0, (jsize)size, (jbyte *)buf);
+                    if (!clear_jni_exception(env))
+                        (*env)->CallVoidMethod(env, s->clipboard_obj, set_clip, epoch, bytes);
+                    (*env)->DeleteLocalRef(env, bytes);
                 }
             }
             clear_jni_exception(env);
@@ -1017,6 +1021,17 @@ static void interrupt_connection(struct consumer_state *s)
     pthread_mutex_unlock(&s->ctx_lock);
 }
 
+static jlong set_transport_active(struct consumer_state *s, bool active)
+{
+    pthread_mutex_lock(&s->input_lock);
+    pthread_mutex_lock(&s->ctx_lock);
+    s->transport_active = active;
+    jlong epoch = active ? (jlong)++s->transport_epoch : 0;
+    pthread_mutex_unlock(&s->ctx_lock);
+    pthread_mutex_unlock(&s->input_lock);
+    return epoch;
+}
+
 static void close_connection(struct consumer_state *s)
 {
     interrupt_connection(s);
@@ -1028,6 +1043,7 @@ static void close_connection(struct consumer_state *s)
     pthread_mutex_lock(&s->ctx_lock);
     display_ctx *ctx = s->ctx;
     s->ctx = NULL;
+    s->transport_active = false;
     pthread_mutex_unlock(&s->ctx_lock);
     s->input_hdr_enabled = false;
     s->motion_has_last = false;
@@ -1188,6 +1204,7 @@ static void on_fallback(void *userdata)
     struct consumer_state *s = userdata;
     LOGI("fallback triggered");
 
+    set_transport_active(s, false);
     stop_event_thread(s);
     audio_set_ctx(s->audio, NULL);
     topapp_change_tree(s, false);
@@ -1197,7 +1214,7 @@ static void on_fallback(void *userdata)
     JNIEnv *env = NULL;
     if ((*g_jvm)->AttachCurrentThread(g_jvm, &env, NULL) != JNI_OK)
         return;
-    set_clip_listening(env, s->clipboard_obj, JNI_FALSE);
+    set_clip_transport(env, s->clipboard_obj, 0);
     jmethodID method = callback_method(env, s->activity_obj, "onFallback", "()V");
     if (method) {
         (*env)->CallVoidMethod(env, s->activity_obj, method);
@@ -1212,6 +1229,7 @@ static void on_exit_fallback(void *userdata)
     if (!s->running)
         return;
 
+    jlong epoch = set_transport_active(s, true);
     LOGI("producer connected");
     audio_set_ctx(s->audio, s->ctx);
     if (s->topapp_run_enable && s->topapp_run_path[0] != '\0') {
@@ -1230,17 +1248,12 @@ static void on_exit_fallback(void *userdata)
     send_hdr_controls_locked(s);
     pthread_mutex_unlock(&s->input_lock);
 
-    start_event_thread(s);
     JNIEnv *env = NULL;
-    if ((*g_jvm)->AttachCurrentThread(g_jvm, &env, NULL) != JNI_OK)
-        return;
-    set_clip_listening(env, s->clipboard_obj, JNI_TRUE);
-    jmethodID sync = callback_method(env, s->clipboard_obj, "nativeClipboardSync", "()V");
-    if (sync) {
-        (*env)->CallVoidMethod(env, s->clipboard_obj, sync);
-        clear_jni_exception(env);
+    if ((*g_jvm)->AttachCurrentThread(g_jvm, &env, NULL) == JNI_OK) {
+        set_clip_transport(env, s->clipboard_obj, epoch);
+        (*g_jvm)->DetachCurrentThread(g_jvm);
     }
-    (*g_jvm)->DetachCurrentThread(g_jvm);
+    start_event_thread(s);
 }
 
 static void *render_thread_func(void *arg)
@@ -1395,7 +1408,7 @@ static void stop_pipeline(JNIEnv *env, struct consumer_state *s)
     audio_stop(s->audio);
     close_connection(s);
     if (s->clipboard_obj) {
-        set_clip_listening(env, s->clipboard_obj, JNI_FALSE);
+        set_clip_transport(env, s->clipboard_obj, 0);
         (*env)->DeleteGlobalRef(env, s->clipboard_obj);
         s->clipboard_obj = NULL;
     }
@@ -1661,6 +1674,21 @@ Java_com_anland_consumer_Native_nativeStop(
         stop_pipeline(env, s);
 }
 
+JNIEXPORT jlong JNICALL
+Java_com_anland_consumer_Native_nativeActiveTransportEpoch(
+    JNIEnv *env, jclass clazz, jlong handle)
+{
+    (void)env; (void)clazz;
+    struct consumer_state *s = STATE(handle);
+    if (!s)
+        return 0;
+    pthread_mutex_lock(&s->ctx_lock);
+    jlong epoch = s->running && s->transport_active && get_data_fd(s->ctx) >= 0
+                  ? (jlong)s->transport_epoch : 0;
+    pthread_mutex_unlock(&s->ctx_lock);
+    return epoch;
+}
+
 JNIEXPORT void JNICALL
 Java_com_anland_consumer_Native_nativeSetRefreshRate(
     JNIEnv *env, jclass clazz, jlong handle, jfloat hz)
@@ -1847,33 +1875,39 @@ Java_com_anland_consumer_Native_nativeSendTabletSample(
     pthread_mutex_unlock(&s->input_lock);
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jboolean JNICALL
 Java_com_anland_consumer_Native_nativeSendClipboard(
-    JNIEnv *env, jclass clazz, jlong handle, jbyteArray data)
+    JNIEnv *env, jclass clazz, jlong handle, jlong epoch, jbyteArray data)
 {
+    (void)clazz;
     struct consumer_state *s = STATE(handle);
-    if (!s || !data)
-        return;
+    if (!s || !epoch || !data)
+        return JNI_FALSE;
 
     jsize len = (*env)->GetArrayLength(env, data);
     if (len <= 0)
-        return;
+        return JNI_FALSE;
 
     char *buf = malloc(len);
     if (!buf)
-        return;
+        return JNI_FALSE;
     (*env)->GetByteArrayRegion(env, data, 0, len, (jbyte *)buf);
     if (clear_jni_exception(env)) {
         free(buf);
-        return;
+        return JNI_FALSE;
     }
 
     struct InputEvent ev = {
         .type = INPUT_TYPE_CLIPBOARD,
         .clipboard = { .size = (uint32_t)len },
     };
-    send_input_payload(s, &ev, buf, len);
+    pthread_mutex_lock(&s->input_lock);
+    bool sent = s->running && s->transport_active && s->transport_epoch == (uint64_t)epoch
+                && get_data_fd(s->ctx) >= 0
+                && push_input_event_with_length(s->ctx, &ev, buf, len) == 0;
+    pthread_mutex_unlock(&s->input_lock);
     free(buf);
+    return sent ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
