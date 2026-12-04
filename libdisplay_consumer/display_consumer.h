@@ -5,12 +5,22 @@
 #include "../common/protocol.h"
 
 typedef struct display_ctx display_ctx;
+/* These functions consume ctrl_fd on both success and failure. */
 int connect_to_deamon_with_fd(display_ctx **out, int ctrl_fd);
+int connect_to_deamon_with_fd_timeout(display_ctx **out, int ctrl_fd, int timeout_ms);
 int  connect_to_deamon(display_ctx **ctx, const char *socket_path);
+/* Wake socket users, then join them before calling disconnect. */
+void interrupt_display(display_ctx *ctx);
 void disconnect(display_ctx *ctx);
 int  set_screen_info(display_ctx *ctx, uint32_t width, uint32_t height, uint32_t format, uint32_t refresh);
+/* Buffer registration, selection, and waiting belong to one render caller.
+ * Fallback callbacks run during selection. A negative selection result means
+ * the caller should re-establish the daemon connection. */
 int  push_dmabufs(display_ctx *ctx, const int *fds, const struct buf_info *infos, int count);
 int  select_dmabuf(display_ctx *ctx, int idx);
+/* 1 = completed (optional owned fence), 0 = no frame pending, -1 = stopped
+ * or failed. A negative stop_fd disables cancellation via a separate fd. */
+int  wait_render_done(display_ctx *ctx, int stop_fd, int *fence_fd);
 int  refresh_done(display_ctx *ctx);
 int  push_input_event(display_ctx *ctx, const struct InputEvent *event);
 int  push_input_event_with_length(display_ctx *ctx, const struct InputEvent *event, void* payload, size_t size);
@@ -20,6 +30,9 @@ int  poll_output_event_extend_data(display_ctx *ctx, void* payload, size_t size,
 int  set_exit_fallback_callback(display_ctx *ctx, void (*on_exit_fallback)(void *), void *userdata);
 int  get_data_fd(display_ctx *ctx);
 int  get_audio_fd(display_ctx *ctx);
+/* Returns a descriptor the caller owns, or -1 when no channel is active. */
+int  dup_display_data_fd(display_ctx *ctx);
+int  dup_display_audio_fd(display_ctx *ctx);
 void handle_unhandled_event(display_ctx *ctx, const struct OutputEvent *event);
 
 

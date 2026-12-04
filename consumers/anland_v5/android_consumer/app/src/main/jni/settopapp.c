@@ -820,7 +820,7 @@ int main(int argc, char **argv)
     if (argc < 2) {
         LOGE("usage: %s <data_socket_inode> [stops=n1:n2:...] [noset]", argv[0]);
         LOGE("       %s <data_socket_inode> [stops=...] (promote whole tree)", argv[0]);
-        LOGE("       %s <pid> restore", argv[0]);
+        LOGE("       %s <pid> promote|restore", argv[0]);
         LOGE("       %s set <anchor_host_pid> <container_pid> opt=on|off [settree=...]", argv[0]);
         return 1;
     }
@@ -845,16 +845,17 @@ int main(int argc, char **argv)
         }
     }
 
-    if (argc >= 3 && strcmp(argv[2], "restore") == 0) {
+    bool promote = argc >= 3 && strcmp(argv[2], "promote") == 0;
+    if (promote || (argc >= 3 && strcmp(argv[2], "restore") == 0)) {
         pid_t root = (pid_t)atoi(argv[1]);
         if (root <= 0) {
-            LOGE("restore: bad pid '%s'", argv[1]);
+            LOGE("%s: bad pid '%s'", argv[2], argv[1]);
             return 1;
         }
-        /* "/" (the root cgroup of each hierarchy) == the top of the mounted
-         * controller: /dev/cpuctl/cgroup.procs and /dev/cpuset/cgroup.procs. */
-        int rc = move_tree("/proc", root, "/dev/cpuctl/cgroup.procs",
-                           "/dev/cpuset/cgroup.procs", "restore");
+        int rc = move_tree("/proc", root,
+                           promote ? "/dev/cpuctl/top-app/cgroup.procs" : "/dev/cpuctl/cgroup.procs",
+                           promote ? "/dev/cpuset/top-app/cgroup.procs" : "/dev/cpuset/cgroup.procs",
+                           argv[2]);
         if (rc < 0)
             return 2;
         printf("%d\n", (int)root);

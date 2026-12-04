@@ -59,13 +59,13 @@ int main(int argc, char **argv)
     const char *daemon_sock = argv[1];
     const char *bridge_sock = argv[2];
 
-    int dfd = connect_unix(daemon_sock);
+    int dfd = try_connect_unix(daemon_sock);
     if (dfd < 0) {
         LOGE("connect to daemon socket '%s' failed", daemon_sock);
         return 2;
     }
 
-    int bfd = connect_unix(bridge_sock);
+    int bfd = try_connect_unix(bridge_sock);
     if (bfd < 0) {
         LOGE("connect to bridge socket '%s' failed", bridge_sock);
         close(dfd);
