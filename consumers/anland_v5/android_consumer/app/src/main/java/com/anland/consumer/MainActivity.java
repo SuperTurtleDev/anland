@@ -98,6 +98,8 @@ public class MainActivity extends Activity
     static final String EXTRA_WINDOW_NAME = "window_name";
     // This window's own native transport instance (its own consumer_state handle).
     private Native mNative;
+    private ProjectionController projection;
+    private volatile int outputGeneration;
     // Keep the listener strongly referenced for this window's entire lifetime.
     // Paused HDR windows must also receive changes made from Settings.
     private final SharedPreferences.OnSharedPreferenceChangeListener hdrBrightnessListener =
@@ -336,7 +338,10 @@ public class MainActivity extends Activity
     // after repeated root probes agree that the producer socket is really gone.
     public void onFallback(){
         Log.w(TAG, "display transport fallback");
+        int generation = outputGeneration;
         lifecycleHandler.post(() -> {
+            if (generation != outputGeneration || isDestroyed())
+                return;
             // The producer connection is gone: every consumer var regresses to 0.
             // The producer resends the current value once it reconnects.
             tabletInput.cancelAll(SystemClock.uptimeMillis());
@@ -372,6 +377,8 @@ public class MainActivity extends Activity
             lifecycleHandler.postDelayed(delayedFocusStop, FOCUS_STOP_DELAY_MS);
         }
         if (!hasFocus) {
+            if (projection != null)
+                projection.resetMouse();
             if (systemIme != null)
                 systemIme.resetTransportInput();
             softKeyboardChord.clearHeld();
@@ -393,15 +400,18 @@ public class MainActivity extends Activity
     }
 
     private void pushRefreshRate() {
-        Display d = getDisplay();
+        Display d = projection == null ? getDisplay() : projection.outputDisplay();
         if (d != null)
             mNative.setRefreshRate(d.getRefreshRate());
     }
 
-    @SuppressWarnings("deprecation")
     private boolean supportsHdr10() {
-        Display display = getDisplay();
-        if (display == null)
+        return supportsHdr10(projection == null ? getDisplay() : projection.outputDisplay());
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean supportsHdr10(Display display) {
+        if (display == null || !display.isValid())
             return false;
         int[] types;
         if (Build.VERSION.SDK_INT >= 34) {
@@ -420,9 +430,14 @@ public class MainActivity extends Activity
     // Called by the native render thread. A failed HDR request is terminal for
     // this window; falling back independently would mislabel KDE's PQ pixels.
     public void onDisplayError(int error) {
+        int generation = outputGeneration;
         lifecycleHandler.post(() -> {
-            if (displayFailed || isFinishing() || isDestroyed())
+            if (generation != outputGeneration || displayFailed || isFinishing() || isDestroyed())
                 return;
+            if (projecting()) {
+                projection.fail(error == 1 ? R.string.projection_hdr_unsupported : R.string.projection_failed);
+                return;
+            }
             displayFailed = true;
             Log.e(TAG, "HDR display connection rejected: " + error);
             stopNativePipeline();
@@ -440,7 +455,7 @@ public class MainActivity extends Activity
     // before (re)connecting. The root helper is the executable bundled in the
     // app's native lib dir; the bridge is a unix socket in our cache dir that
     // the helper, launched via su, uses to hand back the daemon fd.
-    private void applyConnectionConfig() {
+    private void applyConnectionConfig(Display output) {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         String sock = resolveSocketPath();
         boolean useRoot = prefs.getBoolean(KEY_USE_ROOT, true);
@@ -453,13 +468,12 @@ public class MainActivity extends Activity
         String topAppStops = prefs.getString(KEY_TOPAPP_STOPS, "").trim();
         String topAppPath = getApplicationInfo().nativeLibraryDir + "/libsettopapp.so";
         mNative.configure(sock, useRoot, helperPath, bridgePath, topApp, topAppPath,
-                topAppMode, topAppStops, hdrEnabled, supportsHdr10());
+                topAppMode, topAppStops, hdrEnabled, supportsHdr10(output));
         applyHdrBrightness(prefs);
-        int customW = prefs.getInt("custom_width", 0);
-        int customH = prefs.getInt("custom_height", 0);
         customScreenWidth = prefs.getInt("custom_width", 0);
         customScreenHeight = prefs.getInt("custom_height", 0);
-        mNative.setCustomResolution(customW, customH);
+        mNative.setCustomResolution(projecting() ? 0 : customScreenWidth,
+                projecting() ? 0 : customScreenHeight);
     }
 
     // The daemon socket this window targets: the launch-Intent override if any,
@@ -478,25 +492,60 @@ public class MainActivity extends Activity
     // Start (or restart) this window's native pipeline, but only if the daemon
     // socket is still a live socket. The daemon can go down after launch, so
     // re-check on every (re)connect; if it is gone, report it and exit the window.
-    private void startNative(android.view.Surface surface) {
-        if (displayFailed)
-            return;
-        if (hdrEnabled && !supportsHdr10()) {
-            onDisplayError(1);
-            return;
+    private boolean projecting() {
+        return projection != null && projection.isProjecting();
+    }
+
+    private boolean projectionRequested() {
+        return projection != null && projection.isRequested();
+    }
+
+    static ProjectionController projectionForTask(int task) {
+        if (task == -1)
+            return sInstance == null || sInstance.isFinishing() ? null : sInstance.projection;
+        for (MainActivity window : sWindowsBySocket.values()) {
+            if (window.getTaskId() == task && !window.isFinishing())
+                return window.projection;
         }
-        if (!isSocketFile(resolveSocketPath())) {
-            android.widget.Toast.makeText(this, "Deamon Down",
-                    android.widget.Toast.LENGTH_SHORT).show();
-            finish();
-            return;
+        return null;
+    }
+
+    boolean canProjectTo(Display display) {
+        return !displayFailed && !isFinishing() && display != null && display.isValid()
+                && (!hdrEnabled || supportsHdr10(display));
+    }
+
+    void useProjectionSurface(Surface surface, Display display, int width, int height) {
+        cancelPendingReconnect();
+        if (immersive != null)
+            immersive.stop();
+        reconnectOutput(surface, display, width, height);
+        probeDaemonAsync();
+        requestMediaAudioFocus();
+    }
+
+    void releaseProjectionSurface() {
+        releaseAllForwardedKeys();
+        releaseScreenTouches();
+        releasePointerCapture(false);
+        stopNativePipeline();
+        if (!mResumed)
+            abandonMediaAudioFocus();
+    }
+
+    void restoreLocalSurface() {
+        if (mResumed && !isFinishing() && surfaceReady
+                && (connectedW != viewWidth || connectedH != viewHeight)) {
+            Surface surface = surfaceView.getHolder().getSurface();
+            if (surface.isValid() && canProjectTo(getDisplay())) {
+                cancelPendingReconnect();
+                reconnectOutput(surface, getDisplay(), viewWidth, viewHeight);
+                probeDaemonAsync();
+            } else if (hdrEnabled && !supportsHdr10()) {
+                onDisplayError(1);
+            }
         }
-        if (viewWidth > 0 && viewHeight > 0)
-            mNative.setScreenSize(viewWidth, viewHeight);
-        mNative.start(surface, clipboard, this);
-        connectedW = viewWidth;
-        connectedH = viewHeight;
-        lastReconnectTimeMs = android.os.SystemClock.uptimeMillis();
+        scheduleAutomaticImmersiveEntry();
     }
 
     private void cancelPendingReconnect() {
@@ -514,13 +563,15 @@ public class MainActivity extends Activity
             systemIme.resetTransportInput();
         if (mNative != null)
             mNative.stop();
+        outputGeneration++;
+        captureMouseForced = false;
         resetTabletIdentitySession();
         connectedW = 0;
         connectedH = 0;
     }
 
     private void scheduleReconnect(SurfaceHolder holder) {
-        if (displayFailed)
+        if (displayFailed || projectionRequested())
             return;
         final android.view.Surface surface = holder.getSurface();
         if (surface == null || !surface.isValid())
@@ -537,28 +588,52 @@ public class MainActivity extends Activity
     }
 
     private void reconnectNow(android.view.Surface surface) {
-        if (displayFailed || !surfaceReady || mNative == null || surface == null || !surface.isValid())
+        if (displayFailed || projectionRequested() || !surfaceReady
+                || mNative == null || surface == null || !surface.isValid())
             return;
         long now = android.os.SystemClock.uptimeMillis();
         if (viewWidth == connectedW && viewHeight == connectedH
                 && now - lastReconnectTimeMs < RECONNECT_COOLDOWN_MS)
             return;
+        if (hdrEnabled && !supportsHdr10()) {
+            onDisplayError(1);
+            return;
+        }
+        if (!isSocketFile(resolveSocketPath())) {
+            android.widget.Toast.makeText(this, "Deamon Down",
+                    android.widget.Toast.LENGTH_SHORT).show();
+            finish();
+            return;
+        }
+        reconnectOutput(surface, getDisplay(), viewWidth, viewHeight);
+    }
 
+    private void reconnectOutput(Surface surface, Display display, int width, int height) {
         updateDisplayRotation();
         ensurePointerPosition();
-        applyCameraState();
+        if (mResumed)
+            applyCameraState();
         tabletInput.cancelAll(SystemClock.uptimeMillis());
+        releaseAllForwardedKeys();
         releaseScreenTouches();
+        releaseAllMouseButtons();
         if (systemIme != null)
             systemIme.resetTransportInput();
         mNative.stop();
+        outputGeneration++;
+        captureMouseForced = false;
+        syncPointerCapture();
         resetTabletIdentitySession();
-        connectedW = 0;
-        connectedH = 0;
-        applyConnectionConfig();
-        startNative(surface);
-        pushRefreshRate();
-        applyMicState();
+        applyConnectionConfig(display);
+        mNative.setScreenSize(width, height);
+        if (display != null)
+            mNative.setRefreshRate(display.getRefreshRate());
+        mNative.start(surface, clipboard, this);
+        connectedW = width;
+        connectedH = height;
+        lastReconnectTimeMs = SystemClock.uptimeMillis();
+        if (mResumed)
+            applyMicState();
         applyAudioLatency();
         applyAudioKeepalive();
     }
@@ -572,7 +647,8 @@ public class MainActivity extends Activity
             return;
         viewWidth = width;
         viewHeight = height;
-        mNative.setScreenSize(width, height);
+        if (!projectionRequested())
+            mNative.setScreenSize(width, height);
         updateDisplayRotation();
         updateTouchpadBounds(null);
         scheduleReconnect(surfaceView.getHolder());
@@ -662,12 +738,12 @@ public class MainActivity extends Activity
 
     private void scheduleAutomaticImmersiveEntry() {
         lifecycleHandler.removeCallbacks(automaticImmersiveEntry);
-        if (automaticImmersive.canAttempt(mResumed, surfaceReady, hasWindowFocus()))
+        if (!projecting() && automaticImmersive.canAttempt(mResumed, surfaceReady, hasWindowFocus()))
             lifecycleHandler.post(automaticImmersiveEntry);
     }
 
     private void tryAutomaticImmersiveEntry() {
-        if (!automaticImmersive.canAttempt(mResumed, surfaceReady, hasWindowFocus())
+        if (projecting() || !automaticImmersive.canAttempt(mResumed, surfaceReady, hasWindowFocus())
                 || immersive == null)
             return;
         boolean completed = immersive.enterAutomatically();
@@ -709,6 +785,7 @@ public class MainActivity extends Activity
         if (socketProbeInFlight)
             return;
         socketProbeInFlight = true;
+        final int generation = outputGeneration;
         final String path = resolveSocketPath();
         final boolean useRoot = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                 .getBoolean(KEY_USE_ROOT, true);
@@ -717,7 +794,7 @@ public class MainActivity extends Activity
                     : Boolean.valueOf(isSocketFileLocal(path));
             runOnUiThread(() -> {
                 socketProbeInFlight = false;
-                if (isFinishing() || isDestroyed())
+                if (generation != outputGeneration || isFinishing() || isDestroyed())
                     return;
                 if (present == null) {
                     Log.w(TAG, "daemon socket probe inconclusive");
@@ -908,6 +985,8 @@ public class MainActivity extends Activity
         root.addView(surfaceView, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT));
+        projection = new ProjectionController(this, mNative, systemIme::toggleSystemKeyboard);
+        root.addView(projection.controls(), new FrameLayout.LayoutParams(-1, -1));
         // 1x1 so the IME target never overlaps the surface and steals touches.
         root.addView(systemIme.getInputView(), new FrameLayout.LayoutParams(1, 1));
 
@@ -941,13 +1020,13 @@ public class MainActivity extends Activity
                 MainActivity.this.toggleVirtualKeyboard();
             }
             @Override public void openSettings() {
-                startActivity(new Intent(MainActivity.this, SettingsActivity.class));
+                startActivity(ProjectionController.settingsIntent(MainActivity.this));
             }
             @Override public void onLayoutSaved() {
                 if (mRoot != null) relayout();
             }
             @Override public boolean isNativeReady() {
-                return mNative != null && surfaceReady;
+                return mNative != null && (surfaceReady || projecting());
             }
             @Override public void onEditModeExited() {}
         });
@@ -1072,7 +1151,7 @@ public class MainActivity extends Activity
         channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         nm.createNotificationChannel(channel);
 
-        Intent intent = new Intent(this, SettingsActivity.class);
+        Intent intent = ProjectionController.settingsIntent(this).setIdentifier(Integer.toString(getTaskId()));
         intent.setAction(Intent.ACTION_MAIN);
         PendingIntent pi = PendingIntent.getActivity(this, 0, intent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -1208,7 +1287,7 @@ public class MainActivity extends Activity
 
         @Override
         public void onTouch(int action, int pointerId, float x, float y) {
-            if (mNative == null)
+            if (mNative == null || projecting())
                 return;
             float[] coords = convertToNativeCoords(x, y);
             mNative.sendTouch(action, coords[0], coords[1], pointerId);
@@ -1216,7 +1295,7 @@ public class MainActivity extends Activity
 
         @Override
         public void onTouchFrame() {
-            if (mNative != null)
+            if (mNative != null && !projecting())
                 mNative.sendTouchFrame();
         }
 
@@ -1311,8 +1390,9 @@ public class MainActivity extends Activity
      *  CONSUMER_VAR_CAPTURE_MOUSE forces pointer capture on (value != 0) for as long
      *  as a Wayland client holds a pointer lock; 0 releases it back to the setting. */
     public void nativeSetConsumerVar(int var, int value) {
+        int generation = outputGeneration;
         runOnUiThread(() -> {
-            if (var == CONSUMER_VAR_CAPTURE_MOUSE) {
+            if (generation == outputGeneration && var == CONSUMER_VAR_CAPTURE_MOUSE) {
                 captureMouseForced = (value != 0);
                 if (mRoot != null)
                     mRoot.post(this::syncPointerCapture);
@@ -1873,6 +1953,10 @@ public class MainActivity extends Activity
         if (!Float.isFinite(dx) || !Float.isFinite(dy)
                 || (dx == 0f && dy == 0f))
             return;
+        if (projecting()) {
+            projection.movePointer(dx, dy);
+            return;
+        }
         ensurePointerPosition();
         int width = pointerViewWidth();
         int height = pointerViewHeight();
@@ -2003,7 +2087,7 @@ public class MainActivity extends Activity
         // and registers SERVICE_TYPE_CAMERA on the very first connect rather than a
         // later reconnect. Idempotent, so safe to call on every resume.
         applyCameraState();
-        if (surfaceReady) {
+        if (surfaceReady && !projectionRequested()) {
             int width = surfaceView.getWidth();
             int height = surfaceView.getHeight();
             if (width > 0 && height > 0) {
@@ -2015,6 +2099,8 @@ public class MainActivity extends Activity
                 cancelPendingReconnect();
                 reconnectNow(surfaceView.getHolder().getSurface());
             }
+        }
+        if (surfaceReady || projecting()) {
             pushRefreshRate();
             applyMicState();
             applyAudioLatency();
@@ -2092,8 +2178,10 @@ public class MainActivity extends Activity
         DisplayManager dm = getSystemService(DisplayManager.class);
         if (dm != null)
             dm.unregisterDisplayListener(displayListener);
-        stopNativePipeline();
-        abandonMediaAudioFocus();
+        if (!projecting()) {
+            stopNativePipeline();
+            abandonMediaAudioFocus();
+        }
     }
 
     @Override
@@ -2131,6 +2219,10 @@ public class MainActivity extends Activity
         // and camera client). The camera service itself is a process-global shared by
         // every window, so it is intentionally not torn down here -- destroying it
         // would cut the camera for the other open windows.
+        if (projection != null) {
+            projection.close();
+            projection = null;
+        }
         if (mNative != null) {
             mNative.destroy();
             mNative = null;
@@ -2231,7 +2323,7 @@ public class MainActivity extends Activity
         lifecycleHandler.removeCallbacks(delayedSurfaceStop);
         viewWidth = width;
         viewHeight = height;
-        if (width > 0 && height > 0)
+        if (!projectionRequested() && width > 0 && height > 0)
             mNative.setScreenSize(width, height);
         updateDisplayRotation();
         ensurePointerPosition();
@@ -2261,7 +2353,8 @@ public class MainActivity extends Activity
             releaseScreenTouches();
         }
         releasePointerCapture(false);
-        stopNativePipeline();
+        if (!projecting())
+            stopNativePipeline();
     }
 
     @Override
@@ -2907,8 +3000,13 @@ public class MainActivity extends Activity
     public boolean onTouchEvent(MotionEvent event) {
         if (touchscreenGrabbed && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN))
             return true; // Android may still dispatch the tail queued before EVIOCGRAB.
-        handleTabletMotionEvent(event);
         boolean mouseEvent = isMouseEvent(event);
+        if (projecting() && !mouseEvent) {
+            updateTouchpadBounds(null);
+            dispatchTouchpadWithoutTablet(event);
+            return true;
+        }
+        handleTabletMotionEvent(event);
         if (mouseEvent && event.getActionMasked() == MotionEvent.ACTION_DOWN
                 && pointerCaptureWanted() && mRoot != null
                 && !mRoot.hasPointerCapture()) {
@@ -2931,7 +3029,7 @@ public class MainActivity extends Activity
             if (cls == CLASSIFICATION_TWO_FINGER_SWIPE)
                 return handleTouchpadScroll(event);
             if (cls == CLASSIFICATION_MULTI_FINGER_SWIPE || cls == CLASSIFICATION_PINCH)
-                return handleTouchEvent(event);
+                return projecting() || handleTouchEvent(event);
             return handleMouseEvent(event);
         }
         return handleTouchEvent(event);
@@ -2945,12 +3043,18 @@ public class MainActivity extends Activity
         }
         if (isMouseEvent(event)) {
             int action = event.getActionMasked();
+            if (projecting() && action == MotionEvent.ACTION_HOVER_EXIT)
+                projection.resetMouse();
             if (action == MotionEvent.ACTION_BUTTON_PRESS
                     && pointerCaptureWanted() && mRoot != null
                     && !mRoot.hasPointerCapture()) {
                 requestPointerCaptureAfterClick();
             }
             if (action == MotionEvent.ACTION_HOVER_MOVE) {
+                if (projecting()) {
+                    projection.acceptMouse(event);
+                    return true;
+                }
                 float nativeX, nativeY;
                 if (autoStretch) {
                     float scaleX = (customScreenWidth > 0 && viewWidth > 0) ? 
@@ -3003,7 +3107,7 @@ public class MainActivity extends Activity
         boolean softTail = softKeyboardPresses.consumeTail(event);
         // First: the immersive toggle is the way out of a session that has taken
         // every input device, so nothing else may consume it.
-        if (immersive != null && immersive.handleKey(event))
+        if (!projecting() && immersive != null && immersive.handleKey(event))
             return true;
         if (softTail)
             return true;
@@ -3271,6 +3375,8 @@ public class MainActivity extends Activity
 
     /** Convert every pen pointer, including historical samples, without mouse emulation. */
     private void handleTabletMotionEvent(MotionEvent event) {
+        if (projecting())
+            return;
         int action = event.getActionMasked();
         long eventTime = event.getEventTime();
         if (action == MotionEvent.ACTION_CANCEL) {
@@ -3571,6 +3677,13 @@ public class MainActivity extends Activity
     }
 
     private boolean handleMouseEvent(MotionEvent event) {
+        if (projecting()) {
+            if (event.getActionMasked() == MotionEvent.ACTION_MOVE
+                    || event.getActionMasked() == MotionEvent.ACTION_DOWN)
+                projection.acceptMouse(event);
+            updateMouseButtonStateFromEvent(event);
+            return true;
+        }
         float dx = 0f;
         float dy = 0f;
         

@@ -425,4 +425,22 @@
     <string name="hdr_content_gain_hint">Adjust native HDR content from 0.5× to 2.0× (default 1.0×). SDR desktop brightness stays unchanged. Changes are saved and applied immediately with updated backends. Highlights remain limited by the output peak; menus or subtitles drawn inside an HDR surface also change.</string>
     <string name="hdr_content_gain_value">%1$.2f×</string>
     <string name="hdr_content_gain_reset">Restore 1.0×</string>
+    <string name="projection_title">External display</string>
+    <string name="projection_settings_description">Show the Linux desktop on a connected display</string>
+    <string name="projection_select_display">Select external display</string>
+    <string name="projection_target">Target display · %1$s</string>
+    <string name="projection_display_label">%1$s (%2$d)</string>
+    <string name="projection_automatic">Automatic</string>
+    <string name="projection_status_idle">Output is on this device</string>
+    <string name="projection_starting">Connecting external display…</string>
+    <string name="projection_status_active">Projecting to %1$s</string>
+    <string name="projection_open_desktop">Open a Linux desktop window to start projection.</string>
+    <string name="projection_no_display">The selected external display is unavailable.</string>
+    <string name="projection_disconnected">External display disconnected</string>
+    <string name="projection_failed">Could not start or keep the external display active.</string>
+    <string name="projection_hdr_unsupported">This desktop requires an HDR10 external display.</string>
+    <string name="projection_in_use">A different desktop is already projecting.</string>
+    <string name="projection_keyboard">Keyboard</string>
+    <string name="projection_stop">Stop projection</string>
+    <string name="projection_notification">Linux desktop on %1$s</string>
 </resources>

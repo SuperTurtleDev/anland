@@ -20,6 +20,7 @@ import android.text.TextWatcher;
 import android.text.InputType;
 import android.util.Log;
 import android.util.TypedValue;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -108,9 +109,11 @@ public class SettingsActivity extends Activity {
     // Back from HOME exits the activity.
     private enum Page {
         HOME, KEYBOARD, TOUCHPAD, CONNECTION, RESOLUTION, GENERAL,
-        IMMERSIVE, IMMERSIVE_INPUTS
+        IMMERSIVE, IMMERSIVE_INPUTS, PROJECTION
     }
     private Page currentPage = Page.HOME;
+    private ProjectionController observedProjection;
+    private Runnable projectionObserver;
 
     /**
      * Where Back goes from each page. Immersive inputs is reached from the
@@ -152,13 +155,18 @@ public class SettingsActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         if (savedInstanceState != null) pendingHudExport = savedInstanceState.getString("pending_hud_export");
-        showHome();
+        if (getIntent().getBooleanExtra(ProjectionController.EXTRA_SHOW_SETTINGS, false)
+                || (savedInstanceState != null && savedInstanceState.getBoolean("projection_page")))
+            showProjectionPage();
+        else
+            showHome();
     }
 
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
         outState.putString("pending_hud_export", pendingHudExport);
+        outState.putBoolean("projection_page", currentPage == Page.PROJECTION);
     }
 
     // ============================================================
@@ -169,6 +177,7 @@ public class SettingsActivity extends Activity {
     // Wrap `content` in the standard white ScrollView, apply edge-to-edge insets,
     // and install it. Reused by the home list and every secondary page.
     private void setContent(final LinearLayout content) {
+        stopObservingProjection();
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(Color.WHITE);
         scroll.addView(content);
@@ -214,6 +223,8 @@ public class SettingsActivity extends Activity {
             R.string.cat_connection_subtitle, this::showConnectionPage);
         addCategoryRow(root, R.string.section_resolution,
             R.string.cat_resolution_subtitle, this::showResolutionPage);
+        addCategoryRow(root, R.string.projection_title,
+            R.string.projection_settings_description, this::showProjectionPage);
         addCategoryRow(root, R.string.cat_immersive_title,
             R.string.cat_immersive_subtitle, this::showImmersivePage);
         addCategoryRow(root, R.string.cat_general_title,
@@ -318,6 +329,7 @@ public class SettingsActivity extends Activity {
             case GENERAL: showGeneralPage(); break;
             case IMMERSIVE: showImmersivePage(); break;
             case IMMERSIVE_INPUTS: showImmersiveInputsPage(); break;
+            case PROJECTION: showProjectionPage(); break;
             case HOME:
             default: showHome(); break;
         }
@@ -359,6 +371,88 @@ public class SettingsActivity extends Activity {
         buildOrientationSection(root);
         buildNotificationSection(root);
         setContent(root);
+    }
+
+    private void showProjectionPage() {
+        currentPage = Page.PROJECTION;
+        LinearLayout root = newPage(R.string.projection_title);
+        Switch toggle = new Switch(this);
+        toggle.setText(R.string.projection_title);
+        root.addView(toggle);
+        Button target = new Button(this);
+        root.addView(target);
+        TextView status = new TextView(this);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        root.addView(status);
+        setContent(root);
+
+        int task = getIntent().getIntExtra(ProjectionController.EXTRA_CONTROLLER_TASK, -1);
+        ProjectionController controller = MainActivity.projectionForTask(task);
+        Display local = controller == null ? getDisplay() : controller.controllerDisplay();
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        String key = ProjectionController.KEY_DISPLAY;
+        Runnable update = () -> {
+            String preference = prefs.getString(key, "");
+            Display selected = ProjectionController.select(ProjectionController.choices(this, local), preference);
+            boolean requested = controller != null && controller.isRequested();
+            toggle.setChecked(requested);
+            toggle.setEnabled(requested || (controller != null && controller.isAvailable() && selected != null));
+            target.setEnabled(!requested);
+            String name = preference.isEmpty() ? getString(R.string.projection_automatic)
+                    : preference.substring(preference.indexOf(':') + 1);
+            target.setText(getString(R.string.projection_target, name));
+            if (controller == null || !controller.isAvailable())
+                status.setText(R.string.projection_open_desktop);
+            else if (controller.isProjecting())
+                status.setText(getString(R.string.projection_status_active, controller.displayName()));
+            else if (requested)
+                status.setText(R.string.projection_starting);
+            else
+                status.setText(selected == null ? R.string.projection_no_display : R.string.projection_status_idle);
+        };
+        toggle.setOnClickListener(v -> {
+            if (controller == null)
+                return;
+            if (toggle.isChecked())
+                controller.start(this, prefs.getString(key, ""));
+            else
+                controller.stop();
+            update.run();
+        });
+        target.setOnClickListener(v -> {
+            List<Display> choices = ProjectionController.choices(this, local);
+            String[] labels = new String[choices.size() + 1];
+            labels[0] = getString(R.string.projection_automatic);
+            for (int i = 0; i < choices.size(); i++)
+                labels[i + 1] = getString(R.string.projection_display_label,
+                        choices.get(i).getName(), choices.get(i).getDisplayId());
+            new AlertDialog.Builder(this).setTitle(R.string.projection_select_display)
+                    .setItems(labels, (dialog, item) -> {
+                        prefs.edit().putString(key, item == 0 ? ""
+                                : ProjectionController.displayKey(choices.get(item - 1))).apply();
+                        update.run();
+                    }).show();
+        });
+        if (controller != null) {
+            observedProjection = controller;
+            projectionObserver = update;
+            controller.observe(update);
+        }
+        update.run();
+    }
+
+    private void stopObservingProjection() {
+        if (observedProjection != null) {
+            observedProjection.unobserve(projectionObserver);
+            observedProjection = null;
+            projectionObserver = null;
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopObservingProjection();
+        super.onDestroy();
     }
 
     // ============================================================
