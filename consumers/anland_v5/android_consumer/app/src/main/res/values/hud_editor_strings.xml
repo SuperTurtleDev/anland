@@ -79,4 +79,9 @@
     <string name="hud_editor_icon_fullscreen">Fullscreen</string>
     <string name="hud_editor_icon_menu">Menu</string>
     <string name="hud_editor_icon_settings">Settings</string>
+    <string name="hud_projection_layer">Projection layer</string>
+    <string name="hud_projection_layer_to_hud">Return to desktop layer</string>
+    <string name="hud_projection_preset">External display console preset</string>
+    <string name="hud_projection_preset_loaded">Projection console preset loaded for this orientation</string>
+    <string name="hud_tab_projection">External</string>
 </resources>

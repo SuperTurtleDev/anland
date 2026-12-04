@@ -433,7 +433,22 @@
     <string name="projection_failed">无法启动或维持外接屏投屏。</string>
     <string name="projection_hdr_unsupported">此桌面需要支持 HDR10 的外接屏。</string>
     <string name="projection_in_use">另一个桌面正在投屏。</string>
-    <string name="projection_keyboard">键盘</string>
     <string name="projection_stop">停止投屏</string>
     <string name="projection_notification">Linux 桌面正在 %1$s 上显示</string>
+    <string name="projection_use_hud">投屏时显示专属 HUD</string>
+    <string name="projection_edit_hud">编辑投屏控制台布局</string>
+    <string name="projection_dim_lock">暗屏护屏锁</string>
+    <string name="projection_unlock">解除暗屏护屏锁</string>
+    <string name="projection_hdr_panel">HDR 实时调节</string>
+    <string name="projection_hdr_inactive">本次投屏未启用 HDR。</string>
+    <string name="projection_sdr_white">SDR 参考白</string>
+    <string name="projection_tablet_badge">数位板</string>
+    <string name="projection_center_cursor">外屏光标居中</string>
+    <string name="projection_backdrop_status">%1$s · %2$s · %3$d×%4$d @ %5$s Hz</string>
+    <string name="projection_preview_status">外接屏预览 · 16:9</string>
+    <string name="projection_restore_defaults">恢复默认</string>
+    <string name="projection_slider_value">%1$s · %2$s</string>
+    <string name="projection_rotate">旋转 90°</string>
+    <string name="projection_rotate_requires_root">旋转外接屏需要 Root 权限。</string>
+    <string name="projection_rotate_failed">无法旋转外接屏。</string>
 </resources>

@@ -398,4 +398,20 @@
     <string name="hdr_content_gain_hint">調整原生 HDR 內容亮度，範圍 0.5×～2.0×，預設 1.0×。SDR 桌面亮度保持不變。修改會自動儲存，並在更新後的後端中即時生效。高光仍受輸出峰值限制；應用程式繪製在同一 HDR 畫面內的選單、字幕也會一起變化。</string>
     <string name="hdr_content_gain_value">%1$.2f×</string>
     <string name="hdr_content_gain_reset">恢復 1.0×</string>
+    <string name="projection_use_hud">投屏時顯示專屬 HUD</string>
+    <string name="projection_edit_hud">編輯投屏控制台佈局</string>
+    <string name="projection_dim_lock">暗屏護屏鎖</string>
+    <string name="projection_unlock">解除暗屏護屏鎖</string>
+    <string name="projection_hdr_panel">HDR 即時調整</string>
+    <string name="projection_hdr_inactive">本次投屏未啟用 HDR。</string>
+    <string name="projection_sdr_white">SDR 參考白</string>
+    <string name="projection_tablet_badge">數位板</string>
+    <string name="projection_center_cursor">外屏游標置中</string>
+    <string name="projection_backdrop_status">%1$s · %2$s · %3$d×%4$d @ %5$s Hz</string>
+    <string name="projection_preview_status">外接螢幕預覽 · 16:9</string>
+    <string name="projection_restore_defaults">恢復預設</string>
+    <string name="projection_slider_value">%1$s · %2$s</string>
+    <string name="projection_rotate">旋轉 90°</string>
+    <string name="projection_rotate_requires_root">旋轉外接螢幕需要 Root 權限。</string>
+    <string name="projection_rotate_failed">無法旋轉外接螢幕。</string>
 </resources>

@@ -449,7 +449,22 @@
     <string name="projection_failed">Could not start or keep the external display active.</string>
     <string name="projection_hdr_unsupported">This desktop requires an HDR10 external display.</string>
     <string name="projection_in_use">A different desktop is already projecting.</string>
-    <string name="projection_keyboard">Keyboard</string>
     <string name="projection_stop">Stop projection</string>
     <string name="projection_notification">Linux desktop on %1$s</string>
+    <string name="projection_use_hud">Show a dedicated HUD during projection</string>
+    <string name="projection_edit_hud">Edit projection console layout</string>
+    <string name="projection_dim_lock">Dim screen lock</string>
+    <string name="projection_unlock">Unlock dim screen</string>
+    <string name="projection_hdr_panel">Live HDR controls</string>
+    <string name="projection_hdr_inactive">HDR is off for this projection session.</string>
+    <string name="projection_sdr_white">SDR reference white</string>
+    <string name="projection_tablet_badge">Tablet</string>
+    <string name="projection_center_cursor">Center external cursor</string>
+    <string name="projection_backdrop_status">%1$s · %2$s · %3$d×%4$d @ %5$s Hz</string>
+    <string name="projection_preview_status">External display preview · 16:9</string>
+    <string name="projection_restore_defaults">Restore defaults</string>
+    <string name="projection_slider_value">%1$s · %2$s</string>
+    <string name="projection_rotate">Rotate 90°</string>
+    <string name="projection_rotate_requires_root">External display rotation requires root access.</string>
+    <string name="projection_rotate_failed">Could not rotate the external display.</string>
 </resources>

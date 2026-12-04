@@ -41,6 +41,9 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
 import android.util.DisplayMetrics;   // ADDED
 
+import com.anland.consumer.hud.HudOverlayView;
+import com.anland.consumer.hud.ProjectionAction;
+
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
@@ -99,14 +102,24 @@ public class MainActivity extends Activity
     // This window's own native transport instance (its own consumer_state handle).
     private Native mNative;
     private ProjectionController projection;
+    private float brightnessBeforeProjectionLock;
+    private boolean projectionFrameTouch;
+    private boolean projectionFrameMultiFinger;
+    private final KeyPresses projectionBackPresses = new KeyPresses();
     private volatile int outputGeneration;
     // Keep the listener strongly referenced for this window's entire lifetime.
     // Paused HDR windows must also receive changes made from Settings.
-    private final SharedPreferences.OnSharedPreferenceChangeListener hdrBrightnessListener =
+    private final SharedPreferences.OnSharedPreferenceChangeListener displayPreferenceListener =
             (prefs, key) -> {
                 if (HdrBrightness.KEY_SDR_WHITE_NITS.equals(key)
                         || HdrContentGain.KEY_PERCENT.equals(key))
                     applyHdrBrightness(prefs);
+                else if (ProjectionSettings.KEY_USE_HUD.equals(key)) {
+                    if (projectionDimLocked() && !prefs.getBoolean(key, true))
+                        projection.setDimLocked(false);
+                    else
+                        applyHudVisibility();
+                }
             };
 
     private void applyHdrBrightness(SharedPreferences prefs) {
@@ -185,7 +198,7 @@ public class MainActivity extends Activity
     // System soft-keyboard bridge: hidden input, text forwarding and toggle.
     private SystemIME systemIme;
     private int mImeBottom = 0;   // last IME bottom inset
-    private com.anland.consumer.hud.HudOverlayView mHudOverlay;
+    private HudOverlayView mHudOverlay;
     private FrameLayout mRoot;    // content root, host of the HUD overlay
     // Pointer ids of the grabbed evdev stream that belong to the HUD or the
     // floating keyboard rather than to the desktop.
@@ -439,6 +452,10 @@ public class MainActivity extends Activity
             if (generation != outputGeneration || displayFailed || isFinishing() || isDestroyed())
                 return;
             if (projecting()) {
+                if (error == 3) {
+                    projection.failRotation();
+                    return;
+                }
                 projection.fail(error == 1 ? R.string.projection_hdr_unsupported : R.string.projection_failed);
                 return;
             }
@@ -538,16 +555,21 @@ public class MainActivity extends Activity
         return getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean(KEY_USE_ROOT, true);
     }
 
-    void useProjectionSurface(Surface surface, Display display, int width, int height) {
+    String projectionSourceName() { return mWindowName; }
+    boolean isProjectionHdrEnabled() { return hdrEnabled; }
+
+    void useProjectionSurface(Surface surface, Display display, int width, int height, int bufferTurns) {
         cancelPendingReconnect();
+        mHudOverlay.reset();
         if (immersive != null)
             immersive.stop();
-        reconnectOutput(surface, display, width, height);
+        reconnectOutput(surface, display, width, height, bufferTurns);
         probeDaemonAsync();
         requestMediaAudioFocus();
     }
 
     void releaseProjectionSurface() {
+        mHudOverlay.reset();
         releaseAllForwardedKeys();
         releaseScreenTouches();
         releasePointerCapture(false);
@@ -556,13 +578,59 @@ public class MainActivity extends Activity
             abandonMediaAudioFocus();
     }
 
+    private boolean projectionDimLocked() {
+        return projection != null && projection.isDimLocked();
+    }
+
+    void cancelProjectionTabletInput() {
+        tabletInput.cancelAll(SystemClock.uptimeMillis());
+        if (projection != null) projection.updatePen(0, 0, false, false);
+    }
+
+    void setProjectionDimmed(boolean dimmed) {
+        WindowManager.LayoutParams attrs = getWindow().getAttributes();
+        if (dimmed) {
+            cancelProjectionTabletInput();
+            releaseScreenTouches();
+            mHudOverlay.reset();
+            if (virtualKeyboardView != null && virtualKeyboardView.getVisibility() == View.VISIBLE)
+                virtualKeyboardView.setVisibility(View.GONE);
+            if (systemIme != null) systemIme.hideSystemKeyboard();
+            brightnessBeforeProjectionLock = attrs.screenBrightness;
+        }
+        attrs.screenBrightness = dimmed ? 0.01f : brightnessBeforeProjectionLock;
+        getWindow().setAttributes(attrs);
+    }
+
+    private void runProjectionAction(ProjectionAction action) {
+        if (projection == null || isFinishing() || isDestroyed()) return;
+        if (action == ProjectionAction.SETTINGS) {
+            startActivity(projection.projectionSettingsIntent());
+            return;
+        }
+        if (action == ProjectionAction.DIM_LOCK && projection.isDimLocked()) {
+            projection.setDimLocked(false);
+            return;
+        }
+        if (!projecting()) return;
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        switch (action) {
+            case ROTATE: projection.rotateOutput(); break;
+            case DIM_LOCK: projection.setDimLocked(true); break;
+            case HDR_PANEL: projection.showHdrDialog(prefs); break;
+            case CENTER_CURSOR: projection.centerPointer(); break;
+            case STOP: projection.stop(); break;
+            default: break;
+        }
+    }
+
     void restoreLocalSurface() {
         if (mResumed && !isFinishing() && surfaceReady
                 && (connectedW != viewWidth || connectedH != viewHeight)) {
             Surface surface = surfaceView.getHolder().getSurface();
             if (surface.isValid() && canProjectTo(getDisplay())) {
                 cancelPendingReconnect();
-                reconnectOutput(surface, getDisplay(), viewWidth, viewHeight);
+                reconnectOutput(surface, getDisplay(), viewWidth, viewHeight, -1);
                 probeDaemonAsync();
             } else if (hdrEnabled && !supportsHdr10()) {
                 onDisplayError(1);
@@ -628,10 +696,10 @@ public class MainActivity extends Activity
             finish();
             return;
         }
-        reconnectOutput(surface, getDisplay(), viewWidth, viewHeight);
+        reconnectOutput(surface, getDisplay(), viewWidth, viewHeight, -1);
     }
 
-    private void reconnectOutput(Surface surface, Display display, int width, int height) {
+    private void reconnectOutput(Surface surface, Display display, int width, int height, int bufferTurns) {
         updateDisplayRotation();
         ensurePointerPosition();
         if (mResumed)
@@ -651,7 +719,7 @@ public class MainActivity extends Activity
         mNative.setScreenSize(width, height);
         if (display != null)
             mNative.setRefreshRate(projecting() ? projection.outputRefreshRate() : display.getRefreshRate());
-        mNative.start(surface, clipboard, this);
+        mNative.start(surface, clipboard, this, bufferTurns);
         connectedW = width;
         connectedH = height;
         lastReconnectTimeMs = SystemClock.uptimeMillis();
@@ -918,7 +986,7 @@ public class MainActivity extends Activity
         // Each window owns its own native pipeline.
         mNative = new Native();
         SharedPreferences hdrPrefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        hdrPrefs.registerOnSharedPreferenceChangeListener(hdrBrightnessListener);
+        hdrPrefs.registerOnSharedPreferenceChangeListener(displayPreferenceListener);
         applyHdrBrightness(hdrPrefs);
         setTaskDescription(new ActivityManager.TaskDescription(mWindowName));
 
@@ -946,6 +1014,8 @@ public class MainActivity extends Activity
         FrameLayout root = new FrameLayout(this) {
             @Override
             public boolean dispatchTouchEvent(MotionEvent event) {
+                if (projectionDimLocked() && isMouseEvent(event))
+                    return MainActivity.this.onTouchEvent(event);
                 if (!containsTabletPointer(event))
                     return super.dispatchTouchEvent(event);
 
@@ -972,6 +1042,10 @@ public class MainActivity extends Activity
 
             @Override
             public boolean dispatchGenericMotionEvent(MotionEvent event) {
+                if (projectionDimLocked()) {
+                    if (containsTabletPointer(event)) return true;
+                    if (isMouseEvent(event)) return MainActivity.this.onGenericMotionEvent(event);
+                }
                 if (!containsTabletPointer(event))
                     return super.dispatchGenericMotionEvent(event);
 
@@ -1012,8 +1086,8 @@ public class MainActivity extends Activity
         root.addView(surfaceView, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT));
-        projection = new ProjectionController(this, mNative, systemIme::toggleSystemKeyboard);
-        root.addView(projection.controls(), new FrameLayout.LayoutParams(-1, -1));
+        projection = new ProjectionController(this, mNative);
+        root.addView(projection.backdrop(), new FrameLayout.LayoutParams(-1, -1));
         // 1x1 so the IME target never overlaps the surface and steals touches.
         root.addView(systemIme.getInputView(), new FrameLayout.LayoutParams(1, 1));
 
@@ -1022,8 +1096,8 @@ public class MainActivity extends Activity
             .getBoolean(KEY_KEYBOARD_FLOATING, false);
 
         SharedPreferences hudPrefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        mHudOverlay = new com.anland.consumer.hud.HudOverlayView(this, hudPrefs,
-                new com.anland.consumer.hud.HudOverlayView.HudHost() {
+        mHudOverlay = new HudOverlayView(this, hudPrefs,
+                new HudOverlayView.HudHost() {
             @Override public void sendKey(int action, int evdevCode) {
                 if (mNative != null) mNative.sendKey(action, evdevCode);
             }
@@ -1041,7 +1115,7 @@ public class MainActivity extends Activity
                 if (mNative != null) mNative.sendMouseScroll(axis, value);
             }
             @Override public void toggleSystemKeyboard() {
-                if (systemIme != null) systemIme.toggleSystemKeyboard();
+                if (systemIme != null && !projectionDimLocked()) systemIme.toggleSystemKeyboard();
             }
             @Override public void toggleVirtualKeyboard() {
                 MainActivity.this.toggleVirtualKeyboard();
@@ -1056,6 +1130,12 @@ public class MainActivity extends Activity
                 return mNative != null && (surfaceReady || projecting());
             }
             @Override public void onEditModeExited() {}
+            @Override public void onProjectionAction(ProjectionAction action) {
+                runProjectionAction(action);
+            }
+            @Override public void onProjectionUnlockUnavailable() {
+                if (projection != null) projection.setDimLocked(false);
+            }
         });
         root.addView(mHudOverlay, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -1296,7 +1376,7 @@ public class MainActivity extends Activity
 
         @Override
         public void onMotion(float dx, float dy) {
-            if (emitMotion)
+            if (emitMotion && !(projecting() && projectionFrameTouch))
                 movePointerBy(dx, dy);
         }
 
@@ -2215,7 +2295,7 @@ public class MainActivity extends Activity
     protected void onDestroy() {
         Log.i(TAG, "onDestroy: releasing native and immersive input");
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                .unregisterOnSharedPreferenceChangeListener(hdrBrightnessListener);
+                .unregisterOnSharedPreferenceChangeListener(displayPreferenceListener);
         cancelPendingReconnect();
         lifecycleHandler.removeCallbacks(delayedFocusStop);
         lifecycleHandler.removeCallbacks(delayedSurfaceStop);
@@ -2420,6 +2500,7 @@ public class MainActivity extends Activity
     // the keyboard. Reset when the IME goes away.
     private void applyImeInset(WindowInsets insets) {
         mImeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
+        if (projection != null) projection.backdrop().applySystemInsets(insets);
         // The HUD is a floating layer: it deliberately does NOT follow the IME,
         // so its controls stay where the user placed them.
         if (mHudOverlay != null) {
@@ -2432,7 +2513,6 @@ public class MainActivity extends Activity
     private void refreshHudOverlay() {
         if (mHudOverlay == null) return;
         mHudOverlay.loadProfile();
-        mHudOverlay.rebuildActiveLayout();
         applyHudVisibility();
     }
 
@@ -2442,16 +2522,19 @@ public class MainActivity extends Activity
      * which holds whatever the user put next to the keys (modifiers, arrows, …)
      * and is empty until they add something.
      */
-    private void applyHudVisibility() {
+    void applyHudVisibility() {
         if (mHudOverlay == null) return;
-        boolean keyboardUp = virtualKeyboardView != null
+        boolean controller = projection != null && projection.hasController();
+        boolean locked = projectionDimLocked();
+        boolean keyboardUp = !locked && virtualKeyboardView != null
                 && virtualKeyboardView.getVisibility() == View.VISIBLE;
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        boolean wantHud = prefs.getBoolean(KEY_USE_HUD_OVERLAY, true);
-        mHudOverlay.setLayer(keyboardUp
-                ? com.anland.consumer.hud.HudOverlayView.LAYER_KEYBOARD
-                : com.anland.consumer.hud.HudOverlayView.LAYER_HUD);
-        int next = wantHud ? View.VISIBLE : View.GONE;
+        boolean wantHud = controller ? prefs.getBoolean(ProjectionSettings.KEY_USE_HUD, true)
+                : prefs.getBoolean(KEY_USE_HUD_OVERLAY, true);
+        int layer = keyboardUp ? HudOverlayView.LAYER_KEYBOARD
+                : controller ? HudOverlayView.LAYER_PROJECTION : HudOverlayView.LAYER_HUD;
+        mHudOverlay.setDisplayLayer(layer, controller, locked);
+        int next = wantHud || locked ? View.VISIBLE : View.GONE;
         if (next == View.GONE && mHudOverlay.getVisibility() != View.GONE) {
             // A widget hidden under the finger never sees its ACTION_UP, so the
             // gesture has to be cancelled here instead of ending in limbo.
@@ -2531,7 +2614,7 @@ public class MainActivity extends Activity
     }
 
     private void toggleVirtualKeyboard() {
-        if (virtualKeyboardView == null) return;
+        if (virtualKeyboardView == null || projectionDimLocked()) return;
         if (virtualKeyboardView.getVisibility() == View.VISIBLE) {
             virtualKeyboardView.hideWithAnimation(null);
             return;
@@ -2676,7 +2759,7 @@ public class MainActivity extends Activity
      */
     @Override
     public void onGrabbedTouch(MotionEvent ev) {
-        if (mNative == null)
+        if (mNative == null || projectionDimLocked())
             return;
         routeGrabbedTouch(ev);
     }
@@ -2697,9 +2780,12 @@ public class MainActivity extends Activity
     @Override
     public void onEvdevTabletSample(int helperDevice, EvdevTabletState.Sample sample,
                                    float viewX, float viewY) {
-        if (mNative == null || sample == null)
+        if (mNative == null || sample == null || !acceptTabletInput())
             return;
-        float[] nativeCoords = convertToNativeCoords(viewX, viewY);
+        float[] nativeCoords = tabletCoords(viewX, viewY);
+        if (nativeCoords == null) return;
+        if (projecting())
+            projection.updatePen(nativeCoords[0], nativeCoords[1], sample.proximity, sample.tipDown);
         tabletInput.update(new TabletInput.Sample(rawTabletDeviceId(helperDevice),
                 sample.pointerId, sample.toolType, sample.capabilities,
                 nativeCoords[0], nativeCoords[1], sample.pressure,
@@ -2931,6 +3017,8 @@ public class MainActivity extends Activity
     private void releaseScreenTouches() {
         // The grab flapped: both streams start over, so no pointer id from the
         // previous one may keep a HUD control latched.
+        projectionFrameTouch = false;
+        projectionFrameMultiFinger = false;
         cancelOverlayTouches();
         forwardedTouches.releaseAll();
         if (screenTouchpad != null)
@@ -3028,9 +3116,11 @@ public class MainActivity extends Activity
         if (touchscreenGrabbed && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN))
             return true; // Android may still dispatch the tail queued before EVIOCGRAB.
         boolean mouseEvent = isMouseEvent(event);
-        if (projecting() && !mouseEvent) {
-            updateTouchpadBounds(null);
-            dispatchTouchpadWithoutTablet(event);
+        if (!mouseEvent && projection != null && projection.hasController()) {
+            if (projecting() && !projectionDimLocked()) {
+                updateTouchpadBounds(null);
+                dispatchTouchpadWithoutTablet(event);
+            }
             return true;
         }
         handleTabletMotionEvent(event);
@@ -3130,6 +3220,15 @@ public class MainActivity extends Activity
      * @return true when the event was consumed
      */
     private boolean handleSourceAwareKey(KeyEvent event) {
+        if (projectionBackPresses.consumeTail(event)) return true;
+        if (projectionDimLocked() && event.getKeyCode() == KeyEvent.KEYCODE_BACK
+                && !isMouseKeyEvent(event) && !isKeyboardBackKey(event)) {
+            if (KeyPresses.isFreshDown(event)) {
+                projectionBackPresses.add(event);
+                projection.setDimLocked(false);
+            }
+            return true;
+        }
         boolean softShortcut = updateSoftKeyboardShortcut(event);
         boolean softTail = softKeyboardPresses.consumeTail(event);
         // First: the immersive toggle is the way out of a session that has taken
@@ -3153,7 +3252,7 @@ public class MainActivity extends Activity
         // Swallow Android's duplicate KEYCODE_BACK so it does not release capture.
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && isMouseKeyEvent(event))
             return true;
-        if (softShortcut) {
+        if (softShortcut && !projectionDimLocked()) {
             toggleSoftKeyboard(event);
             return true;
         }
@@ -3187,6 +3286,10 @@ public class MainActivity extends Activity
     // unexpectedly finish via gesture navigation.
     @Override
     public void onBackPressed() {
+        if (projectionDimLocked()) {
+            projection.setDimLocked(false);
+            return;
+        }
         if (mHudOverlay != null && mHudOverlay.isEditMode()) {
             mHudOverlay.requestExit();
             return;
@@ -3400,14 +3503,23 @@ public class MainActivity extends Activity
         return false;
     }
 
+    private boolean acceptTabletInput() {
+        return projection == null || !projection.hasController()
+                || (projecting() && !projectionDimLocked());
+    }
+
+    private float[] tabletCoords(float x, float y) {
+        return projecting() ? projection.mapTabletPoint(x, y) : convertToNativeCoords(x, y);
+    }
+
     /** Convert every pen pointer, including historical samples, without mouse emulation. */
     private void handleTabletMotionEvent(MotionEvent event) {
-        if (projecting())
-            return;
+        if (!acceptTabletInput()) return;
         int action = event.getActionMasked();
         long eventTime = event.getEventTime();
         if (action == MotionEvent.ACTION_CANCEL) {
             tabletInput.cancelDevice(event.getDeviceId(), eventTime);
+            if (projecting()) projection.updatePen(0, 0, false, false);
             return;
         }
         if (!containsTabletPointer(event))
@@ -3434,17 +3546,53 @@ public class MainActivity extends Activity
 
     private void dispatchTouchpadWithoutTablet(MotionEvent event) {
         if (!containsTabletPointer(event) || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
-            screenTouchpad.onTouch(event);
+            dispatchProjectionOrTouchpad(event);
             return;
         }
         MotionEvent fingers = filterTabletPointers(event, false);
         if (fingers == null)
             return;
         try {
-            screenTouchpad.onTouch(fingers);
+            dispatchProjectionOrTouchpad(fingers);
         } finally {
             fingers.recycle();
         }
+    }
+
+    /**
+     * Inside the external-display frame, a single finger drives the cursor in
+     * 1:1 absolute coordinates so the pointer dot stays locked under the finger,
+     * while Touchpad still handles tap, long-press drag, and two-finger gestures.
+     * Strokes started outside the frame stay relative touchpad motion.
+     */
+    private void dispatchProjectionOrTouchpad(MotionEvent event) {
+        if (projecting()) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                projectionFrameTouch = projection.containsFrame(event.getX(), event.getY());
+                projectionFrameMultiFinger = false;
+                if (projectionFrameTouch)
+                    projection.movePointerToLocal(event.getX(), event.getY());
+            } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                if (projectionFrameTouch)
+                    projectionFrameMultiFinger = true;
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                if (projectionFrameTouch && !projectionFrameMultiFinger && event.getPointerCount() == 1)
+                    projection.movePointerToLocal(event.getX(), event.getY());
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                if (action == MotionEvent.ACTION_UP && projectionFrameTouch
+                        && !projectionFrameMultiFinger && event.getPointerCount() == 1)
+                    projection.movePointerToLocal(event.getX(), event.getY());
+                screenTouchpad.onTouch(event);
+                projectionFrameTouch = false;
+                projectionFrameMultiFinger = false;
+                return;
+            }
+        } else {
+            projectionFrameTouch = false;
+            projectionFrameMultiFinger = false;
+        }
+        screenTouchpad.onTouch(event);
     }
 
     /** Makes a well-formed event for one tool class while preserving batched samples. */
@@ -3578,7 +3726,10 @@ public class MainActivity extends Activity
 
         float x = current ? event.getX(pointer) : event.getHistoricalX(pointer, history);
         float y = current ? event.getY(pointer) : event.getHistoricalY(pointer, history);
-        float[] nativeCoords = convertToNativeCoords(x, y);
+        float[] nativeCoords = tabletCoords(x, y);
+        if (nativeCoords == null) return;
+        if (current && projecting())
+            projection.updatePen(nativeCoords[0], nativeCoords[1], proximity, tipDown);
 
         float tiltX = 0f;
         float tiltY = 0f;

@@ -79,4 +79,9 @@
     <string name="hud_editor_icon_fullscreen">全屏</string>
     <string name="hud_editor_icon_menu">菜单</string>
     <string name="hud_editor_icon_settings">设置</string>
+    <string name="hud_projection_layer">投屏图层</string>
+    <string name="hud_projection_layer_to_hud">返回桌面图层</string>
+    <string name="hud_projection_preset">外接屏控制台预设</string>
+    <string name="hud_projection_preset_loaded">已载入当前方向的投屏控制台预设</string>
+    <string name="hud_tab_projection">外接屏投屏</string>
 </resources>

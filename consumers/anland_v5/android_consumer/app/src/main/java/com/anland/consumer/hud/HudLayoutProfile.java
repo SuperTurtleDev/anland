@@ -1,5 +1,6 @@
 package com.anland.consumer.hud;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -21,18 +22,37 @@ public final class HudLayoutProfile {
     public HudLayout keyboardPortraitLayout = new HudLayout();
     public HudLayout keyboardLandscapeLayout = new HudLayout();
 
-    // Slot 2 has a built-in default; slot 3 starts empty.
+    public HudLayout projectionPortraitLayout = createProjectionLayout(false);
+    public HudLayout projectionLandscapeLayout = createProjectionLayout(true);
+
+    private static final String[] LAYOUT_KEYS = {
+            "portrait", "landscape", "keyboard_portrait", "keyboard_landscape",
+            "projection_portrait", "projection_landscape"
+    };
+
+    // Slot 2 has a built-in desktop default. All slots have a projection preset.
     private final HudLayout[][] extraLayouts = {
-            {new HudLayout(), new HudLayout(), new HudLayout(), new HudLayout()},
-            {new HudLayout(), new HudLayout(), new HudLayout(), new HudLayout()}
+            {new HudLayout(), new HudLayout(), new HudLayout(), new HudLayout(), null, null},
+            {new HudLayout(), new HudLayout(), new HudLayout(), new HudLayout(),
+                    createProjectionLayout(false), createProjectionLayout(true)}
     };
 
     public HudLayout getLayout(int slot, boolean landscape, boolean keyboard) {
-        if (slot < 1 || slot > 2) {
-            return keyboard ? (landscape ? keyboardLandscapeLayout : keyboardPortraitLayout)
-                    : (landscape ? landscapeLayout : portraitLayout);
+        return getLayout(slot, landscape, keyboard ? HudOverlayView.LAYER_KEYBOARD : HudOverlayView.LAYER_HUD);
+    }
+
+    public HudLayout getLayout(int slot, boolean landscape, int layer) {
+        if (slot >= 1 && slot <= 2) {
+            return extraLayouts[slot - 1][layer * 2 + (landscape ? 1 : 0)];
         }
-        return extraLayouts[slot - 1][(keyboard ? 2 : 0) + (landscape ? 1 : 0)];
+        switch (layer) {
+            case HudOverlayView.LAYER_PROJECTION:
+                return landscape ? projectionLandscapeLayout : projectionPortraitLayout;
+            case HudOverlayView.LAYER_KEYBOARD:
+                return landscape ? keyboardLandscapeLayout : keyboardPortraitLayout;
+            default:
+                return landscape ? landscapeLayout : portraitLayout;
+        }
     }
 
     public HudLayoutProfile() {
@@ -373,18 +393,86 @@ public final class HudLayoutProfile {
         return layout;
     }
 
-    /** A portable file contains exactly one slot and its four layers. */
+    public static HudLayout createProjectionLayout(boolean landscape) {
+        HudLayout layout = new HudLayout();
+        layout.dockEnabled = false;
+        ProjectionAction[] tools = {
+                ProjectionAction.ROTATE, ProjectionAction.DIM_LOCK, ProjectionAction.HDR_PANEL,
+                ProjectionAction.CENTER_CURSOR, ProjectionAction.SETTINGS
+        };
+        for (int i = 0; i < tools.length; i++) {
+            ProjectionAction tool = tools[i];
+            float x = landscape ? (i < 2 ? 0.08f + i * 0.09f : 0.74f + (i - 2) * 0.09f) : (i + 1) / 6f;
+            HudButton button = addProjectionButton(layout, "", tool.binding(), x, landscape ? 0.17f : 0.135f);
+            button.iconId = tool.icon;
+            button.sendOnRelease = true;
+            button.widthDp = 38;
+            if (tool == ProjectionAction.SETTINGS) {
+                button.longPressAction = ProjectionAction.STOP.binding();
+                button.longPressMs = 1000;
+            }
+        }
+
+        float left = landscape ? 0.08f : 0.105f;
+        float right = 1f - left;
+        HudButton gesture = addProjectionButton(layout, "Super", HudAction.key(125), left, 0.45f);
+        gesture.widgetType = HudButton.WIDGET_SUPER_GESTURE;
+        gesture.widthDp = 58;
+        gesture.swipeLeftAction = HudAction.combo(125, 105);
+        gesture.swipeRightAction = HudAction.combo(125, 106);
+        gesture.swipeUpAction = HudAction.combo(125, 33);
+        gesture.swipeDownAction = HudAction.system("toggle_ime");
+
+        float y = landscape ? 0.64f : 0.54f;
+        float step = landscape ? 0.14f : 0.066f;
+        addProjectionButton(layout, "Ctrl", HudAction.modifier(29), left, y);
+        addProjectionButton(layout, "Alt", HudAction.modifier(56), left, y + step);
+        addProjectionButton(layout, "Shift", HudAction.modifier(42), left, y + step * 2);
+        float outer = landscape ? 0.165f : left;
+        addProjectionButton(layout, "Esc", HudAction.key(1), outer, y + step * (landscape ? 1 : 3));
+        addProjectionButton(layout, "Tab", HudAction.key(15), outer, y + step * (landscape ? 2 : 4));
+
+        HudButton scroll = addProjectionButton(layout, "", HudAction.key(0), right, landscape ? 0.42f : 0.39f);
+        scroll.widgetType = HudButton.WIDGET_SCROLLBAR;
+        scroll.trackpointMode = "vertical";
+        scroll.widthDp = 28;
+        scroll.heightDp = landscape ? 80 : 90;
+
+        HudButton mouseLeft = addProjectionButton(layout, "", HudAction.system("mouse_left"), right, y);
+        mouseLeft.iconId = HudVectorIcons.ICON_MOUSE_L;
+        HudButton mouseRight = addProjectionButton(layout, "", HudAction.system("mouse_right"), right, y + step);
+        mouseRight.iconId = HudVectorIcons.ICON_MOUSE_R;
+        HudButton keyboard = addProjectionButton(layout, "", HudAction.system("toggle_ime"), right,
+                y + step * 2);
+        keyboard.iconId = HudVectorIcons.ICON_KEYBOARD;
+        keyboard.sendOnRelease = true;
+        keyboard.popupAction = HudAction.system("toggle_vk");
+        return layout;
+    }
+
+    private static HudButton addProjectionButton(HudLayout layout, String label, HudAction action, float x, float y) {
+        HudButton button = new HudButton();
+        button.label = label;
+        button.action = action;
+        button.posXPercent = x;
+        button.posYPercent = y;
+        button.widthDp = 42;
+        button.heightDp = 36;
+        button.opacity = 0.78f;
+        button.bgColor = 0xFF222733;
+        button.textColor = 0xFFDDE6F1;
+        button.borderColor = 0xFF353D4C;
+        layout.floatingButtons.add(button);
+        return button;
+    }
+
+    /** A portable file contains the six layouts in one slot. */
     public JSONObject exportSlot(int slot) throws JSONException {
         if (slot < 0 || slot > 2) throw new JSONException("Invalid layout slot");
         JSONObject result = new JSONObject();
         result.put("format", "anland-hud-layout");
         result.put("version", 1);
-        JSONObject layouts = new JSONObject();
-        layouts.put("portrait", getLayout(slot, false, false).toJSON());
-        layouts.put("landscape", getLayout(slot, true, false).toJSON());
-        layouts.put("keyboard_portrait", getLayout(slot, false, true).toJSON());
-        layouts.put("keyboard_landscape", getLayout(slot, true, true).toJSON());
-        result.put("layout", layouts);
+        result.put("layout", writeLayouts(new JSONObject(), slot, false));
         return result;
     }
 
@@ -396,30 +484,66 @@ public final class HudLayoutProfile {
         if (document.has("format") && !portable) throw new JSONException("Unknown layout format");
         JSONObject layouts = portable ? document.getJSONObject("layout")
                 : source == 0 ? document : document.getJSONObject("layout_" + (source + 1));
-        String[] keys = portable || source != 0
-                ? new String[]{"portrait", "landscape", "keyboard_portrait", "keyboard_landscape"}
-                : new String[]{"portrait_layout", "landscape_layout", "keyboard_portrait_layout", "keyboard_landscape_layout"};
-        HudLayout[] parsed = new HudLayout[4];
-        for (int i = 0; i < keys.length; i++) {
-            // Old profiles may predate keyboard layers; those start empty.
-            if (!portable && source == 0 && i >= 2 && !layouts.has(keys[i])) {
-                parsed[i] = new HudLayout();
+        boolean topLevel = !portable && source == 0;
+        HudLayout[] parsed = new HudLayout[LAYOUT_KEYS.length];
+        for (int i = 0; i < LAYOUT_KEYS.length; i++) {
+            String key = layoutKey(i, topLevel);
+            if (!layouts.has(key) && (i >= 4 || (topLevel && i >= 2))) {
+                parsed[i] = i >= 4 ? createProjectionLayout((i & 1) != 0) : new HudLayout();
                 continue;
             }
-            JSONObject item = layouts.getJSONObject(keys[i]);
+            if (i >= 4 && layouts.optJSONArray(key) != null) {
+                parsed[i] = projectionLayoutFromJSON(layouts, key);
+                continue;
+            }
+            JSONObject item = layouts.getJSONObject(key);
             if (item.has("floating_buttons") && item.optJSONArray("floating_buttons") == null ||
                     item.has("dock_items") && item.optJSONArray("dock_items") == null)
                 throw new JSONException("Invalid layout controls");
             parsed[i] = HudLayout.fromJSON(item);
         }
-        if (destination == 0) {
-            portraitLayout = parsed[0];
-            landscapeLayout = parsed[1];
-            keyboardPortraitLayout = parsed[2];
-            keyboardLandscapeLayout = parsed[3];
-        } else {
-            System.arraycopy(parsed, 0, extraLayouts[destination - 1], 0, parsed.length);
+        for (int i = 0; i < parsed.length; i++)
+            setLayout(destination, i, parsed[i]);
+    }
+
+    private static String layoutKey(int index, boolean topLevel) {
+        return LAYOUT_KEYS[index] + (topLevel ? "_layout" : "");
+    }
+
+    private void setLayout(int slot, int index, HudLayout layout) {
+        if (slot != 0) {
+            extraLayouts[slot - 1][index] = layout;
+            return;
         }
+        switch (index) {
+            case 0: portraitLayout = layout; break;
+            case 1: landscapeLayout = layout; break;
+            case 2: keyboardPortraitLayout = layout; break;
+            case 3: keyboardLandscapeLayout = layout; break;
+            case 4: projectionPortraitLayout = layout; break;
+            case 5: projectionLandscapeLayout = layout; break;
+            default: throw new IllegalArgumentException("Invalid layout index");
+        }
+    }
+
+    private static HudLayout projectionLayoutFromJSON(JSONObject layouts, String key) throws JSONException {
+        JSONArray buttons = layouts.optJSONArray(key);
+        JSONObject object = layouts.optJSONObject(key);
+        if (buttons != null) {
+            object = new JSONObject().put("dock_enabled", false).put("floating_buttons", buttons);
+        }
+        if (object == null) {
+            HudLayout empty = new HudLayout();
+            empty.dockEnabled = false;
+            return empty;
+        }
+        return HudLayout.fromJSON(object);
+    }
+
+    private JSONObject writeLayouts(JSONObject object, int slot, boolean topLevel) throws JSONException {
+        for (int i = 0; i < LAYOUT_KEYS.length; i++)
+            object.put(layoutKey(i, topLevel), getLayout(slot, (i & 1) != 0, i / 2).toJSON());
+        return object;
     }
 
     public JSONObject toJSON() throws JSONException {
@@ -427,59 +551,36 @@ public final class HudLayoutProfile {
         obj.put("version", version);
         obj.put("profile_name", profileName);
         obj.put("first_time_notice_shown", firstTimeNoticeShown);
-        obj.put("portrait_layout", portraitLayout.toJSON());
-        obj.put("landscape_layout", landscapeLayout.toJSON());
-        obj.put("keyboard_portrait_layout", keyboardPortraitLayout.toJSON());
-        obj.put("keyboard_landscape_layout", keyboardLandscapeLayout.toJSON());
-        for (int slot = 1; slot <= 2; slot++) {
-            JSONObject extra = new JSONObject();
-            extra.put("portrait", getLayout(slot, false, false).toJSON());
-            extra.put("landscape", getLayout(slot, true, false).toJSON());
-            extra.put("keyboard_portrait", getLayout(slot, false, true).toJSON());
-            extra.put("keyboard_landscape", getLayout(slot, true, true).toJSON());
-            obj.put("layout_" + (slot + 1), extra);
-        }
+        writeLayouts(obj, 0, true);
+        for (int slot = 1; slot <= 2; slot++)
+            obj.put("layout_" + (slot + 1), writeLayouts(new JSONObject(), slot, false));
         return obj;
     }
 
     public static HudLayoutProfile fromJSON(String jsonStr) {
-        if (jsonStr == null || jsonStr.trim().isEmpty()) {
-            return new HudLayoutProfile();
-        }
+        if (jsonStr == null || jsonStr.trim().isEmpty()) return new HudLayoutProfile();
         try {
             JSONObject obj = new JSONObject(jsonStr);
-            HudLayoutProfile p = new HudLayoutProfile();
-            p.version = obj.optInt("version", 2);
-            p.profileName = obj.optString("profile_name", "Niri WM Profile");
-            p.firstTimeNoticeShown = obj.optBoolean("first_time_notice_shown", false);
-            if (obj.has("portrait_layout")) {
-                p.portraitLayout = HudLayout.fromJSON(obj.optJSONObject("portrait_layout"));
-            }
-            if (obj.has("landscape_layout")) {
-                p.landscapeLayout = HudLayout.fromJSON(obj.optJSONObject("landscape_layout"));
-            }
-            // The keyboard layer never falls back to a preset: empty is a
-            // perfectly valid layout there, and that is the default.
-            if (obj.has("keyboard_portrait_layout")) {
-                HudLayout kb = HudLayout.fromJSON(obj.optJSONObject("keyboard_portrait_layout"));
-                if (kb != null) p.keyboardPortraitLayout = kb;
-            }
-            if (obj.has("keyboard_landscape_layout")) {
-                HudLayout kb = HudLayout.fromJSON(obj.optJSONObject("keyboard_landscape_layout"));
-                if (kb != null) p.keyboardLandscapeLayout = kb;
-            }
-            String[] keys = {"portrait", "landscape", "keyboard_portrait", "keyboard_landscape"};
-            for (int slot = 1; slot <= 2; slot++) {
-                JSONObject extra = obj.optJSONObject("layout_" + (slot + 1));
-                if (extra == null) continue;
-                for (int i = 0; i < keys.length; i++) {
-                    JSONObject layout = extra.optJSONObject(keys[i]);
-                    if (layout != null) p.extraLayouts[slot - 1][i] = HudLayout.fromJSON(layout);
+            HudLayoutProfile profile = new HudLayoutProfile();
+            profile.profileName = obj.optString("profile_name", "Niri WM Profile");
+            profile.firstTimeNoticeShown = obj.optBoolean("first_time_notice_shown", false);
+            for (int slot = 0; slot <= 2; slot++) {
+                JSONObject layouts = slot == 0 ? obj : obj.optJSONObject("layout_" + (slot + 1));
+                if (layouts == null) continue;
+                for (int i = 0; i < LAYOUT_KEYS.length; i++) {
+                    String key = layoutKey(i, slot == 0);
+                    if (!layouts.has(key)) continue;
+                    if (i >= 4) {
+                        profile.setLayout(slot, i, projectionLayoutFromJSON(layouts, key));
+                    } else {
+                        JSONObject layout = layouts.optJSONObject(key);
+                        if (layout != null || (slot == 0 && i < 2))
+                            profile.setLayout(slot, i, HudLayout.fromJSON(layout));
+                    }
                 }
             }
-            p.version = 3;
-            return p;
-        } catch (Exception e) {
+            return profile;
+        } catch (JSONException e) {
             return new HudLayoutProfile();
         }
     }

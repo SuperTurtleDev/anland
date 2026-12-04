@@ -1580,6 +1580,8 @@ public final class HudPropertyInspectorView extends LinearLayout {
 
     private String systemActionLabel(String command) {
         if (command == null) return getContext().getString(R.string.hud_none);
+        ProjectionAction projection = ProjectionAction.fromCommand(command);
+        if (projection != null) return getContext().getString(projection.label);
         int label;
         switch (command) {
             case "toggle_ime": label = R.string.hud_system_soft_keyboard; break;

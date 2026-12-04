@@ -189,9 +189,12 @@ public final class HudKeyPickerDialog {
         Button btnTabMods = createTabButton(context, context.getString(R.string.hud_tab_mods_system));
         Button btnTabCombo = createTabButton(context, context.getString(R.string.hud_tab_combo));
 
+        Button btnTabProjection = createTabButton(context, context.getString(R.string.hud_tab_projection));
+
         tabRow.addView(btnTabKeys);
         tabRow.addView(btnTabMods);
         tabRow.addView(btnTabCombo);
+        tabRow.addView(btnTabProjection);
 
         // All tabs standardized to 5 columns in landscape (aligned with MODS & SYS)
         final int colsKeys = isLandscape ? 5 : 3;
@@ -199,16 +202,21 @@ public final class HudKeyPickerDialog {
 
         final int[] activeTab = {0};
         final Runnable refreshCurrentTab = () -> {
-            String query = searchInput.getText() != null ? searchInput.getText().toString().trim().toLowerCase() : "";
+            String query = searchInput.getText() != null ? searchInput.getText().toString().trim().toLowerCase(java.util.Locale.ROOT) : "";
             List<KeyEntry> source;
             if (activeTab[0] == 0) source = getStandardKeys();
-            else source = getModsAndSystemKeys(context);
+            else if (activeTab[0] == 3) {
+                source = new ArrayList<>();
+                for (ProjectionAction action : ProjectionAction.values())
+                    source.add(new KeyEntry(context.getString(action.label), action.binding()));
+            } else source = getModsAndSystemKeys(context);
             List<KeyEntry> filtered = new ArrayList<>();
             if (query.isEmpty()) {
                 filtered.addAll(source);
             } else {
                 for (KeyEntry e : source) {
-                    if (e.label.toLowerCase().contains(query)) {
+                    if (e.label.toLowerCase(java.util.Locale.ROOT).contains(query)
+                            || e.action.systemCommand.contains(query)) {
                         filtered.add(e);
                     }
                 }
@@ -224,7 +232,7 @@ public final class HudKeyPickerDialog {
             }
         });
 
-        Runnable[] selectTab = new Runnable[3];
+        Runnable[] selectTab = new Runnable[4];
         selectTab[0] = () -> {
             activeTab[0] = 0;
             searchInput.setVisibility(View.VISIBLE);
@@ -248,9 +256,18 @@ public final class HudKeyPickerDialog {
             showComboTab(context, contentContainer, listener, dialog, slotContainer);
         };
 
+        selectTab[3] = () -> {
+            activeTab[0] = 3;
+            searchInput.setVisibility(View.VISIBLE);
+            slotContainer.setVisibility(View.GONE);
+            highlightTab(tabRow, 3);
+            refreshCurrentTab.run();
+        };
+
         btnTabKeys.setOnClickListener(v -> selectTab[0].run());
         btnTabMods.setOnClickListener(v -> selectTab[1].run());
         btnTabCombo.setOnClickListener(v -> selectTab[2].run());
+        btnTabProjection.setOnClickListener(v -> selectTab[3].run());
 
         dialog.setOnDismissListener(d -> {
             if (onDismiss != null) onDismiss.run();

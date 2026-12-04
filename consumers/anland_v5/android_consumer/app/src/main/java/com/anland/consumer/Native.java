@@ -51,9 +51,9 @@ public final class Native {
                         hdrEnabled, hdr10Supported);
     }
     // JNI callbacks can send input while stop waits for the worker threads.
-    public void start(Surface surface, Object clipboardTarget, Object activityTarget) {
+    public void start(Surface surface, Object clipboardTarget, Object activityTarget, int bufferTurns) {
         synchronized (lifecycleLock) {
-            nativeStart(handle, surface, clipboardTarget, activityTarget);
+            nativeStart(handle, surface, clipboardTarget, activityTarget, bufferTurns);
         }
     }
 
@@ -110,7 +110,7 @@ public final class Native {
     // activityTarget is the owning MainActivity; native calls its onFallback() when the
     // display lib drops the connection (see on_fallback in native_consumer.c).
     private static native void nativeStart(long handle, Surface surface, Object clipboardTarget,
-                                           Object activityTarget);
+                                           Object activityTarget, int bufferTurns);
     private static native void nativeStop(long handle);
     private static native long nativeActiveTransportEpoch(long handle);
     private static native void nativeSetCustomResolution(long handle, int width, int height);

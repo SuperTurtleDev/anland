@@ -7,6 +7,7 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 /**
  * Model representing a single customizable on-screen widget (Button, TrackPoint, Super Gesture).
@@ -244,16 +245,26 @@ public final class HudButton {
         if (obj.has("icon_id")) b.iconId = obj.optString("icon_id", null);
         b.styleVariant = obj.optInt("style_variant", 0);
         b.textAlign = obj.optInt("text_align", ALIGN_CENTER);
-        b.action = HudAction.fromJSON(obj.optJSONObject("action"));
+        JSONObject primary = obj.optJSONObject("action");
+        b.action = HudAction.fromJSON(primary);
+        if (HudVectorIcons.ICON_REFRESH.equals(b.iconId)
+                && ProjectionAction.fromBinding(b.action) == ProjectionAction.ROTATE
+                && ProjectionAction.PREVIOUS_REFRESH_COMMAND.equals(primary.optString("command")))
+            b.iconId = HudVectorIcons.ICON_ROTATE;
         if (obj.has("popup_action")) {
-            b.popupAction = HudAction.fromJSON(obj.optJSONObject("popup_action"));
+            b.popupAction = dropRemovedProjectionAction(HudAction.fromJSON(obj.optJSONObject("popup_action")));
         }
         if (obj.has("long_press_action")) {
             JSONObject longAction = obj.optJSONObject("long_press_action");
-            b.longPressAction = longAction == null ? null : HudAction.fromJSON(longAction);
+            b.longPressAction = longAction == null ? null : dropRemovedProjectionAction(HudAction.fromJSON(longAction));
         } else if (WIDGET_STANDARD.equals(b.widgetType) && b.isVirtualKeyboardToggle()) {
             // Preserve the old hard-coded keyboard hold as an ordinary editable binding.
             b.longPressAction = HudAction.system("toggle_hud_hidden");
+        }
+        if (isRemovedTabletAction(b.action)) {
+            if (WIDGET_STANDARD.equals(b.widgetType) && b.popupAction == null && b.longPressAction == null)
+                return null;
+            b.action = HudAction.key(0);
         }
         b.longPressMs = Math.max(LONG_PRESS_MIN_MS,
                 Math.min(LONG_PRESS_MAX_MS, obj.optInt("long_press_ms", 1000)));
@@ -261,14 +272,14 @@ public final class HudButton {
         b.sendOnRelease = obj.optBoolean("send_on_release",
                 ((b.popupAction != null || b.longPressAction != null) && !b.action.repeat));
 
-        if (obj.has("swipe_left")) b.swipeLeftAction = HudAction.fromJSON(obj.optJSONObject("swipe_left"));
-        if (obj.has("swipe_right")) b.swipeRightAction = HudAction.fromJSON(obj.optJSONObject("swipe_right"));
-        if (obj.has("swipe_up")) b.swipeUpAction = HudAction.fromJSON(obj.optJSONObject("swipe_up"));
-        if (obj.has("swipe_down")) b.swipeDownAction = HudAction.fromJSON(obj.optJSONObject("swipe_down"));
-        if (obj.has("dpad_up")) b.dpadUpAction = HudAction.fromJSON(obj.optJSONObject("dpad_up"));
-        if (obj.has("dpad_down")) b.dpadDownAction = HudAction.fromJSON(obj.optJSONObject("dpad_down"));
-        if (obj.has("dpad_left")) b.dpadLeftAction = HudAction.fromJSON(obj.optJSONObject("dpad_left"));
-        if (obj.has("dpad_right")) b.dpadRightAction = HudAction.fromJSON(obj.optJSONObject("dpad_right"));
+        if (obj.has("swipe_left")) b.swipeLeftAction = dropRemovedProjectionAction(HudAction.fromJSON(obj.optJSONObject("swipe_left")));
+        if (obj.has("swipe_right")) b.swipeRightAction = dropRemovedProjectionAction(HudAction.fromJSON(obj.optJSONObject("swipe_right")));
+        if (obj.has("swipe_up")) b.swipeUpAction = dropRemovedProjectionAction(HudAction.fromJSON(obj.optJSONObject("swipe_up")));
+        if (obj.has("swipe_down")) b.swipeDownAction = dropRemovedProjectionAction(HudAction.fromJSON(obj.optJSONObject("swipe_down")));
+        if (obj.has("dpad_up")) b.dpadUpAction = dropRemovedProjectionAction(HudAction.fromJSON(obj.optJSONObject("dpad_up")));
+        if (obj.has("dpad_down")) b.dpadDownAction = dropRemovedProjectionAction(HudAction.fromJSON(obj.optJSONObject("dpad_down")));
+        if (obj.has("dpad_left")) b.dpadLeftAction = dropRemovedProjectionAction(HudAction.fromJSON(obj.optJSONObject("dpad_left")));
+        if (obj.has("dpad_right")) b.dpadRightAction = dropRemovedProjectionAction(HudAction.fromJSON(obj.optJSONObject("dpad_right")));
         b.swipeThresholdDp = obj.optInt("swipe_threshold_dp", 30);
 
         b.trackpointSensitivity = (float) obj.optDouble("trackpoint_sensitivity", 1.5);
@@ -318,6 +329,60 @@ public final class HudButton {
     private static boolean isHudVisibilityAction(HudAction action) {
         return action != null && HudAction.TYPE_SYSTEM.equals(action.type)
                 && "toggle_hud_hidden".equals(action.systemCommand);
+    }
+
+    /** Keep mixed bindings usable when only their projection action is unavailable. */
+    public boolean isProjectionOnlyAction() {
+        return hasActionMatching(HudButton::isProjectionOnly)
+                && !hasActionMatching(action -> !isProjectionOnly(action));
+    }
+
+    public boolean hasDimLockAction() {
+        return hasProjectionAction(ProjectionAction.DIM_LOCK);
+    }
+
+    boolean hasProjectionAction(ProjectionAction action) {
+        return hasActionMatching(binding -> ProjectionAction.fromBinding(binding) == action);
+    }
+
+    private static boolean isProjectionOnly(HudAction binding) {
+        ProjectionAction action = ProjectionAction.fromBinding(binding);
+        return action != null && action != ProjectionAction.SETTINGS;
+    }
+
+    private boolean hasActionMatching(Predicate<HudAction> predicate) {
+        switch (widgetType) {
+            case WIDGET_STANDARD:
+                return matches(action, predicate) || matches(popupAction, predicate)
+                        || matches(longPressAction, predicate);
+            case WIDGET_SUPER_GESTURE:
+                return matches(action, predicate) || matches(swipeLeftAction, predicate)
+                        || matches(swipeRightAction, predicate) || matches(swipeUpAction, predicate)
+                        || matches(swipeDownAction, predicate);
+            case WIDGET_DPAD:
+                return matches(dpadUpAction, predicate) || matches(dpadDownAction, predicate)
+                        || matches(dpadLeftAction, predicate) || matches(dpadRightAction, predicate);
+            case WIDGET_GROUP:
+                for (HudButton child : children)
+                    if (child.hasActionMatching(predicate)) return true;
+                return false;
+            default:
+                return false;
+        }
+    }
+
+    private static boolean isRemovedTabletAction(HudAction action) {
+        return action != null && HudAction.TYPE_SYSTEM.equals(action.type)
+                && ProjectionAction.REMOVED_TABLET_COMMAND.equals(action.systemCommand);
+    }
+
+    private static HudAction dropRemovedProjectionAction(HudAction action) {
+        return isRemovedTabletAction(action) ? null : action;
+    }
+
+    private static boolean matches(HudAction action, Predicate<HudAction> predicate) {
+        return action != null && (!HudAction.TYPE_KEY.equals(action.type) || action.code != 0)
+                && predicate.test(action);
     }
 
     public HudButton duplicate() {

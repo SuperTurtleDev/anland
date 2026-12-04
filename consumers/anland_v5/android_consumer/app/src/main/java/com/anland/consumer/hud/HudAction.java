@@ -96,6 +96,8 @@ public final class HudAction {
         a.repeat = obj.optBoolean("repeat", false);
         a.text = obj.optString("text", "");
         a.systemCommand = obj.optString("command", "");
+        if (TYPE_SYSTEM.equals(a.type) && ProjectionAction.PREVIOUS_REFRESH_COMMAND.equals(a.systemCommand))
+            a.systemCommand = ProjectionAction.ROTATE.command;
         JSONArray arr = obj.optJSONArray("combo_keys");
         if (arr != null) {
             for (int i = 0; i < arr.length(); i++) {

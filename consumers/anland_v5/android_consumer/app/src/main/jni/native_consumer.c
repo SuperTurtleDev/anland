@@ -98,6 +98,7 @@ struct consumer_state {
     int screen_w;
     int screen_h;
     uint32_t pixel_format;
+    int buffer_turns;
     bool active_hdr_enabled; /* render-thread-owned snapshot, never a live toggle */
 
     // Latest display refresh rate (milli-Hz) reported from Java. Read on
@@ -200,9 +201,12 @@ static void set_clip_transport(JNIEnv *env, jobject clipboard, jlong epoch)
     }
 }
 
-static int reject_hdr_display(struct consumer_state *s, int error)
+static int reject_display(struct consumer_state *s, int error)
 {
-    LOGE("HDR connection rejected (error=%d); refusing SDR fallback", error);
+    if (error == 3)
+        LOGE("Could not apply projection buffer rotation");
+    else
+        LOGE("HDR connection rejected (error=%d); refusing SDR fallback", error);
     JNIEnv *env = NULL;
     if (s->running && g_jvm && (*g_jvm)->AttachCurrentThread(g_jvm, &env, NULL) == 0) {
         call_display_error(env, s->activity_obj, error);
@@ -1078,7 +1082,7 @@ static int do_connect(struct consumer_state *s)
     const char *sock = sock_path;
 
     if (hdr_enabled && !hdr10_supported)
-        return reject_hdr_display(s, 1);
+        return reject_display(s, 1);
 
     ANativeWindow *win = s->window;
     pthread_mutex_lock(&s->cfg_lock);
@@ -1109,7 +1113,7 @@ static int do_connect(struct consumer_state *s)
     if (anw_api_connect(win, ANW_API_CPU) != 0) {
         pthread_mutex_unlock(&s->window_lock);
         LOGE("api_connect(CPU) failed");
-        return hdr_enabled ? reject_hdr_display(s, 2) : -1;
+        return hdr_enabled ? reject_display(s, 2) : -1;
     }
 
     s->pixel_format = hdr_enabled ? AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM
@@ -1124,7 +1128,18 @@ static int do_connect(struct consumer_state *s)
         pthread_mutex_unlock(&s->window_lock);
         LOGE("surface configuration failed: HDR=%d geometry=%d dataspace=%d",
              hdr_enabled, geometry_rc, dataspace_rc);
-        return hdr_enabled ? reject_hdr_display(s, 2) : -1;
+        return hdr_enabled ? reject_display(s, 2) : -1;
+    }
+
+    if (s->buffer_turns >= 0) {
+        static const int transforms[] = {
+            ANATIVEWINDOW_TRANSFORM_IDENTITY, ANATIVEWINDOW_TRANSFORM_ROTATE_90,
+            ANATIVEWINDOW_TRANSFORM_ROTATE_180, ANATIVEWINDOW_TRANSFORM_ROTATE_270,
+        };
+        if (ANativeWindow_setBuffersTransform(win, transforms[s->buffer_turns % 4]) != 0) {
+            pthread_mutex_unlock(&s->window_lock);
+            return reject_display(s, 3);
+        }
     }
 
     int min_undequeued = 0;
@@ -1137,12 +1152,12 @@ static int do_connect(struct consumer_state *s)
     pthread_mutex_unlock(&s->window_lock);
     if (count_rc != 0) {
         LOGE("setBufferCount failed");
-        return hdr_enabled ? reject_hdr_display(s, 2) : -1;
+        return hdr_enabled ? reject_display(s, 2) : -1;
     }
 
     s->buf_count = total;
     if (collect_dmabufs(s) < 0)
-        return hdr_enabled ? reject_hdr_display(s, 2) : -1;
+        return hdr_enabled ? reject_display(s, 2) : -1;
 
     LOGI("connecting to %s (%dx%d, %d bufs, root=%d format=%u HDR=%d)", sock,
          s->screen_w, s->screen_h, s->buf_count, use_root,
@@ -1289,7 +1304,7 @@ static void *render_thread_func(void *arg)
             if (!s->running)
                 break;
             if (s->active_hdr_enabled) {
-                reject_hdr_display(s, 2);
+                reject_display(s, 2);
                 break;
             }
             wait_for_render_fd(s, -1, 16);
@@ -1297,7 +1312,7 @@ static void *render_thread_func(void *arg)
         }
         if (s->active_hdr_enabled && (uint32_t)anb->format != s->pixel_format) {
             submit_surface_buffer(s, anb, acqfence, false);
-            reject_hdr_display(s, 2);
+            reject_display(s, 2);
             break;
         }
         /* Emulate ANativeWindow_lock: CPU-wait the acquire fence so the buffer is
@@ -1329,7 +1344,7 @@ static void *render_thread_func(void *arg)
         if (idx < 0) {
             if (s->active_hdr_enabled) {
                 submit_surface_buffer(s, anb, -1, false);
-                reject_hdr_display(s, 2);
+                reject_display(s, 2);
                 break;
             }
             queue_surface_buffer(s, anb, -1, -1, 0);
@@ -1372,7 +1387,7 @@ static void *render_thread_func(void *arg)
         if (rendered == 0)
             wait_for_render_fd(s, -1, 16);
         if (queue_rc != 0 && s->active_hdr_enabled) {
-            reject_hdr_display(s, 2);
+            reject_display(s, 2);
             break;
         }
         TracyCFrameMark;
@@ -1613,7 +1628,7 @@ Java_com_anland_consumer_Native_nativeSetScreenSize(
 JNIEXPORT void JNICALL
 Java_com_anland_consumer_Native_nativeStart(
     JNIEnv *env, jclass clazz, jlong handle, jobject surface, jobject clipboardTarget,
-    jobject activityTarget)
+    jobject activityTarget, jint bufferTurns)
 {
     struct consumer_state *s = STATE(handle);
     if (!s)
@@ -1624,6 +1639,7 @@ Java_com_anland_consumer_Native_nativeStart(
     pthread_mutex_unlock(&s->cfg_lock);
 
     stop_pipeline(env, s);
+    s->buffer_turns = bufferTurns;
     pthread_once(&api_once, load_window_api);
     if (api_status < 0) {
         LOGE("failed to load ANativeWindow hidden API");

@@ -3,6 +3,7 @@ package com.anland.consumer;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.hardware.display.DisplayManager;
 import android.text.TextUtils;
@@ -14,6 +15,7 @@ import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.TextView;
+import android.widget.Switch;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -23,6 +25,8 @@ import java.util.Map;
 
 /** Inline source selection and direct start/stop controls for the external display page. */
 final class ProjectionSettings extends LinearLayout implements DisplayManager.DisplayListener {
+    static final String KEY_USE_HUD = "projection_use_hud";
+
     private final Activity settings;
     private final SharedPreferences prefs;
     private final DisplayManager displays;
@@ -102,6 +106,17 @@ final class ProjectionSettings extends LinearLayout implements DisplayManager.Di
         openController.setText(R.string.projection_open_controller);
         openController.setOnClickListener(v -> openController());
         addView(openController);
+
+        Switch useHud = new Switch(settings);
+        useHud.setText(R.string.projection_use_hud);
+        useHud.setChecked(prefs.getBoolean(KEY_USE_HUD, true));
+        useHud.setOnCheckedChangeListener((button, enabled) -> prefs.edit().putBoolean(KEY_USE_HUD, enabled).apply());
+        addView(useHud);
+        Button edit = new Button(settings);
+        edit.setText(R.string.projection_edit_hud);
+        edit.setOnClickListener(v -> settings.startActivity(new Intent(settings, HudEditorActivity.class)
+                .putExtra(HudEditorActivity.EXTRA_EDIT_PROJECTION, true)));
+        addView(edit);
     }
 
     String selectedSocket() { return selected; }

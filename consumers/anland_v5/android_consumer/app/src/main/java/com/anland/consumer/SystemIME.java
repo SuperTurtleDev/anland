@@ -501,18 +501,22 @@ public final class SystemIME {
             retryShow(requestId, attempt);
     }
 
+    void hideSystemKeyboard() {
+        showRequestId++;
+        if (imm == null) imm = activity.getSystemService(InputMethodManager.class);
+        if (imm != null) imm.hideSoftInputFromWindow(hiddenInput.getWindowToken(), 0);
+        releaseHiddenInput();
+        // Freeform windows don't always receive a new IME inset on hide.
+        host.onImeVisibilityChanged(false);
+    }
+
     // Toggle the system IME (soft keyboard). Driven by the ⌨ bar key tap and the
     // user-bound hardware keycode.
     void toggleSystemKeyboard() {
         if (imm == null) imm = activity.getSystemService(InputMethodManager.class);
         if (imm == null) return;
         if (isImeVisible()) {
-            showRequestId++;
-            imm.hideSoftInputFromWindow(hiddenInput.getWindowToken(), 0);
-            releaseHiddenInput();
-            // In freeform mode the inset callback may not fire; hide the bar
-            // explicitly so it tracks the IME state in all modes.
-            host.onImeVisibilityChanged(false);
+            hideSystemKeyboard();
         } else {
             hiddenInput.setEnabled(true);
             hiddenInput.setFocusable(true);

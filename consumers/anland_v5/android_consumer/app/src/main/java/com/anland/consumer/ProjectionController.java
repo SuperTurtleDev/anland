@@ -1,9 +1,9 @@
 package com.anland.consumer;
 
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
-import android.graphics.Color;
-import android.graphics.Insets;
+import android.content.SharedPreferences;
 import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Handler;
@@ -11,15 +11,10 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Display;
-import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.View;
-import android.view.WindowInsets;
 import android.view.WindowManager;
-import android.widget.Button;
-import android.widget.FrameLayout;
-import android.widget.LinearLayout;
 import android.widget.Toast;
 
 import java.util.ArrayList;
@@ -48,10 +43,20 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     private final Runnable surfaceTimeout = () -> fail(R.string.projection_failed);
     private final Runnable refreshFallback = this::tryHardwareRefresh;
     private final QualcommDisplayConfig hardware = new QualcommDisplayConfig(new SuCommand.SuRunner());
-    private final FrameLayout controls;
+    private final ProjectionBackdropView backdrop;
+    private AlertDialog controllerDialog;
+    private boolean dimLocked;
     private State state = State.IDLE;
     private Display display;
     private ExternalDisplayPresentation presentation;
+    private HudDisplayRotation rotation;
+    private Surface outputSurface;
+    private int surfaceWidth;
+    private int surfaceHeight;
+    private int softwareTurns;
+    private int previousSoftwareTurns;
+    private boolean softwareRotationUsed;
+    private boolean softwareRotationPending;
     private int preferredRefreshRate;
     private int hardwareRefreshRate;
     private volatile int refreshGeneration;
@@ -63,33 +68,19 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     private float y;
     private boolean closed;
 
-    ProjectionController(MainActivity owner, Native transport, Runnable showKeyboard) {
+    ProjectionController(MainActivity owner, Native transport) {
         this.owner = owner;
         this.transport = transport;
         displays = owner.getSystemService(DisplayManager.class);
         displays.registerDisplayListener(this, handler);
 
-        controls = new FrameLayout(owner);
-        controls.setBackgroundColor(Color.BLACK);
-        controls.setVisibility(View.GONE);
-        LinearLayout buttons = new LinearLayout(owner);
-        Button keyboard = new Button(owner);
-        keyboard.setText(R.string.projection_keyboard);
-        keyboard.setOnClickListener(v -> showKeyboard.run());
-        buttons.addView(keyboard);
-        Button stop = new Button(owner);
-        stop.setText(R.string.projection_stop);
-        stop.setOnClickListener(v -> stop());
-        buttons.addView(stop);
-        controls.addView(buttons, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
-        controls.setOnApplyWindowInsetsListener((view, insets) -> {
-            Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            view.setPadding(safe.left, safe.top, safe.right, 0);
-            return insets;
-        });
+        backdrop = new ProjectionBackdropView(owner, false);
+        backdrop.setVisibility(View.GONE);
     }
 
-    View controls() { return controls; }
+    ProjectionBackdropView backdrop() { return backdrop; }
+    boolean hasController() { return isRequested() && width > 0; }
+    boolean isDimLocked() { return dimLocked; }
     boolean isProjecting() { return state == State.ACTIVE; }
     boolean isRequested() { return state == State.STARTING || isProjecting(); }
     boolean isAvailable() { return !closed && !owner.isFinishing(); }
@@ -197,6 +188,7 @@ final class ProjectionController implements DisplayManager.DisplayListener,
         } else {
             scheduleHardwareRefresh();
         }
+        updateBackdrop();
         changed();
     }
 
@@ -242,6 +234,7 @@ final class ProjectionController implements DisplayManager.DisplayListener,
                     Log.i(TAG, "External display " + id + " hardware refresh: " + rate + " mHz");
                     if (isProjecting())
                         transport.setRefreshRate(outputRefreshRate());
+                    updateBackdrop();
                     changed();
                 } else {
                     Log.w(TAG, "External display " + id + " rejected hardware refresh: " + rate + " mHz");
@@ -268,22 +261,39 @@ final class ProjectionController implements DisplayManager.DisplayListener,
             fail(R.string.projection_hdr_unsupported, true);
             return;
         }
-        boolean first = state == State.STARTING;
+        outputSurface = surface;
+        surfaceWidth = w;
+        surfaceHeight = h;
+        connectOutput();
+    }
+
+    private void connectOutput() {
         boolean initial = width == 0;
+        boolean sideways = (softwareTurns & 1) != 0;
+        int w = sideways ? surfaceHeight : surfaceWidth;
+        int h = sideways ? surfaceWidth : surfaceHeight;
         state = State.ACTIVE;
-        width = w;
-        height = h;
-        if (first) {
+        if (initial) {
             x = w / 2f;
             y = h / 2f;
-            controls.setVisibility(View.VISIBLE);
-            controls.requestApplyInsets();
+            backdrop.setVisibility(View.VISIBLE);
         } else {
-            x = Math.min(x, w - 1);
-            y = Math.min(y, h - 1);
+            x = Math.min(x * w / width, w - 1);
+            y = Math.min(y * h / height, h - 1);
         }
+        if (width != w || height != h) {
+            resetMouse();
+            backdrop.setPen(0, 0, false, false);
+        }
+        width = w;
+        height = h;
         handler.removeCallbacks(surfaceTimeout);
-        owner.useProjectionSurface(surface, display, w, h);
+        // Android 11 cancels Presentation windows on a display metrics change.
+        // On that release the buffer transform rotates within the same window.
+        int bufferTurns = Build.VERSION.SDK_INT == 30 && softwareRotationUsed ? softwareTurns : -1;
+        owner.useProjectionSurface(outputSurface, display, w, h, bufferTurns);
+        updateBackdrop();
+        owner.applyHudVisibility();
         if (initial)
             scheduleHardwareRefresh();
         changed();
@@ -294,9 +304,12 @@ final class ProjectionController implements DisplayManager.DisplayListener,
             return;
         // Stop rendering before returning. The same window can supply a replacement Surface.
         state = State.STARTING;
+        outputSurface = null;
+        softwareRotationPending = false;
+        if (softwareTurns == 0) softwareRotationUsed = false;
         owner.releaseProjectionSurface();
         resetMouse();
-        controls.setVisibility(View.GONE);
+        backdrop.setPen(0, 0, false, false);
         handler.postDelayed(surfaceTimeout, SURFACE_TIMEOUT_MS);
         changed();
     }
@@ -319,9 +332,126 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     void resetMouse() { mouse.reset(); }
 
     void movePointer(float dx, float dy) {
+        if (!isProjecting()) return;
         x = Math.max(0, Math.min(x + dx, width - 1));
         y = Math.max(0, Math.min(y + dy, height - 1));
         transport.sendMouseMotion(x, y, dx, dy);
+        backdrop.setPointer(x, y);
+    }
+
+    void movePointerTo(float targetX, float targetY) {
+        if (!isProjecting()) return;
+        float nextX = Math.max(0, Math.min(targetX, width - 1));
+        float nextY = Math.max(0, Math.min(targetY, height - 1));
+        float dx = nextX - x;
+        float dy = nextY - y;
+        x = nextX;
+        y = nextY;
+        transport.sendMouseMotion(x, y, dx, dy);
+        backdrop.setPointer(x, y);
+    }
+
+    boolean containsFrame(float localX, float localY) {
+        return backdrop.containsFrame(localX, localY);
+    }
+
+    void movePointerToLocal(float localX, float localY) {
+        float[] mapped = backdrop.mapToOutput(localX, localY);
+        if (mapped != null) movePointerTo(mapped[0], mapped[1]);
+    }
+
+    void centerPointer() {
+        if (!isProjecting()) return;
+        movePointerTo(width / 2f, height / 2f);
+        backdrop.locatePointer();
+    }
+
+    float[] mapTabletPoint(float localX, float localY) {
+        return backdrop.mapToOutput(localX, localY);
+    }
+
+    void updatePen(float x, float y, boolean proximity, boolean down) {
+        backdrop.setPen(x, y, proximity, down);
+    }
+
+    void setDimLocked(boolean locked) {
+        if (dimLocked == locked || (locked && !isProjecting())) return;
+        owner.setProjectionDimmed(locked);
+        dimLocked = locked;
+        backdrop.setDimLocked(locked);
+        owner.applyHudVisibility();
+    }
+
+    void rotateOutput() {
+        if (!isProjecting() || display == null || !display.isValid()) return;
+        if (Build.VERSION.SDK_INT == 30) {
+            if (outputSurface != null && outputSurface.isValid()) {
+                previousSoftwareTurns = softwareTurns;
+                softwareTurns = (softwareTurns + 1) % 4;
+                softwareRotationUsed = true;
+                softwareRotationPending = true;
+                connectOutput();
+            }
+            return;
+        }
+        if (!owner.allowsProjectionRoot()) {
+            toast(R.string.projection_rotate_requires_root);
+            return;
+        }
+        if (rotation == null) rotation = new HudDisplayRotation(display);
+        HudDisplayRotation request = rotation;
+        request.rotate(changed -> handler.post(() -> {
+            if (rotation != request || !isRequested()) return;
+            if (changed) updateBackdrop();
+            else toast(R.string.projection_rotate_failed);
+        }));
+    }
+
+    void failRotation() {
+        if (Build.VERSION.SDK_INT == 30 && softwareRotationPending
+                && outputSurface != null && outputSurface.isValid()) {
+            softwareRotationPending = false;
+            softwareTurns = previousSoftwareTurns;
+            if (softwareTurns == 0) softwareRotationUsed = false;
+            toast(R.string.projection_rotate_failed);
+            connectOutput();
+            return;
+        }
+        fail(R.string.projection_rotate_failed);
+    }
+
+    void showHdrDialog(SharedPreferences prefs) {
+        if (!owner.isProjectionHdrEnabled()) {
+            toast(R.string.projection_hdr_inactive);
+            return;
+        }
+        showControllerDialog(ProjectionHdrPanel.show(owner, prefs));
+    }
+
+    private void showControllerDialog(AlertDialog dialog) {
+        dismissControllerDialog();
+        controllerDialog = dialog;
+        if (dialog != null) dialog.setOnDismissListener(v -> {
+            if (controllerDialog == dialog) controllerDialog = null;
+        });
+    }
+
+    private void dismissControllerDialog() {
+        if (controllerDialog != null) {
+            controllerDialog.dismiss();
+            controllerDialog = null;
+        }
+    }
+
+    private void updateBackdrop() {
+        if (!hasController()) return;
+        Display.Mode mode = display.getMode();
+        boolean sideways = ((display.getRotation() + softwareTurns) & 1) != 0;
+        int displayWidth = sideways ? mode.getPhysicalHeight() : mode.getPhysicalWidth();
+        int displayHeight = sideways ? mode.getPhysicalWidth() : mode.getPhysicalHeight();
+        backdrop.setOutput(owner.projectionSourceName(), displayName(), width, height,
+                displayWidth, displayHeight, outputRefreshRate(), owner.isProjectionHdrEnabled());
+        backdrop.setPointer(x, y);
     }
 
     void fail(int message) {
@@ -348,6 +478,9 @@ final class ProjectionController implements DisplayManager.DisplayListener,
         state = State.STOPPING;
         handler.removeCallbacks(surfaceTimeout);
         restoreHardwareRefresh();
+        dismissControllerDialog();
+        setDimLocked(false);
+        owner.cancelProjectionTabletInput();
         if (hadOutput)
             owner.releaseProjectionSurface();
         ExternalDisplayPresentation closing = presentation;
@@ -358,13 +491,23 @@ final class ProjectionController implements DisplayManager.DisplayListener,
             else
                 closing.dismiss();
         }
-        controls.setVisibility(View.GONE);
+        if (rotation != null) {
+            rotation.close();
+            rotation = null;
+        }
+        outputSurface = null;
+        surfaceWidth = surfaceHeight = softwareTurns = previousSoftwareTurns = 0;
+        softwareRotationUsed = softwareRotationPending = false;
+        backdrop.setVisibility(View.GONE);
+        backdrop.setPen(0, 0, false, false);
+        width = height = 0;
         resetMouse();
         display = null;
         current = null;
         ProjectionService.sessionEnded(session);
         session = 0;
         state = State.IDLE;
+        owner.applyHudVisibility();
         if (!closed)
             owner.restoreLocalSurface();
         changed();
@@ -394,6 +537,7 @@ final class ProjectionController implements DisplayManager.DisplayListener,
             applyWindowRefreshRate();
             if (isProjecting())
                 transport.setRefreshRate(outputRefreshRate());
+            updateBackdrop();
             changed();
         }
     }
