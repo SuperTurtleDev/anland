@@ -507,6 +507,52 @@ extern "C" int awl_anw_host_call(void *host, int op, uint32_t instance, const in
     return status;
 }
 
+#include "awl_camera_bridge.h"
+#include <sys/xattr.h>
+static bool camera_name(void *data, int32_t length, char **buffer) {
+    if (length < 0 || length > 512) return false;
+    *buffer = static_cast<awl_camera_reply*>(data)->name; return true;
+}
+extern "C" void awl_camera_call(void *host, int op, int ep, int stream,
+                                  const int32_t args[6], int fd, awl_camera_reply *r) {
+    memset(r, 0, sizeof(*r)); r->status = 1;
+    auto *ctrl = static_cast<AIBinder*>(host);
+    if (!ctrl || !k_ctrl_class || !AIBinder_associateClass(ctrl, k_ctrl_class)) return;
+    AParcel *in = nullptr, *out = nullptr;
+    if (AIBinder_prepareTransaction(ctrl, &in) != STATUS_OK) return;
+    int32_t fields[9] = {op, ep, stream};
+    if (args) memcpy(fields + 3, args, 6 * sizeof(int32_t));
+    for (auto value : fields) if (AParcel_writeInt32(in, value) != STATUS_OK) { AParcel_delete(in); return; }
+    int shared = -1;
+    if (op == CAMERA_NEXT) {
+        static const char label[] = "u:object_r:awl_camera_shm:s0";
+        char current[128] = {}, path[64];
+        if (fgetxattr(fd,"security.selinux",current,sizeof(current)-1)<0 || strcmp(current,label)) {
+            if (fsetxattr(fd,"security.selinux",label,sizeof(label),0)) {
+                LOGE("camera SHM label failed errno=%d",errno); AParcel_delete(in); r->status=8; return;
+            }
+        }
+        snprintf(path,sizeof(path),"/proc/self/fd/%d",fd);
+        shared=open(path,O_RDWR|O_CLOEXEC);
+        if(shared<0) {AParcel_delete(in);r->status=8;return;}
+        fd=shared;
+    }
+    if ((op == CAMERA_OPEN || op == CAMERA_NEXT) && AParcel_writeParcelFileDescriptor(in, fd) != STATUS_OK) {
+        if(shared>=0)close(shared); AParcel_delete(in); return;
+    }
+    if(shared>=0)close(shared);
+    binder_status_t transaction = AIBinder_transact(ctrl, 12, &in, &out, 0);
+    if (transaction != STATUS_OK) LOGE("camera op=%d Binder status=%d",op,transaction);
+    if (transaction == STATUS_OK && out &&
+        AParcel_readInt32(out, &r->status) == STATUS_OK && !r->status) {
+        bool ok = AParcel_readInt32(out, &r->count) == STATUS_OK && r->count >= 0 && r->count <= 4000;
+        for (int i=0; ok && i<r->count; ++i) ok = AParcel_readInt32(out, &r->values[i]) == STATUS_OK;
+        ok = ok && AParcel_readString(out, r, camera_name) == STATUS_OK;
+        if (!ok) r->status = 6;
+    }
+    if (out) AParcel_delete(out);
+}
+
 /* ---------------- window event subscriptions (#35) ----------------
  * Subscriber apps pass a binder ("anland.IEvents") over T_SUBSCRIBE; the
  * daemon pushes oneway lifecycle events (AWL_E_*) to it. Scope: root(0)/

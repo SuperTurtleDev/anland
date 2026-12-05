@@ -126,3 +126,11 @@ allow awl_daemon hal_graphics_allocator_service service_manager find
 
 # pm path returns APK location through a shell pipe transferred to system_server.
 allow system_server awl_daemon fifo_file { read write getattr }
+
+# Anonymous camera SHM is explicitly relabelled before Activity mapping.
+type awl_camera_shm file_type
+typeattribute awl_camera_shm mlstrustedobject
+allow awl_daemon awl_camera_shm file { open read write getattr map relabelto relabelfrom }
+allow untrusted_app_29 awl_camera_shm file { read write getattr map }
+allow untrusted_app awl_camera_shm file { read write getattr map }
+allow droidspacesd awl_camera_shm file { read write getattr map }

@@ -604,6 +604,7 @@ void awl_input_constr_remap(uint64_t root_id);
  *    topology write lock). */
 void awl_idle_setup(void);
 void awl_audio_setup(void);
+void awl_camera_setup(void);
 void awl_anw_setup(void);
 void awl_virt_touchpad_setup(void);
 void awl_virt_keyboard_setup(void);

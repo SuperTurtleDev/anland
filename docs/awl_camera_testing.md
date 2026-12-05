@@ -1,55 +1,49 @@
-> 历史记录：相机协议已撤下并搁置，以下程序及测试不属于当前构建。
+# Camera2 SHM 测试
 
-# Camera2 Bionic 测试
+当前相机协议使用客户端提供的 sealed memfd，按 poll 返回 I420 或 NV12。
+测试程序为 Bionic Wayland 客户端 `libawlcamtest.so`，CPU 将收到的 YUV 转为 RGB，
+用普通 wl_shm 三缓冲显示并等待 release。它不调用 Android Camera API。
 
-测试程序 `libawlcamtest.so` 是普通 Wayland 客户端，不调用 Android Camera API。
-它先建立根窗口，让 Activity 提供 Camera2 服务，再查询相机和完整规格组合。
-
-`list` 只枚举；`display` 把相机交付的同一个 wl_buffer 直接 attach/commit；
-`hold` 先借出四帧检查背压，再进入显示循环；`return` 不显示，立即归还每帧，检查相机路径独立于渲染。
-可选结尾模式 `stop` / `window` / `service` / `external`，检查唯一 ended 事件及结束后无 frame。
-`invalid-id` / `invalid-spec` 检查创建失败且连接保持可用。
-
-显示模式由测试 app 通过已有 linux-explicit-synchronization 协议接收合成器归还事件及 fence，
-在 app 中确认消费结束后调用 release_buffer。相机协议不涉及 GPU 同步。
-正常循环不 destroy buffer；日志报告帧数、发布的 buffer 数及同一 wl_buffer 的复用次数。
-收到 ended 后也必须执行显式清理：移除最后一帧，处理消费者归还，release_buffer 归还剩余使用权，
-再销毁 buffer 包装、流、服务以及测试 app 持有的相机显示 surface/角色对象，并 flush。
-ended 不会自动销毁这些对象；遗漏该步骤会遗留资源。正常帧循环不 destroy，仅结束时清理。
-不保存照片或视频。
-
-构建：`make native apk module NDK_VERSION=29.0.14206865`。
-将 `build/libawlcamtest.so` 推送为 `/data/local/tmp/awlcamtest` 并 chmod 755。
-宿主须获得 CAMERA 权限。测试命令：
+## 构建及运行
 
 ```sh
-adb shell "su -c 'XDG_RUNTIME_DIR=/data/local/tmp/awl WAYLAND_DISPLAY=wayland-0 /data/local/tmp/awlcamtest list'"
-adb shell "su -c 'XDG_RUNTIME_DIR=/data/local/tmp/awl WAYLAND_DISPLAY=wayland-0 /data/local/tmp/awlcamtest display 0 3 stop'"
+ANDROID_HOME=/home/wyb/android-sdk JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 \
+  make native apk module NDK_VERSION=29.0.14206865
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -Iinclude tests/awl_camera_shm_test.c -o build/camera-shm-host-test
+build/camera-shm-host-test
+python3 tests/awl_camera_shm_device.py
 ```
 
-参数依次为模式、相机快照索引（默认 0）、持续秒数（默认 3）、结束方式（默认 stop）。
-程序优先选择设备公布的 640×480 PRIVATE、最高不超过 30 Hz 的组合，若没有则选择其他公布组合。
-成功输出 PASS、退出 0；检查不满足或超时输出失败并非零退出。
+设备测试前安装当前 APK、daemon 和模块 SELinux 策略，允许宿主 CAMERA 权限。
+脚本通过 su 运行测试，external 用例会按 HOME 检查 Activity pause。
+单独运行：
 
-## 2026-12-05 真机结果
+```sh
+adb shell "su -c 'XDG_RUNTIME_DIR=/data/local/tmp/awl WAYLAND_DISPLAY=wayland-0 /data/local/tmp/awlcamtest nv12 0 10 destroy'"
+```
 
-Xiaomi 2512BPNDAG / nezha，Android 17 / API 37。使用 su pm 安装 APK、ksud CLI 安装模块。
-native、APK、AAR、模块均构建通过。相机数量 2：ID 0 后置、ID 1 前置。
-后置公布 214 个完整规格组合，前置 451 个；本次使用 PRIVATE 640×480 / 30 Hz。
+参数为格式、相机快照索引、秒数、结束方式（destroy/service/cancel/external）。
+成功输出 PASS 并退出 0。相机图像只用于本地预览。
+
+## 2026-12-05 已验证结果
+
+Xiaomi 2512BPNDAG，Android 17 / API 37。native、APK、AAR 和模块构建通过；
+宿主 ASan/UBSan 检查通过，覆盖 padding、交错色度、短末行、边界、seal 和只读 fd。
 
 | 检查 | 结果 |
 | --- | --- |
-| start 前 300 ms、重复 start | 无提前帧，重复启动无重复流 |
-| 后置直接显示收到的 wl_buffer | 82 帧，9 个包装，复用 73 次，全部归还 |
-| 暂持 4 帧后恢复显示 | 64 帧，14 个包装，复用 50 次；背压及恢复通过 |
-| 不显示、直接归还 | 51 帧，45 次复用，0 个显示回调 |
-| 前置显示 | 53 帧，7 个包装，46 次复用，全部归还 |
-| stop / 根窗口关闭 / service 销毁 | 唯一 ended，分别 reason 0 / 1 / 1；结束后无帧 |
-| 非法 ID / 格式 | failed 2 / 3，连接继续可用 |
-| 系统中断 | UID CAMERA AppOps ignore 后 ended(device_error)，33 帧全部归还；恢复 foreground |
-| 最终构建回归 | 后置背压显示 64 帧、前置根窗口关闭 53 帧，均 PASS |
+| 后置 I420 / NV12、前置 I420 / NV12 | 四项预览及 destroy 通过 |
+| service 销毁、取消 pending poll、Activity pause | 三项通过 |
+| 相机属性及规格枚举 | 2 个公开相机，后置 428 / 前置 902 个规格组合 |
+| 最大像素属性 | 两个相机均为 4096×3072（12,582,912 像素） |
+| 640×480 帧布局 | I420/NV12 均为 460800 字节 |
+| 小 fd、未 seal、只读及管道 fd | 拒绝后仍能正常 poll |
+| 帧内容、时间戳及尾部 canary | 内容变化、序列递增、尾部未改写 |
+| torch_on/off 重复调用 | 后置成功；前置无闪光灯时 on 返回 3、off 返回 0 |
+| 无 poll 及 pause 后查询 | 无额外通知，后续 poll 返回 end |
 
-标准显示回调及 EGL 外部纹理导入日志确认合成器消费真实 Camera2 AHB；没有像素复制路径。
-测试 app 在结束后显式清理所有协议对象和显示 surface。Activity 日志确认流和 reader 被释放。
-日志保存在本地 build/logs/camera-*.log，不包含相机图像。
-未覆盖外接摄像头物理热插拔、JPEG/RAW，以及其他厂商设备。
+日志见 `build/logs/camera-shm-device.log` 及各 `camera-shm-*.log`。
+预览截图已确认实际相机画面。测试结束释放流、服务、SHM 和显示 surface。
+尚未验证真实 PipeWire 消费者、旧 Android 设备和其他厂商；PipeWire 兼容性依据
+标准 I420/NV12 字节布局。torch_result 表示 Android 接受请求，不代表实测灯光亮度。

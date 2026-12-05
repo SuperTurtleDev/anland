@@ -8,3 +8,7 @@ set(CMAKE_CXX_STANDARD 17)
 
 add_library(awlspawn SHARED awlspawn_jni.c)
 target_link_libraries(awlspawn PRIVATE log)
+
+add_library(awlcam SHARED awl_camera_jni.cpp)
+target_include_directories(awlcam PRIVATE ../../../../../include)
+target_link_libraries(awlcam PRIVATE camera2ndk mediandk android log)
