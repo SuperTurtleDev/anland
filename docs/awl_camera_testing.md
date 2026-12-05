@@ -1,3 +1,5 @@
+> 历史记录：相机协议已撤下并搁置，以下程序及测试不属于当前构建。
+
 # Camera2 Bionic 测试
 
 测试程序 `libawlcamtest.so` 是普通 Wayland 客户端，不调用 Android Camera API。
