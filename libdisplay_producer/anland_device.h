@@ -140,6 +140,11 @@ enum {
     ANLAND_DEVICE_VAR_EXTENDED_DISPLAY = 2,
 };
 
+enum {
+    ANLAND_DEVICE_EXTENDED_DISPLAY_AVAILABLE = 0x01,
+    ANLAND_DEVICE_EXTENDED_DISPLAY_HDR10     = 0x02,
+};
+
 typedef struct anland_device_input {
     uint32_t type;
     union {

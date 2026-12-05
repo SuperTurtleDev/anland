@@ -59,7 +59,7 @@
   },
   "patches": {
     "aquamarine.patch": "da8f1577eb2a8d3907119b61b1c45104a6fe04f0297a82f2dec120071207df01",
-    "hyprland.patch": "689260f263d6187fe0686085263db761242b794f8a43b91a4bd71bb82e9b3508",
+    "hyprland.patch": "a29d895938946095289f5d6337b29e3a90bdb83a1bb6fdfbcae7a208b7e1cec4",
     "hyprgrass.patch": "146abb11e457fbef0aebcd08192f638ef477a2c9fe924730cba2f1f370aa31cd"
   },
   "build_dependencies": {

@@ -1033,7 +1033,8 @@ void AnlandBackend::handleDisplayEvent(const anland_device_input_t &ev)
         return;
     }
     if (display.action != DISPLAY_EVENT_ADD || !display.width || !display.height ||
-        !anlandProtocolFormatSupportsMode(display.format, false) || display.refresh_mhz > INT32_MAX) {
+        !anlandConsumerHdrMode(display.format, m_primary.output->hdrAllowed()).has_value() ||
+        display.refresh_mhz > INT32_MAX) {
         return;
     }
     removeSecondary(display.id);
@@ -1294,7 +1295,11 @@ void AnlandBackend::onReconnectTimer()
     // client's (the consumer regresses every boost on its own fallback).
     sendSchedulingEvent(getpid(), ANLAND_DEVICE_SCHED_FLAG_SETTREE | ANLAND_DEVICE_SCHED_FLAG_ON);
     updateActiveScheduling(true);
-    sendConsumerVar(ANLAND_DEVICE_VAR_EXTENDED_DISPLAY, 1);
+    uint32_t capabilities = ANLAND_DEVICE_EXTENDED_DISPLAY_AVAILABLE;
+    if (m_primary.output->hdrAllowed()) {
+        capabilities |= ANLAND_DEVICE_EXTENDED_DISPLAY_HDR10;
+    }
+    sendConsumerVar(ANLAND_DEVICE_VAR_EXTENDED_DISPLAY, capabilities);
 }
 
 void AnlandBackend::setupMouseCaptureTracking()

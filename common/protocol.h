@@ -232,6 +232,9 @@ struct OutputEvent{
  *   a game grabbed the mouse for relative motion); 0 = release. */
 #define CONSUMER_VAR_CAPTURE_MOUSE 1
 #define CONSUMER_VAR_EXTENDED_DISPLAY 2
+/* CONSUMER_VAR_EXTENDED_DISPLAY value bits. Older producers send only AVAILABLE. */
+#define EXTENDED_DISPLAY_AVAILABLE 0x01
+#define EXTENDED_DISPLAY_HDR10     0x02
 
 /*
  * Audio runs on its own dedicated bidirectional socketpair (hello fd slot 4),

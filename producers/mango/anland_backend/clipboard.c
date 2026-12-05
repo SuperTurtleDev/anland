@@ -143,8 +143,8 @@ void mango_private_clear_output_messages(struct anland_backend *backend) {
 
 static int flush_output_messages(void *data) {
     struct anland_backend *backend = data;
-    int rc = anland_device_flush_output(backend->device);
-    if (rc < 0) { mango_private_drop_session(backend); return 0; }
+    int rc = anland_device_flush_output(backend->primary.device);
+    if (rc < 0) { mango_private_drop_session(&backend->primary); return 0; }
     if (rc > 0) {
         wl_event_source_timer_update(backend->output_timer, 10);
         return 0;
@@ -155,20 +155,20 @@ static int flush_output_messages(void *data) {
 
 static bool queue_clipboard_text(struct anland_backend *backend,
         const void *payload, size_t size) {
-    if (!anland_device_is_connected(backend->device)) return false;
+    if (!anland_device_is_connected(backend->primary.device)) return false;
     if (!backend->output_timer) {
         backend->output_timer = wl_event_loop_add_timer(backend->loop,
             flush_output_messages, backend);
         if (!backend->output_timer) return false;
     }
-    if (anland_device_queue_clipboard(backend->device, payload, size) < 0) {
-        if (anland_device_pending_output(backend->device) == 0)
+    if (anland_device_queue_clipboard(backend->primary.device, payload, size) < 0) {
+        if (anland_device_pending_output(backend->primary.device) == 0)
             mango_private_clear_output_messages(backend);
         return false;
     }
     /* Wayland 0ms disarms a timer. Retry even after a budget-limited flush. */
     if (wl_event_source_timer_update(backend->output_timer, 1) < 0) {
-        mango_private_drop_session(backend);
+        mango_private_drop_session(&backend->primary);
         return false;
     }
     return true;
@@ -195,7 +195,7 @@ static void finish_clipboard_read(struct anland_clipboard_read *transfer) {
     /* Queue/timer failure may drop the session. The current callback owns this
      * transfer until return; detach it before pre-release can cancel it again. */
     transfer->backend->clipboard_read = NULL;
-	if (transfer->size > 0 && anland_device_is_connected(transfer->backend->device)) {
+	if (transfer->size > 0 && anland_device_is_connected(transfer->backend->primary.device)) {
 		queue_clipboard_text(transfer->backend, transfer->data, transfer->size);
 	}
 	clipboard_read_destroy(transfer);
@@ -257,7 +257,7 @@ static void send_selection_to_consumer(struct anland_backend *backend,
 		struct wlr_data_source *source) {
 	mango_private_cancel_clipboard_read(backend);
 	if (!source || source->impl == &clipboard_source_impl ||
-			!anland_device_is_connected(backend->device)) return;
+			!anland_device_is_connected(backend->primary.device)) return;
 	const char *mime = pick_text_mime(source);
 	if (!mime) return;
 	int pipefd[2];

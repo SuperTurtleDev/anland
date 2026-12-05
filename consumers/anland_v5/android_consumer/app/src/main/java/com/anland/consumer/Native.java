@@ -63,16 +63,17 @@ public final class Native {
     }
 
     // The controller owns both instances and destroys this child before primary.
-    boolean startSecondary(Native primary, long epoch, int id, int serial, Surface surface, Object callback) {
+    boolean startSecondary(Native primary, long epoch, int id, int serial, Surface surface, boolean hdr, Object callback) {
         synchronized (lifecycleLock) {
             synchronized (primary) {
-                return nativeStartSecondary(handle, primary.handle, epoch, id, serial, surface, callback);
+                return nativeStartSecondary(handle, primary.handle, epoch, id, serial, surface, hdr, callback);
             }
         }
     }
 
-    synchronized void displayEvent(long epoch, int action, int id, int width, int height, float hz, int announcement) {
-        nativeDisplayEvent(handle, epoch, action, id, width, height, Math.round(hz * 1000), announcement);
+    synchronized void displayEvent(long epoch, int action, int id, int width, int height, float hz,
+                                   int announcement, boolean hdr) {
+        nativeDisplayEvent(handle, epoch, action, id, width, height, Math.round(hz * 1000), announcement, hdr);
     }
 
     synchronized void displayResourcesUnavailable(long epoch, int id, int serial) {
@@ -137,9 +138,9 @@ public final class Native {
     private static native void nativeStart(long handle, Surface surface, Object clipboardTarget,
                                           Object activityTarget, int bufferTurns, boolean retainedSurface);
     private static native boolean nativeStartSecondary(long handle, long primary, long epoch, int id,
-                                                       int serial, Surface surface, Object callback);
+                                                       int serial, Surface surface, boolean hdr, Object callback);
     private static native void nativeDisplayEvent(long handle, long epoch, int action, int id,
-                                                  int width, int height, int refresh, int announcement);
+                                                  int width, int height, int refresh, int announcement, boolean hdr);
     private static native void nativeDisplayResourcesUnavailable(long primary, long epoch, int id, int serial);
     private static native void nativeStop(long handle);
     private static native long nativeActiveTransportEpoch(long handle);

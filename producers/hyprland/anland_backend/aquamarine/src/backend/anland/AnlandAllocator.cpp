@@ -7,15 +7,15 @@ using namespace Aquamarine;
 using namespace Hyprutils::Memory;
 using namespace Hyprutils::Math;
 
-bool CAnlandAllocator::import(const anland_de_target_t& target) {
+bool CAnlandAllocator::import(anland_de_backend* transport, const anland_de_target_t& target) {
     auto owner = m_owner.lock();
     if (!owner || !target.count || target.count > ANLAND_DEVICE_MAX_BUFS || target.index >= target.count)
         return false;
     std::vector<CSharedPointer<CAnlandBuffer>> imported;
     const bool allowHDR = !anland_hdr_environment_disabled(std::getenv("ANLAND_HDR"));
     anland_device_output_t output = {};
-    auto device = anland_de_backend_device(owner->m_public);
-    if (anland_de_backend_get_output(owner->m_public, &output) != 0)
+    auto device = anland_de_backend_device(transport);
+    if (anland_de_backend_get_output(transport, &output) != 0)
         return false;
     const auto mode = anland_hdr_mode_for_hal(output.format, allowHDR);
     if (mode == ANLAND_HDR_REJECTED) {
@@ -60,10 +60,10 @@ CSharedPointer<IBuffer> CAnlandAllocator::acquire(const SAllocatorBufferParams& 
 }
 CSharedPointer<IBuffer> CAnlandAllocator::nextBuffer(int* age) {
     if (age) *age = 0;
-    auto owner = m_owner.lock();
-    if (!owner || owner->m_lost || !owner->m_output || !owner->m_output->m_rendering)
+    const auto output = m_output.lock();
+    if (!output || output->m_lost || !output->m_rendering)
         return nullptr;
-    const auto& target = owner->m_output->m_renderTarget;
+    const auto& target = output->m_renderTarget;
     if (target.generation != generation || target.index >= buffers.size())
         return nullptr;
     const auto buffer = buffers[target.index];

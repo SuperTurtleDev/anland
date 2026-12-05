@@ -129,12 +129,23 @@ public class MainActivity extends Activity
             };
 
     private void applyHdrBrightness(SharedPreferences prefs) {
-        if (hdrEnabled && mNative != null) {
-            mNative.setHdrSdrWhiteNits(HdrBrightness.clamp(prefs.getInt(
-                    HdrBrightness.KEY_SDR_WHITE_NITS, HdrBrightness.DEFAULT_NITS)));
-            mNative.setHdrContentGainPercent(HdrContentGain.clamp(prefs.getInt(
-                    HdrContentGain.KEY_PERCENT, HdrContentGain.DEFAULT_PERCENT)));
-        }
+        if (!hdrEnabled)
+            return;
+        if (mNative != null)
+            applyHdrBrightness(mNative, prefs);
+        if (extendedDisplays != null)
+            extendedDisplays.applyHdrBrightness(prefs);
+    }
+
+    void applyHdrBrightness(Native output) {
+        applyHdrBrightness(output, getSharedPreferences(PREFS_NAME, MODE_PRIVATE));
+    }
+
+    static void applyHdrBrightness(Native output, SharedPreferences prefs) {
+        output.setHdrSdrWhiteNits(HdrBrightness.clamp(prefs.getInt(
+                HdrBrightness.KEY_SDR_WHITE_NITS, HdrBrightness.DEFAULT_NITS)));
+        output.setHdrContentGainPercent(HdrContentGain.clamp(prefs.getInt(
+                HdrContentGain.KEY_PERCENT, HdrContentGain.DEFAULT_PERCENT)));
     }
     private final TabletInput tabletInput = new TabletInput(frame -> {
         if (mNative != null) {
@@ -366,7 +377,7 @@ public class MainActivity extends Activity
             if (generation != outputGeneration || isDestroyed())
                 return;
             if (extendedDisplays != null && mNative.activeTransportEpoch() == 0)
-                extendedDisplays.transportChanged(0);
+                extendedDisplays.transportChanged(0, false);
             // The producer connection is gone: every consumer var regresses to 0.
             // The producer resends the current value once it reconnects.
             tabletInput.cancelAll(SystemClock.uptimeMillis());
@@ -437,7 +448,7 @@ public class MainActivity extends Activity
     }
 
     @SuppressWarnings("deprecation")
-    private static boolean supportsHdr10(Display display) {
+    static boolean supportsHdr10(Display display) {
         if (display == null || !display.isValid())
             return false;
         int[] types;
@@ -767,7 +778,7 @@ public class MainActivity extends Activity
         if (systemIme != null)
             systemIme.resetTransportInput();
         if (extendedDisplays != null)
-            extendedDisplays.transportChanged(0);
+            extendedDisplays.transportChanged(0, false);
         if (mNative != null)
             mNative.stop();
         outputGeneration++;
@@ -827,7 +838,7 @@ public class MainActivity extends Activity
         if (systemIme != null)
             systemIme.resetTransportInput();
         if (extendedDisplays != null)
-            extendedDisplays.transportChanged(0);
+            extendedDisplays.transportChanged(0, false);
         mNative.stop();
         outputGeneration++;
         captureMouseForced = false;
@@ -1632,12 +1643,12 @@ public class MainActivity extends Activity
         });
     }
 
-    public void nativeExtendedDisplayAvailable(long epoch) {
+    public void nativeExtendedDisplayAvailable(long epoch, boolean hdr10) {
         int generation = outputGeneration;
         lifecycleHandler.post(() -> {
             if (generation == outputGeneration && extendedDisplays != null) {
                 extendedMouse.reset();
-                extendedDisplays.transportChanged(epoch);
+                extendedDisplays.transportChanged(epoch, hdr10);
                 if (epoch != 0)
                     maybeExtendAutomatically();
             }

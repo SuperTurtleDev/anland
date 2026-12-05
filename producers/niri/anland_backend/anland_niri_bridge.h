@@ -22,24 +22,36 @@ typedef struct anland_niri_event {
     uint64_t presentation_ns, buffer_id;
     int release_fence_fd; /* owned, -1 if none; caller must close */
 } anland_niri_event;
+typedef struct anland_niri_display_event {
+    uint32_t id, refresh_mhz;
+    uint16_t width, height;
+    uint8_t action, format;
+    uint16_t announcement;
+} anland_niri_display_event;
 typedef struct anland_niri_input {
     uint32_t type;
     int32_t action, code, pointer_id, discrete;
     float x, y, dx, dy, value;
     uint32_t payload_size, resource_type, fd_count;
     uint32_t refresh_mhz;
+    uint32_t resource_id, resource_serial;
+    anland_niri_display_event display;
     anland_tablet_sample tablet_previous, tablet_current;
 } anland_niri_input;
 
 /* Shared in-process presentation lifecycle over the daemon transport.
  * May exist while no consumer is connected. */
 anland_niri_bridge *anland_niri_open(const char *endpoint);
+/* Takes ownership of four display service fds, even on failure. */
+anland_niri_bridge *anland_niri_open_direct(const int *fds, const anland_niri_output *mode,
+                                            const char *name);
 void anland_niri_close(anland_niri_bridge *bridge);
 int anland_niri_pump(anland_niri_bridge *bridge, int timeout_ms);
 int anland_niri_reconnect(anland_niri_bridge *bridge);
 int anland_niri_reopen(anland_niri_bridge *bridge, const char *endpoint);
 int anland_niri_connected(anland_niri_bridge *bridge);
 int anland_niri_daemon_alive(anland_niri_bridge *bridge);
+int anland_niri_data_fd(anland_niri_bridge *bridge);
 uint64_t anland_niri_generation(anland_niri_bridge *bridge);
 void anland_niri_drop_session(anland_niri_bridge *bridge);
 int anland_niri_output_info(anland_niri_bridge *bridge, anland_niri_output *out);
@@ -62,7 +74,8 @@ int anland_niri_read_payload(anland_niri_bridge *bridge, void *buf, size_t size,
 int anland_niri_read_fds(anland_niri_bridge *bridge, int *fds, int max_fds,
                          int *count, int timeout_ms);
 int anland_niri_send_clipboard(anland_niri_bridge *bridge, const void *buf, size_t size);
-int anland_niri_request_resources(anland_niri_bridge *bridge, uint32_t service);
+int anland_niri_request_resources(anland_niri_bridge *bridge, uint32_t service,
+                                  const uint32_t *args);
 int anland_niri_set_consumer_var(anland_niri_bridge *bridge, uint32_t var, uint32_t value);
 int anland_niri_scheduling(anland_niri_bridge *bridge, int32_t pid, uint8_t flags);
 int anland_niri_audio_fd(anland_niri_bridge *bridge);

@@ -40,6 +40,7 @@
 #include <wlr/util/log.h>
 
 #define RECONNECT_MS 200
+#define DISPLAY_HANDSHAKE_MS 5000
 #define INPUT_PRESSED_MAX 64
 #define INPUT_PAYLOAD_MAX ANLAND_DEVICE_MAX_PAYLOAD_SIZE
 #define CLIPBOARD_MIME_UTF8 "text/plain;charset=utf-8"
@@ -54,63 +55,71 @@ struct anland_buffer {
 	bool submitted; /* native lock released ONLY on public BUFFER_RELEASED */
 };
 struct anland_backend;
+struct anland_touch_point {
+	uint32_t remote_id;
+	int32_t local_id;
+	bool active;
+};
+
 struct anland_output {
 	struct wlr_output base;
 	struct anland_backend *backend;
+	struct wl_list link;
+	anland_de_backend *de;
+	anland_device *device; /* borrowed from de */
+	struct screen_info mode;
+	uint32_t id, serial, connector;
+	uint16_t announcement;
+	uint64_t output_layer;
 	struct wlr_swapchain *swapchain;
 	struct anland_buffer *buffers[ANLAND_DEVICE_MAX_BUFS];
 	uint64_t active_commit;
 	uint32_t active_seq;
 	uint64_t generation;
 	uint32_t buffer_count;
+	struct wlr_pointer pointer;
+	struct wlr_touch touch;
+	struct wlr_tablet tablet;
+	struct wlr_tablet_tool tablet_tools[ANLAND_TABLET_MAX_TOOLS];
+	uint32_t tablet_tool_ids[ANLAND_TABLET_MAX_TOOLS];
+	anland_tablet tablet_state;
+	struct wl_event_source *data_source, *ready_source, *fence_source, *lifecycle_timer;
+	struct wl_event_source *scene_source, *frame_timer, *pump_timer;
+	uint32_t pressed_buttons[INPUT_PRESSED_MAX], button_count;
+	uint32_t pressed_keys[INPUT_PRESSED_MAX], key_count;
+	struct anland_touch_point touches[INPUT_PRESSED_MAX];
+	uint32_t touch_count;
+	bool announced, initialized, session_lost, hdr_rejection_logged;
+	anland_device_input_t input_resource;
+	char *input_payload;
+	size_t input_payload_size;
+	uint32_t input_payload_type;
 };
 
 struct anland_backend {
 	struct wlr_backend base;
 	struct wl_event_loop *loop;
-	anland_de_backend *de; /* owned */
-	anland_device *device; /* borrowed, owned by de */
-	uint64_t output_layer;
+	struct wl_list outputs;
+	struct anland_output primary;
+	uint32_t display_serial;
 	char *socket_path;
 	int drm_fd;
-	struct anland_output output;
 	struct wlr_keyboard keyboard;
 	struct mango_anland_text *text;
-	struct wlr_pointer pointer;
-	struct wlr_touch touch;
-    struct wlr_tablet tablet;
-    struct wlr_tablet_tool tablet_tools[ANLAND_TABLET_MAX_TOOLS];
-    uint32_t tablet_tool_ids[ANLAND_TABLET_MAX_TOOLS];
-    anland_tablet tablet_state;
-	struct wl_event_source *data_source, *ready_source, *reconnect_source;
-	struct wl_event_source *scene_source, *frame_timer, *pump_timer;
 	struct wl_event_source *controls_timer;
 	struct wl_listener focus_change;
-	bool destroying, session_lost;
+	bool destroying;
 	bool focus_listener_set;
 	pid_t active_scheduling_pid;
 	bool capture_mouse_sent, capture_mouse_known;
 	bool camera_started;
 	bool ime_grabbed;
-    uint32_t pressed_buttons[INPUT_PRESSED_MAX], button_count;
-    uint32_t touch_ids[INPUT_PRESSED_MAX], touch_count;
-	uint32_t width, height, format, refresh;
-	bool announced;
-	bool hdr_rejection_logged;
-	bool output_initialized;
 	bool selection_listener_set;
 	struct wl_listener selection_listener;
 	bool audio_started;
 	struct anland_clipboard_read *clipboard_read;
 	struct wl_list clipboard_writes;
 	struct wl_event_source *output_timer;
-	bool input_fds_pending;
-	uint32_t input_fd_count;
-	char *input_payload;
-	size_t input_payload_size;
-	uint32_t input_payload_type;
-	uint32_t input_resource_type;
-	bool input_resource_invalid;
 };
 
 extern const struct wlr_keyboard_impl mango_private_keyboard_impl;
@@ -126,22 +135,29 @@ void mango_private_set_clipboard_from_consumer(struct anland_backend *backend,
 		const char *payload, size_t size);
 uint32_t mango_private_now_msec(void);
 void mango_private_send_frame_result(struct anland_output *output, uint32_t seq, bool presented);
-void mango_private_drop_buffers(struct anland_backend *backend);
-bool mango_private_import_buffers(struct anland_backend *backend);
+void mango_private_drop_buffers(struct anland_output *output);
+bool mango_private_import_buffers(struct anland_output *output);
 int mango_private_handle_ready(int fd, uint32_t mask, void *data);
 int mango_private_handle_input(int fd, uint32_t mask, void *data);
-void mango_private_reset_input(struct anland_backend *backend);
-void mango_private_replay_tablets(struct anland_backend *backend);
-void mango_private_clear_input_payload(struct anland_backend *backend);
+void mango_private_reset_input(struct anland_output *output);
+void mango_private_replay_tablets(struct anland_output *output);
+void mango_private_clear_input_payload(struct anland_output *output);
 void mango_private_cancel_clipboard_read(struct anland_backend *backend);
 void mango_private_clear_clipboard_writes(struct anland_backend *backend);
 void mango_private_clear_output_messages(struct anland_backend *backend);
 void mango_private_handle_seat_set_selection(struct wl_listener *listener, void *data);
 int mango_private_handle_scene(int fd, uint32_t mask, void *data);
-void mango_private_dispatch_scene(struct anland_backend *backend);
-void mango_private_drop_session(struct anland_backend *backend);
-void mango_private_arm_frame(struct anland_backend *backend);
-void mango_private_retry_pump(struct anland_backend *backend);
+void mango_private_dispatch_scene(struct anland_output *output);
+void mango_private_drop_session(struct anland_output *output);
+void mango_private_arm_frame(struct anland_output *output);
+void mango_private_retry_pump(struct anland_output *output);
+void mango_private_cleanup_output(struct anland_output *output);
+void mango_private_set_refresh(struct anland_output *output, uint32_t refresh_mhz);
+bool mango_private_activate_secondary(struct anland_output *output);
+void mango_private_handle_display_event(struct anland_backend *backend,
+		const anland_device_input_t *event);
+void mango_private_handle_display_resource(struct anland_backend *backend,
+		const anland_device_input_t *event, int *fds, int count);
 void mango_private_sync_scheduling(struct anland_backend *backend, bool force);
 void mango_private_sync_consumer_var(struct anland_backend *backend, bool force);
 void mango_private_handle_focus_change(struct wl_listener *listener, void *data);

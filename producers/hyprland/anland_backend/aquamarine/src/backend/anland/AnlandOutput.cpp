@@ -13,34 +13,84 @@ using namespace Aquamarine;
 using namespace Hyprutils::Memory;
 using namespace Hyprutils::Math;
 
-CAnlandOutput::CAnlandOutput(CWeakPointer<CAnlandBackend> backend) : m_backend(backend) {
-    name = "ANLAND-1"; description = "Anland full desktop"; make = "Anland"; model = "Consumer";
-    auto owner = m_backend.lock();
-    if (owner && owner->m_public)
-        anland_de_backend_add_window(owner->m_public, 1, "Hyprland desktop", &m_layer);
+CAnlandOutput::CAnlandOutput(CWeakPointer<CAnlandBackend> backend, uint32_t connector) : m_backend(backend), m_connector(connector) {
+    name = "ANLAND-" + std::to_string(connector);
+    description = "Anland " + name;
+    make = "Anland";
+    model = "Consumer";
 }
 CAnlandOutput::~CAnlandOutput() {
-    auto owner = m_backend.lock();
-    if (owner && owner->m_backend && m_idle) owner->m_backend->removeIdleEvent(m_idle);
-    for (auto& r : m_releases) { if (r.fd >= 0) close(r.fd); r.buffer->backendUnpin(); }
-    for (auto& [id, buffer] : m_pinned) buffer->backendUnpin();
+    detach();
 }
-bool CAnlandOutput::destroy() { return false; }
+bool CAnlandOutput::attach(anland_de_backend* transport) {
+    if (!transport)
+        return false;
+    m_public = transport;
+    if (anland_de_backend_add_window(m_public, 1, "Hyprland desktop", &m_layer) == 0)
+        return true;
+    detach();
+    return false;
+}
+void CAnlandOutput::cancelFrame() {
+    const auto owner = m_backend.lock();
+    if (owner && owner->m_backend && m_idle)
+        owner->m_backend->removeIdleEvent(m_idle);
+    m_idle.reset();
+    m_rendering = false;
+    needsFrame = false;
+    m_repaint = true;
+}
+void CAnlandOutput::detach() {
+    cancelFrame();
+    anland_de_backend_destroy(m_public);
+    m_public = nullptr;
+    m_layer = 0;
+    m_commitID = 0;
+    for (auto& release : m_releases) {
+        if (release.fd >= 0) close(release.fd);
+        release.buffer->backendUnpin();
+    }
+    m_releases.clear();
+    for (auto& [id, buffer] : m_pinned) buffer->backendUnpin();
+    m_pinned.clear();
+    state->resetExplicitFences();
+    state->setBuffer(nullptr);
+    swapchain.reset();
+    if (m_allocator) m_allocator->buffers.clear();
+}
+bool CAnlandOutput::destroy() {
+    if (m_connector == 1 || m_retired)
+        return false;
+    // Service removes it after the current AQ/Hyprland callback unwinds.
+    m_lost = true;
+    cancelFrame();
+    return true;
+}
 CSharedPointer<IBackendImplementation> CAnlandOutput::getBackend() { return m_backend.lock(); }
-std::vector<SDRMFormat> CAnlandOutput::getRenderFormats() { auto owner = m_backend.lock(); return owner ? owner->getRenderFormats() : std::vector<SDRMFormat>{}; }
+std::vector<SDRMFormat> CAnlandOutput::getRenderFormats() {
+    if (m_allocator && !m_allocator->buffers.empty()) {
+        const auto attrs = m_allocator->buffers.front()->dmabuf();
+        return {{.drmFormat = attrs.format, .modifiers = {attrs.modifier}}};
+    }
+    return {{.drmFormat = DRM_FORMAT_ABGR8888, .modifiers = {DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_MOD_INVALID}}};
+}
+
+bool CAnlandOutput::hdrEnabled() const {
+    return m_allocator && !m_allocator->buffers.empty() && m_allocator->hdr;
+}
 
 bool CAnlandOutput::resetForSession() {
     auto owner = m_backend.lock();
-    if (!owner || m_releaseFault || !owner->m_allocator || owner->m_allocator->buffers.empty() || !owner->m_width || !owner->m_height)
+    if (!owner || m_releaseFault || !m_allocator || m_allocator->buffers.empty() || !m_width || !m_height)
         return false;
 
     // A generation change replaces images even when output geometry is identical.
     // Configure before notifying the WM: its next render must never see length=0.
-    auto replacement = CSwapchain::create(owner->m_allocator, owner);
+    auto replacement = CSwapchain::create(m_allocator, owner);
     SSwapchainOptions options = {};
-    options.size = {double(owner->m_width), double(owner->m_height)};
-    options.format = owner->m_allocator->buffers.front()->dmabuf().format;
-    options.length = owner->m_allocator->buffers.size();
+    options.size = {double(m_width), double(m_height)};
+    options.format = m_allocator->buffers.front()->dmabuf().format;
+    options.length = m_allocator->buffers.size();
     options.scanout = true;
     if (!replacement->reconfigure(options))
         return false;
@@ -50,7 +100,7 @@ bool CAnlandOutput::resetForSession() {
     // Replace them on every generation, including equal-size HDR/SDR reconnects.
     parsedEDID = {};
     hdr_output_metadata metadata = {};
-    if (owner->hdrEnabled()) {
+    if (hdrEnabled()) {
         parsedEDID.supportsBT2020 = true;
         parsedEDID.hdrMetadata = SHDRMetadata{
             .desiredContentMaxLuminance = ANLAND_HDR_PEAK_NITS,
@@ -68,7 +118,7 @@ bool CAnlandOutput::resetForSession() {
         metadata.hdmi_metadata_type1.max_fall = ANLAND_HDR_PEAK_NITS;
     }
     state->setHDRMetadata(metadata);
-    state->setWideColorGamut(owner->hdrEnabled());
+    state->setWideColorGamut(hdrEnabled());
     m_renderTarget = {};
     m_rendering = false;
     needsFrame = false;
@@ -78,22 +128,21 @@ bool CAnlandOutput::resetForSession() {
     state->resetExplicitFences();
     state->setBuffer(nullptr);
     updateMode(true);
-    owner->resendScheduling();
+    if (m_connector == 1) owner->resendScheduling();
     return true;
 }
 
 void CAnlandOutput::updateMode(bool forceNotification) {
-    auto owner = m_backend.lock();
-    if (!owner || !owner->m_width || !owner->m_height) return;
-    anland_present_note_refresh(anland_de_backend_present_object(owner->m_public),
-                                owner->m_refresh);
-    const Vector2D size{double(owner->m_width), double(owner->m_height)};
-    if (!forceNotification && !modes.empty() && modes[0]->pixelSize == size && modes[0]->refreshRate == owner->m_refresh) return;
+    if (!m_width || !m_height || !m_public) return;
+    anland_present_note_refresh(anland_de_backend_present_object(m_public),
+                                m_refresh);
+    const Vector2D size{double(m_width), double(m_height)};
+    if (!forceNotification && !modes.empty() && modes[0]->pixelSize == size && modes[0]->refreshRate == m_refresh) return;
     modes = {makeShared<SOutputMode>()};
-    modes[0]->pixelSize = size; modes[0]->refreshRate = owner->m_refresh; modes[0]->preferred = true;
+    modes[0]->pixelSize = size; modes[0]->refreshRate = m_refresh; modes[0]->preferred = true;
     anland_layer_desc_t desc = {};
-    desc.name = "Hyprland desktop"; desc.geometry = {0, 0, owner->m_width, owner->m_height}; desc.scale = 1; desc.opacity = 1; desc.visible = true;
-    anland_de_backend_update_window(owner->m_public, 1, &desc);
+    desc.name = "Hyprland desktop"; desc.geometry = {0, 0, m_width, m_height}; desc.scale = 1; desc.opacity = 1; desc.visible = true;
+    anland_de_backend_update_window(m_public, 1, &desc);
     events.state.emit(SStateEvent{.size = size});
 }
 
@@ -102,17 +151,17 @@ void CAnlandOutput::scheduleFrame(scheduleFrameReason reason) {
     if (!owner || !owner->m_ready) return;
     // No unconditional render tail loop. Damage and animation retain repaint intent.
     m_repaint = true;
-    if (!enabled || owner->m_lost || m_releaseFault || m_idle || m_rendering || m_commitID || !m_layer) return;
+    if (!m_public || !enabled || m_lost || m_releaseFault || m_idle || m_rendering || m_commitID || !m_layer) return;
     anland_de_target_t target = {};
-    if (anland_de_backend_get_writable_target(owner->m_public, &target) != 0 || !targetAvailable(target)) return;
-    m_idle = makeShared<std::function<void()>>([weak = m_backend] {
-        auto backend = weak.lock();
-        if (!backend || !backend->m_output) return;
-        auto output = backend->m_output;
+    if (anland_de_backend_get_writable_target(m_public, &target) != 0 || !targetAvailable(target)) return;
+    m_idle = makeShared<std::function<void()>>([weak = m_self] {
+        const auto output = weak.lock();
+        if (!output) return;
         output->m_idle.reset();
         anland_de_target_t target = {};
-        if (!output->enabled || backend->m_lost || output->m_releaseFault || !output->m_repaint || output->m_commitID ||
-            anland_de_backend_get_writable_target(backend->m_public, &target) != 0 || !output->targetAvailable(target)) return;
+        if (!output->enabled || output->m_lost || output->m_releaseFault || !output->m_repaint || output->m_commitID ||
+            !output->m_public || anland_de_backend_get_writable_target(output->m_public, &target) != 0 ||
+            !output->targetAvailable(target)) return;
         output->m_renderTarget = target; output->m_rendering = true; output->m_repaint = false; output->needsFrame = true;
         output->events.frame.emit();
         // Rendering may be skipped for an empty damage region. Do not reserve a slot forever.
@@ -144,20 +193,24 @@ static int exportFence() {
 bool CAnlandOutput::test() {
     auto owner = m_backend.lock();
     const auto& pending = state->state();
-    if (!owner) return false;
-    if (pending.buffer && !dynamicPointerCast<CAnlandBuffer>(pending.buffer)) return false; // no client direct scanout
-    if (pending.buffer && (pending.hdrMetadata.hdmi_metadata_type1.eotf != (owner->hdrEnabled() ? 2 : 0) ||
-                           pending.wideColorGamut != owner->hdrEnabled())) {
+    if (!owner || m_retired) return false;
+    if (pending.buffer) {
+        const auto buffer = dynamicPointerCast<CAnlandBuffer>(pending.buffer);
+        if (!buffer || buffer->m_slot >= m_allocator->buffers.size() || m_allocator->buffers[buffer->m_slot] != buffer)
+            return false;
+    } // no client direct scanout
+    if (pending.buffer && (pending.hdrMetadata.hdmi_metadata_type1.eotf != (hdrEnabled() ? 2 : 0) ||
+                           pending.wideColorGamut != hdrEnabled())) {
         owner->m_backend->log(AQ_LOG_ERROR, "anland: frame color mode does not match consumer; refusing mislabeled PQ/SDR pixels");
-        owner->m_lost = true;
+        m_lost = true;
         return false;
     }
     const auto fmt = pending.drmFormat;
-    return fmt == DRM_FORMAT_INVALID || (!owner->m_allocator->buffers.empty() && fmt == owner->m_allocator->buffers[0]->dmabuf().format);
+    return fmt == DRM_FORMAT_INVALID || (!m_allocator->buffers.empty() && fmt == m_allocator->buffers[0]->dmabuf().format);
 }
 bool CAnlandOutput::commit() {
     auto owner = m_backend.lock();
-    if (!owner) return false;
+    if (!owner || m_retired) return false;
     const auto snapshot = state->snapshot();
     if (snapshot.error()) return false;
     const auto& pending = snapshot.state();
@@ -171,11 +224,11 @@ bool CAnlandOutput::commit() {
         if (enabled && m_repaint) scheduleFrame(AQ_SCHEDULE_NEEDS_FRAME);
         return true;
     }
-    if (!owner->m_public || owner->m_lost || m_releaseFault || !test()) return false;
+    if (!m_public || m_lost || m_releaseFault || !test()) return false;
     auto buffer = dynamicPointerCast<CAnlandBuffer>(pending.buffer);
     anland_de_target_t current = {};
     if (!buffer || !m_rendering || m_commitID || buffer->m_generation != m_renderTarget.generation || buffer->m_slot != m_renderTarget.index ||
-        anland_de_backend_get_writable_target(owner->m_public, &current) != 0 || current.generation != m_renderTarget.generation || current.index != m_renderTarget.index) {
+        anland_de_backend_get_writable_target(m_public, &current) != 0 || current.generation != m_renderTarget.generation || current.index != m_renderTarget.index) {
         m_rendering = false; m_repaint = true; return false;
     }
     int fence = pending.explicitInFence;
@@ -185,7 +238,7 @@ bool CAnlandOutput::commit() {
     layer.layer_id = m_layer; layer.buffer_id = uint64_t(buffer->m_slot) + 1;
     layer.destination = {0, 0, current.width, current.height}; layer.visible = true; layer.opacity = 1; layer.acquire_fence_fd = fence;
     uint64_t id = 0;
-    const int accepted = anland_de_backend_commit(owner->m_public, &layer, 1, &id);
+    const int accepted = anland_de_backend_commit(m_public, &layer, 1, &id);
     if (ownFence && fence >= 0) close(fence);
     if (accepted != 0) { m_rendering = false; m_repaint = true; return false; }
     m_commitID = id; buffer->backendPin(); m_pinned[layer.buffer_id] = buffer;
@@ -193,7 +246,7 @@ bool CAnlandOutput::commit() {
     applyEnabled(pending.enabled);
     events.commit.emit(); state->consume(snapshot);
     // A failed handoff still has a commit ID: dispatch its dropped/released outcome.
-    if (anland_de_backend_present(owner->m_public) != 0) owner->m_lost = true;
+    if (anland_de_backend_present(m_public) != 0) m_lost = true;
     return true;
 }
 
@@ -202,11 +255,7 @@ void CAnlandOutput::applyEnabled(bool value) {
     enabled = value;
     auto owner = m_backend.lock();
     if (!enabled) {
-        if (m_idle && owner && owner->m_backend) owner->m_backend->removeIdleEvent(m_idle);
-        m_idle.reset();
-        m_rendering = false;
-        needsFrame = false;
-        m_repaint = true;
+        cancelFrame();
     } else if (changed) {
         m_repaint = true;
     }
@@ -214,10 +263,9 @@ void CAnlandOutput::applyEnabled(bool value) {
 }
 
 bool CAnlandOutput::targetAvailable(const anland_de_target_t& target) const {
-    const auto owner = m_backend.lock();
-    if (!owner || !owner->m_allocator || m_releaseFault || target.generation != owner->m_generation ||
-        target.index >= owner->m_allocator->buffers.size()) return false;
-    const auto& buffer = owner->m_allocator->buffers[target.index];
+    if (!m_allocator || m_releaseFault || target.generation != m_generation ||
+        target.index >= m_allocator->buffers.size()) return false;
+    const auto& buffer = m_allocator->buffers[target.index];
     return buffer->m_generation == target.generation && buffer->backendPinCount() == 0;
 }
 
@@ -249,8 +297,8 @@ void CAnlandOutput::retryReleases() {
         m_rendering = false;
         needsFrame = false;
         m_repaint = true;
+        m_lost = true;
         if (auto owner = m_backend.lock()) {
-            owner->m_lost = true;
             if (owner->m_backend) owner->m_backend->log(AQ_LOG_ERROR,
                 "anland: release fence failed/timed out; output stopped, buffer quarantined until teardown");
         }
@@ -264,9 +312,8 @@ void CAnlandOutput::onEvent(const anland_scene_event_t& event) {
     // session and can queue stale slot contents. Service schedules only after
     // dispatching the batch's releases, with the usual ACK/pin/fence gates.
     if (event.type == ANLAND_SCENE_EVENT_RENDER_TARGET_READY) {
-        const auto owner = m_backend.lock();
-        if (owner && owner->m_allocator && event.u.target_ready.generation == owner->m_generation &&
-            event.u.target_ready.count == owner->m_allocator->buffers.size() &&
+        if (m_allocator && event.u.target_ready.generation == m_generation &&
+            event.u.target_ready.count == m_allocator->buffers.size() &&
             event.u.target_ready.index < event.u.target_ready.count)
             m_repaint = true;
         return;

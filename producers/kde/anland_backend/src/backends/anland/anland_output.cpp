@@ -52,7 +52,7 @@ AnlandOutput::AnlandOutput(AnlandBackend *parent, const QString &name, bool prim
     : Output(nullptr)
 #endif
     , m_backend(parent)
-    , m_hdrAllowed(primary && !anlandHdrExplicitlyDisabled(qgetenv("ANLAND_HDR")))
+    , m_hdrAllowed(!anlandHdrExplicitlyDisabled(qgetenv("ANLAND_HDR")))
     , m_wireColorDescription(ColorDescription::sRGB)
     , m_renderColorDescription(ColorDescription::sRGB)
 #ifndef ANLAND_KWIN_68

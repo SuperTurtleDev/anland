@@ -101,8 +101,23 @@ static void testPolicy()
     {
         AnlandOutput external(nullptr, QStringLiteral("anland-2"), false);
         external.init(QSize(1280, 720), 60000, 1, QPoint(1920, 0));
-        check(!external.hdrAllowed() && !external.isInternal() && external.position() == QPoint(1920, 0),
-              "external output disables HDR, marks non-internal, and keeps requested position");
+        AnlandOutput primary(nullptr, QStringLiteral("anland-1"));
+        primary.init(QSize(1920, 1080), 120000, 1);
+        check(external.hdrAllowed() && !external.hdrEnabled() && !external.isInternal()
+                  && external.position() == QPoint(1920, 0),
+              "external output starts SDR and retains its layout with HDR available");
+        external.setConsumerHdrMode(true, 203, 100);
+        check(external.hdrEnabled() && external.bitsPerColorRange().max == 10
+                  && external.wireColorDescription()->containerColorimetry() == Colorimetry::BT2020
+                  && !primary.hdrEnabled(),
+              "external HDR uses 10-bit BT.2020 while the primary output stays SDR");
+        external.setConsumerHdrMode(false, 203, 100);
+        check(!external.hdrEnabled() && external.bitsPerColorRange().max == 8,
+              "external output can return to SDR");
+        qputenv("ANLAND_HDR", "off");
+        AnlandOutput disabled(nullptr, QStringLiteral("anland-3"), false);
+        check(!disabled.hdrAllowed(), "ANLAND_HDR=off also disables HDR on external outputs");
+        qunsetenv("ANLAND_HDR");
     }
 
     struct FormatCase {

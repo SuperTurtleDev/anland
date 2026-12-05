@@ -5,7 +5,7 @@ pub mod ffi;
 
 use std::ffi::CString;
 use std::io;
-use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
 use std::ptr::NonNull;
 
 pub use ffi::{InputEvent, Output, SceneEvent};
@@ -54,6 +54,20 @@ impl Client {
             .ok_or_else(|| failed("open legacy daemon backend"))
     }
 
+    pub fn open_direct(
+        fds: [OwnedFd; ffi::DISPLAY_DIRECT_FDS],
+        mode: Output,
+        name: &str,
+    ) -> io::Result<Self> {
+        let name = CString::new(name).map_err(|_| failed("invalid output name"))?;
+        let fds = fds.map(OwnedFd::into_raw_fd);
+        // The C adapter owns all four descriptors from this call onward.
+        let raw = unsafe { ffi::anland_niri_open_direct(fds.as_ptr(), &mode, name.as_ptr()) };
+        NonNull::new(raw)
+            .map(Self)
+            .ok_or_else(|| failed("open direct display backend"))
+    }
+
     pub fn pump(&mut self) -> io::Result<()> {
         if unsafe { ffi::anland_niri_pump(self.0.as_ptr(), 0) } < 0 {
             return Err(failed("pump"));
@@ -81,6 +95,9 @@ impl Client {
     }
     pub fn daemon_alive(&self) -> bool {
         unsafe { ffi::anland_niri_daemon_alive(self.0.as_ptr()) != 0 }
+    }
+    pub fn direct_peer_open(&self) -> bool {
+        unsafe { ffi::anland_niri_data_fd(self.0.as_ptr()) >= 0 }
     }
     pub fn generation(&self) -> u64 {
         unsafe { ffi::anland_niri_generation(self.0.as_ptr()) }
@@ -200,11 +217,13 @@ impl Client {
         Ok(bytes)
     }
 
-    pub fn read_fds(&mut self) -> io::Result<Vec<OwnedFd>> {
+    /// A zero timeout lets the compositor resume on its next event-loop turn
+    /// when the resource event header and the descriptor message arrive apart.
+    pub fn read_fds(&mut self, timeout_ms: i32) -> io::Result<Option<Vec<OwnedFd>>> {
         let mut raw = [-1; 9];
         let mut count = 0;
         let rc = unsafe {
-            ffi::anland_niri_read_fds(self.0.as_ptr(), raw.as_mut_ptr(), 9, &mut count, 100)
+            ffi::anland_niri_read_fds(self.0.as_ptr(), raw.as_mut_ptr(), 9, &mut count, timeout_ms)
         };
         if count < 0 || count as usize > raw.len() {
             for fd in raw.into_iter().filter(|fd| *fd >= 0) {
@@ -218,10 +237,11 @@ impl Client {
             .filter(|fd| *fd >= 0)
             .map(|fd| unsafe { OwnedFd::from_raw_fd(fd) })
             .collect();
-        if rc <= 0 {
-            return Err(failed("resource fd read"));
+        match rc {
+            1 => Ok(Some(fds)),
+            0 => Ok(None),
+            _ => Err(failed("resource fd read")),
         }
-        Ok(fds)
     }
 
     pub fn send_clipboard(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -234,8 +254,9 @@ impl Client {
         Ok(())
     }
 
-    pub fn request_resources(&mut self, service: u32) -> io::Result<()> {
-        if unsafe { ffi::anland_niri_request_resources(self.0.as_ptr(), service) } < 0 {
+    pub fn request_resources(&mut self, service: u32, args: Option<[u32; 3]>) -> io::Result<()> {
+        let args = args.as_ref().map_or(std::ptr::null(), |args| args.as_ptr());
+        if unsafe { ffi::anland_niri_request_resources(self.0.as_ptr(), service, args) } < 0 {
             return Err(failed("resource request"));
         }
         Ok(())

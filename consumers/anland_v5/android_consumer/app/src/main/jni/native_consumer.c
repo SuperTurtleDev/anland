@@ -213,9 +213,10 @@ static int reject_display(struct consumer_state *s, int error)
     if (error == 3)
         LOGE("Could not apply projection buffer rotation");
     else
-        LOGE("HDR connection rejected (error=%d); refusing SDR fallback", error);
+        LOGE("HDR connection rejected (error=%d)", error);
     JNIEnv *env = NULL;
-    if (s->running && g_jvm && (*g_jvm)->AttachCurrentThread(g_jvm, &env, NULL) == 0) {
+    if (!s->direct_parent && s->running && g_jvm &&
+            (*g_jvm)->AttachCurrentThread(g_jvm, &env, NULL) == 0) {
         call_display_error(env, s->activity_obj, error);
         (*g_jvm)->DetachCurrentThread(g_jvm);
     }
@@ -523,7 +524,7 @@ static void *event_thread_func(void *arg)
 
     jmethodID set_clip = callback_method(env, s->clipboard_obj, "nativeSetClipboardText", "(J[B)V");
     jmethodID display_capability = callback_method(env, s->activity_obj,
-                                                   "nativeExtendedDisplayAvailable", "(J)V");
+                                                   "nativeExtendedDisplayAvailable", "(JZ)V");
     jmethodID display_request = callback_method(env, s->activity_obj,
                                                 "nativeExtendedDisplayRequest", "(JIII)V");
     jmethodID set_var = callback_method(env, s->activity_obj, "nativeSetConsumerVar", "(II)V");
@@ -581,8 +582,10 @@ static void *event_thread_func(void *arg)
              * Forwarded to MainActivity, which marshals to the UI thread. */
             if (ev.set_consumer_var.var == CONSUMER_VAR_EXTENDED_DISPLAY) {
                 if (display_capability) {
+                    uint32_t capabilities = ev.set_consumer_var.value;
                     (*env)->CallVoidMethod(env, s->activity_obj, display_capability,
-                                           ev.set_consumer_var.value ? epoch : (jlong)0);
+                                           capabilities & EXTENDED_DISPLAY_AVAILABLE ? epoch : (jlong)0,
+                                           capabilities & EXTENDED_DISPLAY_HDR10 ? JNI_TRUE : JNI_FALSE);
                     clear_jni_exception(env);
                 }
             } else if (set_var) {
@@ -1110,11 +1113,16 @@ static int connect_secondary(struct consumer_state *s)
     pthread_mutex_lock(&s->input_lock);
     pthread_mutex_lock(&s->ctx_lock);
     s->direct_sent = sent;
-    if (sent && s->running)
+    if (sent && s->running) {
         s->ctx = ctx;
-    else
+    } else {
         disconnect(ctx);
+    }
     pthread_mutex_unlock(&s->ctx_lock);
+    if (s->ctx) {
+        s->input_hdr_enabled = s->active_hdr_enabled;
+        send_hdr_controls_locked(s);
+    }
     pthread_mutex_unlock(&s->input_lock);
     return sent && s->running ? 0 : -1;
 }
@@ -1750,7 +1758,7 @@ static bool start_pipeline(JNIEnv *env, struct consumer_state *s, jobject surfac
     pthread_once(&api_once, load_window_api);
     if (api_status < 0) {
         LOGE("failed to load ANativeWindow hidden API");
-        if (hdr_enabled)
+        if (hdr_enabled && !s->direct_parent)
             call_display_error(env, activityTarget, 2);
         return false;
     }
@@ -1784,7 +1792,7 @@ static bool start_pipeline(JNIEnv *env, struct consumer_state *s, jobject surfac
 fail:
     LOGE("failed to start native display pipeline");
     stop_pipeline(env, s);
-    if (hdr_enabled)
+    if (hdr_enabled && !s->direct_parent)
         call_display_error(env, activityTarget, 2);
     return false;
 }
@@ -1801,7 +1809,7 @@ Java_com_anland_consumer_Native_nativeStart(
 JNIEXPORT jboolean JNICALL
 Java_com_anland_consumer_Native_nativeStartSecondary(
     JNIEnv *env, jclass clazz, jlong handle, jlong parent, jlong epoch,
-    jint id, jint serial, jobject surface, jobject callback)
+    jint id, jint serial, jobject surface, jboolean hdr, jobject callback)
 {
     struct consumer_state *s = STATE(handle);
     if (!s || !parent)
@@ -1812,6 +1820,10 @@ Java_com_anland_consumer_Native_nativeStartSecondary(
     s->direct_id = (uint32_t)id;
     s->direct_serial = (uint32_t)serial;
     s->direct_sent = false;
+    pthread_mutex_lock(&s->cfg_lock);
+    s->cfg_hdr_enabled = hdr == JNI_TRUE;
+    s->cfg_hdr10_supported = s->cfg_hdr_enabled; /* Checked on the target display in Java. */
+    pthread_mutex_unlock(&s->cfg_lock);
     return start_pipeline(env, s, surface, NULL, callback, -1, false) ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -1826,7 +1838,7 @@ Java_com_anland_consumer_Native_nativeDisplayResourcesUnavailable(
 JNIEXPORT void JNICALL
 Java_com_anland_consumer_Native_nativeDisplayEvent(
     JNIEnv *env, jclass clazz, jlong handle, jlong epoch, jint action, jint id,
-    jint width, jint height, jint refresh, jint announcement)
+    jint width, jint height, jint refresh, jint announcement, jboolean hdr)
 {
     struct consumer_state *s = STATE(handle);
     if (!s || width < 0 || height < 0 || width > UINT16_MAX || height > UINT16_MAX || refresh < 0)
@@ -1836,7 +1848,9 @@ Java_com_anland_consumer_Native_nativeDisplayEvent(
         .display_event = {
             .id = (uint32_t)id, .refresh_mhz = (uint32_t)refresh,
             .width = (uint16_t)width, .height = (uint16_t)height,
-            .action = (uint8_t)action, .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
+            .action = (uint8_t)action,
+            .format = hdr == JNI_TRUE ? AHARDWAREBUFFER_FORMAT_R10G10B10A2_UNORM
+                                      : AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
             .announcement = (uint16_t)announcement,
         },
     };

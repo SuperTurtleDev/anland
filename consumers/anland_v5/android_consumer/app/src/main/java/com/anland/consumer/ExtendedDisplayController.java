@@ -7,6 +7,7 @@ import android.hardware.display.DisplayManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.Display;
 import android.view.Surface;
 import android.widget.Toast;
@@ -35,6 +36,7 @@ final class ExtendedDisplayController implements DisplayManager.DisplayListener 
     private ExternalDisplayRefreshRate refreshRate;
     private Output output;
     private long epoch;
+    private boolean producerHdr10;
     private long session;
     private int nextAnnouncement;
     private boolean foreground;
@@ -78,6 +80,11 @@ final class ExtendedDisplayController implements DisplayManager.DisplayListener 
 
     void setPreferredRefreshRate(int rate) { refreshRate.setPreferredRate(rate); }
 
+    void applyHdrBrightness(SharedPreferences prefs) {
+        if (output != null && output.pipeline != null && output.hdr)
+            MainActivity.applyHdrBrightness(output.pipeline, prefs);
+    }
+
     boolean start(Context visibleContext, int displayId, int preferredRate) {
         if (current != null)
             return current == this && target.getDisplayId() == displayId;
@@ -95,7 +102,6 @@ final class ExtendedDisplayController implements DisplayManager.DisplayListener 
         ProjectionController projection = ProjectionController.current();
         if (projection != null)
             projection.stop();
-        // Secondary pipelines are SDR regardless of the primary window's format.
         refreshRate = new ExternalDisplayRefreshRate(owner, target, mode -> true, preferredRate,
                 this::refreshChanged);
         current = this;
@@ -126,13 +132,16 @@ final class ExtendedDisplayController implements DisplayManager.DisplayListener 
         }
     }
 
-    void transportChanged(long epoch) {
+    void transportChanged(long epoch, boolean hdr10) {
         if (epoch != 0 && epoch != primary.activeTransportEpoch())
             return;
-        if (this.epoch != epoch) {
-            if (output != null)
+        if (this.epoch != epoch || producerHdr10 != hdr10) {
+            if (output != null) {
                 output.resetTransport();
+                output.hdrFailed = false;
+            }
             this.epoch = epoch;
+            producerHdr10 = hdr10;
         }
         reconcile();
     }
@@ -218,6 +227,8 @@ final class ExtendedDisplayController implements DisplayManager.DisplayListener 
         private boolean tryingActivity;
         private boolean closed;
         private boolean retried;
+        private boolean hdr;
+        private boolean hdrFailed;
         private Surface surface;
         private int width;
         private int height;
@@ -284,7 +295,13 @@ final class ExtendedDisplayController implements DisplayManager.DisplayListener 
             this.width = width;
             this.height = height;
             retried = false;
+            hdrFailed = false;
             announce();
+        }
+
+        private boolean wantsHdr() {
+            return !hdrFailed && producerHdr10 && owner.isProjectionHdrEnabled()
+                    && MainActivity.supportsHdr10(display);
         }
 
         private void announce() {
@@ -292,18 +309,25 @@ final class ExtendedDisplayController implements DisplayManager.DisplayListener 
                 return;
             armConnectionTimeout();
             refresh = refreshRate.actualRate();
+            hdr = wantsHdr();
             announcedEpoch = epoch;
             announcement = ++nextAnnouncement & 0xffff;
-            primary.displayEvent(announcedEpoch, ADD, id(), width, height, refresh, announcement);
+            primary.displayEvent(announcedEpoch, ADD, id(), width, height, refresh, announcement, hdr);
         }
 
         void updateRefresh() {
+            if (announcedEpoch != 0 && hdr != wantsHdr()) {
+                resetTransport();
+                retried = false;
+                announce();
+                return;
+            }
             float current = refreshRate.actualRate();
             if (announcedEpoch != 0 && current > 0 && current != refresh) {
                 refresh = current;
                 if (pipeline != null)
                     pipeline.setRefreshRate(refresh);
-                primary.displayEvent(announcedEpoch, UPDATE, id(), width, height, refresh, announcement);
+                primary.displayEvent(announcedEpoch, UPDATE, id(), width, height, refresh, announcement, hdr);
             }
         }
 
@@ -314,14 +338,21 @@ final class ExtendedDisplayController implements DisplayManager.DisplayListener 
             Native child = new Native(false);
             child.setScreenSize(width, height);
             child.setRefreshRate(refresh);
-            if (!child.startSecondary(primary, announcedEpoch, id(), serial, surface, new Object() {
+            if (hdr)
+                owner.applyHdrBrightness(child);
+            if (!child.startSecondary(primary, announcedEpoch, id(), serial, surface, hdr, new Object() {
                 // Called on the render thread, which destroy() must be able to join.
                 @SuppressWarnings("unused")
                 public void onFallback() {
                     handler.post(() -> pipelineLost(child));
                 }
             })) {
-                child.destroy();
+                if (hdr) {
+                    pipeline = child;
+                    handler.post(() -> pipelineLost(child));
+                } else {
+                    child.destroy();
+                }
                 return false;
             }
             pipeline = child;
@@ -335,9 +366,14 @@ final class ExtendedDisplayController implements DisplayManager.DisplayListener 
             if (pipeline != child)
                 return;
             resetTransport();
-            if (!retried && surface != null && surface.isValid()
+            if ((!retried || hdr) && surface != null && surface.isValid()
                     && display.isValid() && primary.activeTransportEpoch() == epoch) {
-                retried = true;
+                if (hdr) {
+                    Log.w("AnlandExternal", "Retrying external display " + id() + " in SDR");
+                    hdrFailed = true;
+                } else {
+                    retried = true;
+                }
                 announce();
             } else if (primary.activeTransportEpoch() == epoch) {
                 fail(R.string.projection_extend_failed);
@@ -348,7 +384,7 @@ final class ExtendedDisplayController implements DisplayManager.DisplayListener 
             if (host != null)
                 host.resetInput();
             if (announcedEpoch != 0) {
-                primary.displayEvent(announcedEpoch, REMOVE, id(), 0, 0, 0, announcement);
+                primary.displayEvent(announcedEpoch, REMOVE, id(), 0, 0, 0, announcement, false);
                 announcedEpoch = 0;
             }
             boolean hadPipeline = pipeline != null;

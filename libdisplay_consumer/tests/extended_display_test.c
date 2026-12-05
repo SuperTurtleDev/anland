@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "display_consumer.h"
 #include "anland_de_backend.h"
+#include "anland_hdr.h"
 #include "display_daemon.h"
 
 #include <dirent.h>
@@ -75,7 +76,8 @@ static anland_de_backend *add_display(display_ctx *primary, anland_device *prima
     CHECK(push_input_event(primary, &add) == 0);
     anland_device_input_t event;
     CHECK(anland_device_poll_input(primary_device, &event, 1000) == 1);
-    CHECK(event.type == INPUT_TYPE_DISPLAY_EVENT && event.display_event.id == id);
+    CHECK(event.type == INPUT_TYPE_DISPLAY_EVENT && event.display_event.id == id &&
+          event.display_event.format == mode.format);
 
     const uint32_t args[] = { id, serial, 0 };
     CHECK(anland_device_request_resources(primary_device, SERVICE_TYPE_DISPLAY, args) == 0);
@@ -111,7 +113,8 @@ static anland_de_backend *add_display(display_ctx *primary, anland_device *prima
     CHECK(!anland_device_is_daemon_alive(device) && anland_device_audio_fd(device) == -1);
     anland_device_output_t output;
     CHECK(anland_device_get_outputs(device, &output, 1) == 1);
-    CHECK(output.connected && !output.primary && output.refresh_mhz == mode.refresh);
+    CHECK(output.connected && !output.primary && output.refresh_mhz == mode.refresh &&
+          output.format == mode.format);
     CHECK(strcmp(output.name, name) == 0 && output.width == mode.width && output.height == mode.height);
     return display;
 }
@@ -256,9 +259,23 @@ int main(void)
 
     display_ctx *secondary, *third;
     anland_de_backend *second_display = add_display(primary, primary_device, &secondary, 4, 10,
-        "ANLAND-2", (struct screen_info){1280, 720, 1, 60000}, buffer);
+        "ANLAND-2", (struct screen_info){1280, 720, 43, 60000}, buffer);
     anland_de_backend *third_display = add_display(primary, primary_device, &third, 9, 11,
         "ANLAND-3", (struct screen_info){720, 1280, 1, 90000}, buffer);
+
+    anland_device *second_device = anland_de_backend_device(second_display);
+    struct InputEvent white = {
+        .type = INPUT_TYPE_ACTION,
+        .input_action = { .action = ANLAND_HDR_ACTION_SDR_WHITE, .value = 300 },
+    };
+    CHECK(push_input_event(secondary, &white) == 0);
+    anland_device_input_t action;
+    CHECK(anland_device_poll_input(second_device, &action, 1000) == 1);
+    CHECK(action.type == ANLAND_DEVICE_IN_ACTION);
+    CHECK(anland_device_hdr_sdr_white_nits(second_device) == 300);
+    CHECK(anland_device_hdr_sdr_white_nits(primary_device) == ANLAND_HDR_SDR_WHITE_NITS);
+    CHECK(anland_device_hdr_sdr_white_nits(anland_de_backend_device(third_display)) ==
+          ANLAND_HDR_SDR_WHITE_NITS);
 
     /* Reopen on a direct secondary must fail without destroying the active session. */
     CHECK(anland_de_backend_reopen(second_display, path) == -1 && errno == ENOTSUP);
@@ -272,7 +289,6 @@ int main(void)
     finish_frame(primary, primary_display);
 
     disconnect(secondary);
-    anland_device *second_device = anland_de_backend_device(second_display);
     CHECK(anland_device_poll_buffer_ready(second_device, 0) == -1);
     CHECK(!anland_device_is_connected(second_device));
     CHECK(anland_de_backend_reconnect(second_display) == -1 && errno == ENOTCONN);
