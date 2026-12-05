@@ -389,6 +389,16 @@ typedef struct awl_layer_info {
  * (>0 is enough to render). */
 int  awl_surface_get_layers(uint64_t root_id, awl_layer_info_t* out, int max);
 
+/* Android display snapshots and one-shot root launch placement. count=-1
+ * marks the snapshot temporarily unavailable without reporting unplug. */
+typedef struct awl_screen_info {
+    int32_t id; char name[256];
+    int32_t kind, physical_w, physical_h, logical_w, logical_h, mm_w, mm_h, rotation, dpi;
+} awl_screen_info_t;
+void awl_screen_update(const awl_screen_info_t *screens, int count);
+int awl_screen_placement(uint64_t root, int *display, int *width, int *height);
+void awl_screen_attached(uint64_t root);
+
 /* Client cursor layer of this window (wl_pointer.set_cursor surface; render
  * thread). Returns 1 and fills *out when the pointer-focused client set a
  * cursor surface for this window: the renderer composites it ABOVE every

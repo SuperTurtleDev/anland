@@ -206,7 +206,17 @@ final class AwlClient {
         }
     }
 
-    /* IME text passthrough (ONEWAY; id:i64 op:i32 a:i32 b:i32 text:string16) */
+    /* First-attach display and bounds for this root. */
+    static int[] screenPlacement(long id) {
+        int[] placement={-1,0,0};IBinder b=get();if(b==null)return placement;
+        Parcel d=Parcel.obtain(),r=Parcel.obtain();
+        try{
+            d.writeInterfaceToken(DESCRIPTOR);d.writeLong(id);
+            if(b.transact(21,d,r,0)){placement[0]=r.readInt();placement[1]=r.readInt();placement[2]=r.readInt();}
+        }catch(Exception e){Log.w(TAG,"screen placement",e);}finally{d.recycle();r.recycle();}
+        return placement;
+    }
+
     static void virtualKey(long id, long host, long revision, int type, int mods, String text) {
         IBinder b=get(); if(b==null)return;
         Parcel d=Parcel.obtain();

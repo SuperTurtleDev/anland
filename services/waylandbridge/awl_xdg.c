@@ -165,6 +165,7 @@ static void toplevel_res_destroy(struct wl_resource* res) {
     s->u.xdg.role_res = NULL;
     awl_virt_touchpad_surface_gone(s->id);
     awl_virt_keyboard_surface_gone(s->id);
+    awl_screen_surface_gone(s->id);
     s->role = AWL_ROLE_NONE;
     bool gone = s->window_live;
     s->window_live = 0;
@@ -491,7 +492,9 @@ static void xdg_surface_get_toplevel(struct wl_client* c,
      * the Activity is unrelated to the physical screen size, physical values
      * would be wrong). Once the Activity surface is ready, surfaceChanged →
      * awl_window_resize forces a configure with the exact window size. */
-    send_configure_locked(s, g_srv.init_conf_w, g_srv.init_conf_h, NULL, 0);
+    int initial_w=g_srv.init_conf_w, initial_h=g_srv.init_conf_h;
+    awl_screen_root_created(c,s,&initial_w,&initial_h);
+    send_configure_locked(s, initial_w, initial_h, NULL, 0);
     pthread_mutex_unlock(&s->ev_lock);
 }
 

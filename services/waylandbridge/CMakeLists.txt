@@ -342,6 +342,20 @@ foreach(kind server-header client-header private-code)
     DEPENDS ${PAD_XML})
 endforeach()
 
+set(SCREEN_XML ${CMAKE_CURRENT_SOURCE_DIR}/protocols/awl-screen-protocol-v1.xml)
+foreach(kind server-header client-header private-code)
+  if(kind STREQUAL "private-code")
+    set(screen_file awl-screen-protocol-v1.c)
+  elseif(kind STREQUAL "server-header")
+    set(screen_file awl-screen-protocol-v1-server-protocol.h)
+  else()
+    set(screen_file awl-screen-protocol-v1-client-protocol.h)
+  endif()
+  add_custom_command(OUTPUT ${AWL_GENERATED}/${screen_file}
+    COMMAND ${WAYLAND_SCANNER} ${kind} ${SCREEN_XML} ${AWL_GENERATED}/${screen_file}
+    DEPENDS ${SCREEN_XML})
+endforeach()
+
 set(KEYBOARD_XML ${CMAKE_CURRENT_SOURCE_DIR}/protocols/awl-virt-keyboard-protocol-v1.xml)
 foreach(kind server-header client-header private-code)
   if(kind STREQUAL "private-code")
@@ -374,6 +388,9 @@ add_executable(waylandbridge
   awl_data_device.c
   awl_viewport.c
   awl_xwayland.c
+  awl_screen.c
+  ${AWL_GENERATED}/awl-screen-protocol-v1.c
+  ${AWL_GENERATED}/awl-screen-protocol-v1-server-protocol.h
   awl_virt_keyboard.c
   awl_keyboard_config.c
   ${AWL_GENERATED}/awl-virt-keyboard-protocol-v1.c
@@ -481,4 +498,13 @@ add_executable(awlkbdtest awl_virt_keyboard_test.c
   ${AWL_GENERATED}/text-input-unstable-v3-client-protocol.h)
 target_link_libraries(awlkbdtest PRIVATE wayland-client-static)
 set_target_properties(awlkbdtest PROPERTIES OUTPUT_NAME libawlkbdtest.so
+  RUNTIME_OUTPUT_DIRECTORY ${AWL_OUT} COMPILE_OPTIONS "-Wno-unused-parameter")
+
+add_executable(awlscreentest awl_screen_test.c
+  ${AWL_GENERATED}/xdg-shell-protocol.c
+  ${AWL_GENERATED}/xdg-shell-client-protocol.h
+  ${AWL_GENERATED}/awl-screen-protocol-v1.c
+  ${AWL_GENERATED}/awl-screen-protocol-v1-client-protocol.h)
+target_link_libraries(awlscreentest PRIVATE wayland-client-static)
+set_target_properties(awlscreentest PROPERTIES OUTPUT_NAME libawlscreentest.so
   RUNTIME_OUTPUT_DIRECTORY ${AWL_OUT} COMPILE_OPTIONS "-Wno-unused-parameter")

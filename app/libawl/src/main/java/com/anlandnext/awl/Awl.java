@@ -306,7 +306,22 @@ public final class Awl {
             else hostEntries.remove(win.id);   /* a re-attach without hooks clears stale ones */
         }
         try {
-            ctx.startActivity(it);
+            int[] placement=AwlClient.screenPlacement(win.id);
+            android.app.ActivityOptions options=android.app.ActivityOptions.makeBasic();
+            android.hardware.display.DisplayManager dm=ctx.getSystemService(android.hardware.display.DisplayManager.class);
+            android.view.Display display=dm==null?null:dm.getDisplay(placement[0]<0?0:placement[0]);
+            if(display!=null){
+                if(placement[0]>=0)options.setLaunchDisplayId(placement[0]);
+                if(placement[1]>0&&placement[2]>0){
+                    android.graphics.Point size=new android.graphics.Point();display.getRealSize(size);
+                    int w=Math.min(placement[1],size.x),h=Math.min(placement[2],size.y);
+                    options.setLaunchBounds(new android.graphics.Rect((size.x-w)/2,(size.y-h)/2,(size.x+w)/2,(size.y+h)/2));
+                    try{android.app.ActivityOptions.class.getMethod("setLaunchWindowingMode",int.class).invoke(options,5);}
+                    catch(Exception ignored){/* ROM may not expose freeform mode; bounds remain a hint. */}
+                }
+            }
+            try{ctx.startActivity(it,options.toBundle());}
+            catch(RuntimeException rejected){Log.w(TAG,"screen launch rejected; using system defaults",rejected);ctx.startActivity(it);}
         } catch (Exception e) {
             attachFailed(win.id);
             Log.e(TAG, "attachWindow failed", e);

@@ -578,6 +578,7 @@ static void surface_destroy_impl(struct wl_resource* res) {
     uint64_t idle_win = awl_idle_surface_gone(s);
     awl_virt_touchpad_surface_gone(s->id);
     awl_virt_keyboard_surface_gone(s->id);
+    awl_screen_surface_gone(s->id);
     /* the toplevel icon (pending + applied) dies with its surface */
     awl_icon_surface_gone(s);
 

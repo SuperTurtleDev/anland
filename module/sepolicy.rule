@@ -123,3 +123,6 @@ allow awl_daemon untrusted_app file { getattr read open }
 allow awl_daemon hal_graphics_mapper_hwservice hwservice_manager find
 allow awl_daemon hal_graphics_allocator_hwservice hwservice_manager find
 allow awl_daemon hal_graphics_allocator_service service_manager find
+
+# pm path returns APK location through a shell pipe transferred to system_server.
+allow system_server awl_daemon fifo_file { read write getattr }

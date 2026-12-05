@@ -131,6 +131,8 @@ enum {
     AWL_T_PAUSE   = 6,   /* (id:i64 [host:i64]) Activity onPause → daemon fully detaches
                             (ONEWAY; minimize semantics, wayland window kept alive) */
     AWL_T_FOCUS   = 8,   /* (id:i64 has:i32) focus change → configure ACTIVATED + keyboard focus */
+    AWL_T_SCREENS = 20, /* root-only complete display snapshot */
+    AWL_T_PLACEMENT = 21, /* (root:i64) -> display,width,height */
     AWL_T_VKEY = 19, /* (root:i64 host:i64 revision:i64 type:i32 mods:i32 text:string16) */
     AWL_T_INPUT   = 9,   /* (id:i64 type:i32 code:i32 x:f y:f v1:f v2:f meta:i32 flags:i32)
                            → logic layer sends straight to the wayland input protocol (ONEWAY hot path) */
@@ -717,14 +719,14 @@ static void on_token_died(void* cookie) {
 
 /* ---------------- subprocess execution (am commands) ---------------- */
 
-static void run_am(const char* fmt, ...) {
+static bool run_am(const char* fmt, ...) {
     char cmd[1024];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(cmd, sizeof(cmd), fmt, ap);
     va_end(ap);
     pid_t pid = fork();
-    if (pid < 0) return;
+    if (pid < 0) return false;
     if (pid == 0) {
         for (int fd = 0; fd < 3; fd++) (void)!close(fd);
         int nul = open("/dev/null", O_RDWR);
@@ -733,12 +735,12 @@ static void run_am(const char* fmt, ...) {
         _exit(127);
     }
     int st = 0;
-    if (waitpid(pid, &st, 0) < 0)
-        LOGE("am: waitpid: %s", strerror(errno));
-    else if (!WIFEXITED(st) || WEXITSTATUS(st) != 0)
-        /* stdout/stderr go to /dev/null — the exit status is the only trace
-         * of a failed am (SELinux, missing receiver, dead system_server) */
-        LOGE("am: exit=%d for '%s'", WIFEXITED(st) ? WEXITSTATUS(st) : -1, cmd);
+    pid_t result;
+    do { result=waitpid(pid,&st,0); } while(result<0 && errno==EINTR);
+    if(result<0) LOGE("am: waitpid: %s",strerror(errno));
+    else if(WIFEXITED(st) && WEXITSTATUS(st)==0) return true;
+    else LOGE("am: exit=%d for '%s'",WIFEXITED(st)?WEXITSTATUS(st):-1,cmd);
+    return false;
 }
 
 /* title → shell single-quote safe */
@@ -753,9 +755,32 @@ static void shell_quote(const char* in, char* out, size_t n) {
     out[o] = 0;
 }
 
+/* Companion lifetime is tied to this Binder instance; linkToDeath exits the
+ * Java process when the daemon dies. Package path is resolved on every restart
+ * so APK updates do not leave a stale dex path. */
+static void screen_watchdog() {
+    while(awl_server_is_running()) {
+        run_am("apk=$(pm path com.anlandnext | head -n 1); "
+               "case \"$apk\" in package:/*) ;; *) exit 1;; esac; "
+               "CLASSPATH=${apk#package:} app_process /system/bin "
+               "com.anlandnext.awl.AwlScreenHost monitor");
+        awl_screen_update(nullptr,-1);
+        sleep(5);
+    }
+}
+
 static void attach_activity(uint64_t id, const char* title) {
     char q[600];
     shell_quote(title ? title : "", q, sizeof(q));
+    int display=-1,w=0,h=0;
+    if(awl_screen_placement(id,&display,&w,&h) && (display>=0 || w>0)) {
+        if(run_am("apk=$(pm path com.anlandnext | head -n 1); "
+               "case \"$apk\" in package:/*) ;; *) exit 1;; esac; "
+               "CLASSPATH=${apk#package:} app_process /system/bin "
+               "com.anlandnext.awl.AwlScreenHost launch %llu %d %d %d %s",
+               (unsigned long long)id,display,w,h,q)) return;
+        LOGE("screen helper failed; falling back to am start");
+    }
     /* exactly one am start in document mode (a double start creates two
        instances for the same window, one of which lingers as a placeholder
        after the window is destroyed):
@@ -1649,7 +1674,7 @@ static bool caller_ok(transaction_code_t code) {
         code == AWL_T_SUBSCRIBE || code == AWL_T_UNSUBSCRIBE ||
         code == AWL_T_CONNECT ||
         code == AWL_T_PAUSE || code == AWL_T_RESIZE || code == AWL_T_FOCUS ||
-        code == AWL_T_VKEY || code == AWL_T_INPUT || code == AWL_T_IME || code == AWL_T_CLIPBOARD ||
+        code == AWL_T_PLACEMENT || code == AWL_T_VKEY || code == AWL_T_INPUT || code == AWL_T_IME || code == AWL_T_CLIPBOARD ||
         code == AWL_T_ICON || code == AWL_T_CLOSE)
         return true;
 
@@ -1671,6 +1696,32 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
                                         const AParcel* in, AParcel* out) {
     if (!caller_ok(code)) return STATUS_PERMISSION_DENIED;
     switch (code) {
+    case AWL_T_SCREENS: {
+        if(AIBinder_getCallingUid()!=0) return STATUS_PERMISSION_DENIED;
+        int32_t count;
+        if(AParcel_readInt32(in,&count)!=STATUS_OK||count<0||count>64) return STATUS_BAD_VALUE;
+        awl_screen_info_t screens[64] = {};
+        for(int i=0;i<count;i++) {
+            auto &s=screens[i];std::string name;
+            if(AParcel_readInt32(in,&s.id)!=STATUS_OK || s.id<0 ||
+               AParcel_readString(in,&name,wl_str_alloc)!=STATUS_OK) return STATUS_BAD_VALUE;
+            snprintf(s.name,sizeof(s.name),"%s",name.c_str());
+            int32_t *fields[]={&s.kind,&s.physical_w,&s.physical_h,&s.logical_w,&s.logical_h,&s.mm_w,&s.mm_h,&s.rotation,&s.dpi};
+            for(auto field:fields)if(AParcel_readInt32(in,field)!=STATUS_OK)return STATUS_BAD_VALUE;
+            if(s.physical_w<=0||s.physical_h<=0||s.logical_w<=0||s.logical_h<=0||s.rotation<0||s.rotation>270||s.rotation%90)return STATUS_BAD_VALUE;
+            for(int j=0;j<i;j++)if(screens[j].id==s.id)return STATUS_BAD_VALUE;
+        }
+        awl_screen_update(screens,count);
+        return STATUS_OK;
+    }
+    case AWL_T_PLACEMENT: {
+        int64_t id;
+        if(AParcel_readInt64(in,&id)!=STATUS_OK)return STATUS_BAD_VALUE;
+        if(!window_ok(id))return STATUS_PERMISSION_DENIED;
+        int display,w,h;awl_screen_placement(id,&display,&w,&h);
+        AParcel_writeInt32(out,display);AParcel_writeInt32(out,w);AParcel_writeInt32(out,h);
+        return STATUS_OK;
+    }
     case AWL_T_SURFACE: {
         int64_t id64; int32_t w, h;
         if (AParcel_readInt64(in, &id64) != STATUS_OK ||
@@ -1817,6 +1868,7 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
                 awl_sched_set(getpid(), 1);
             }
         }
+        awl_screen_attached(id);
         ime_reopen_on_attach(id);            /* input state kept alive: enabled during detach → reopen */
         capture_reopen_on_attach(id);        /* constraint still active (persistent) → re-capture */
         cb_virt_touchpad(nullptr, id);
@@ -2282,6 +2334,7 @@ int main(int argc, char** argv) {
     }
     g_startThreadPool();
     LOGI("binder service %s ready", AWL_BINDER_NAME);
+    std::thread(screen_watchdog).detach();
 
     /* park the main thread (the wayland event thread + binder thread pool do the work) */
     while (awl_server_is_running()) sleep(60);

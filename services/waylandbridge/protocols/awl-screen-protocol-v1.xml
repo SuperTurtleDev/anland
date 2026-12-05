@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="awl_screen_protocol_v1">
+  <copyright>Copyright © 2026 Anland contributors. SPDX-License-Identifier: MIT</copyright>
+  <interface name="awl_screen_protocol_v1" version="1">
+    <description summary="Android display subscription and next root placement">
+      Each connection may bind once. A valid next-window request is consumed by
+      the next root role creation, not by buffer commit or Activity attach order.
+      See docs/awl_screen_protocol_v1.md for geometry, fallback and ownership.
+    </description>
+    <enum name="error"><entry name="already_bound" value="0"/></enum>
+    <enum name="status"><entry name="ok" value="0"/><entry name="unavailable" value="1"/><entry name="unknown_display" value="2"/><entry name="invalid_size" value="3"/></enum>
+    <enum name="kind"><entry name="unknown" value="0"/><entry name="internal" value="1"/><entry name="external" value="2"/><entry name="wifi" value="3"/><entry name="overlay" value="4"/><entry name="virtual" value="5"/></enum>
+    <request name="destroy" type="destructor"/>
+    <request name="get_screens"><arg name="serial" type="uint"/></request>
+    <request name="get_screen"><arg name="serial" type="uint"/><arg name="display_id" type="int"/></request>
+    <request name="set_next_window"><arg name="serial" type="uint"/><arg name="display_id" type="int"/><arg name="width" type="int"/><arg name="height" type="int"/></request>
+    <request name="clear_next_window"/>
+    <event name="added"><arg name="display_id" type="int"/></event>
+    <event name="removed"><arg name="display_id" type="int"/></event>
+    <event name="changed"><arg name="display_id" type="int"/></event>
+    <event name="screen">
+      <arg name="serial" type="uint"/><arg name="display_id" type="int"/><arg name="name" type="string"/><arg name="kind" type="uint" enum="kind"/>
+      <arg name="physical_width" type="int"/><arg name="physical_height" type="int"/>
+      <arg name="logical_width" type="int"/><arg name="logical_height" type="int"/>
+      <arg name="width_mm" type="int"/><arg name="height_mm" type="int"/><arg name="rotation" type="uint"/><arg name="density_dpi" type="int"/>
+    </event>
+    <event name="done"><arg name="serial" type="uint"/><arg name="status" type="uint" enum="status"/></event>
+    <event name="consumed"><arg name="serial" type="uint"/><arg name="window" type="object" interface="wl_surface"/></event>
+  </interface>
+</protocol>

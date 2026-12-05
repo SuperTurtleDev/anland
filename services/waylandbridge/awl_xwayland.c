@@ -88,6 +88,7 @@ static void shell_get_xwayland_surface(struct wl_client* client,
     s->u.xway.serial = 0;   /* fresh branch (role union): 0 = not associated */
     s->role = AWL_ROLE_XWAYLAND;
     s->u.xway.res = xs;
+    awl_screen_root_created(client,s,NULL,NULL);
     pthread_mutex_unlock(&s->ev_lock);
     wl_resource_set_implementation(xs, &xsurf_iface, s, xsurf_res_destroy);
 }

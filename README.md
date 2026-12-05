@@ -105,6 +105,10 @@ The protocol document includes the Bionic custom-cursor test and Android gesture
 bottom extra keys. A root-window JSON config selects rows, overlay/inset modes and
 an optional IME layout override. Custom keys return `awl_customkey` IDs to the app.
 
+[awl-screen-protocol-v1](docs/awl_screen_protocol_v1.md) subscribes to Android
+display hotplug and reports display dimensions and rotation. Clients, including
+nested compositors, can choose the next root window's display and initial size.
+
 ## Requirements
 
 - A rooted arm64 device (SukiSU or KernelSU)
