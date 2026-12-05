@@ -2,8 +2,8 @@
  * the protocol dispatch thread (producer: commits) and the window's render
  * thread (consumer: frames).
  *
- * Pure Linux (dma-buf fd + sync_file fd + plain integers): no libwayland, no
- * Android objects — the logic layer feeds it, the adaptation layer drains it,
+ * Linux queue (dma-buf/sync_file fds plus opaque native-buffer pointers):
+ * the logic layer feeds it, the adaptation layer drains it,
  * neither side sees the other's types.
  *
  * Model (mailbox + per-element references):
@@ -40,7 +40,7 @@
  * Elements own their fds: the queue closes dmabuf/acquire/release fds once the
  * release callback returned. `user` is an opaque producer cookie handed to the
  * callback (the logic layer keeps its wl_buffer/release-object bookkeeping
- * there). A dmabuf_fd of -1 is a NULL-buffer marker ("no dmabuf frame from
+ * there). A dmabuf_fd of -1 with no native_buffer is a NULL-buffer marker ("no dmabuf frame from
  * here on": wl_surface.attach(NULL) commit, or a wl_shm commit following
  * dmabuf ones): always "complete", the consumer shows no dmabuf for that
  * layer and asks the logic layer for shm content instead (awl.h
@@ -60,7 +60,8 @@ extern "C" {
 #endif
 
 struct awl_bq_buffer {
-    int dmabuf_fd;         /* owned; -1 = NULL-buffer marker */
+    void *native_buffer;   /* borrowed AHardwareBuffer; pinned by user */
+    int dmabuf_fd;         /* owned; -1 with no native_buffer = NULL marker */
     int acquire_fd;        /* sync_file the producer's writes signal; owned;
                             * -1 = none → implicit: the dma-buf's own write
                             * fences (poll POLLIN) gate readiness */

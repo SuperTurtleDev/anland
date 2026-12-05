@@ -16,7 +16,7 @@ android {
         minSdk 29
         externalNativeBuild {
             cmake {
-                arguments '-DANDROID_STL=none'
+                arguments '-DANDROID_STL=c++_static'
                 abiFilters 'arm64-v8a'
             }
         }

@@ -27,11 +27,12 @@ EGLContext awl_gl_create_context(void);
  * sub-rect (viewport source, normalized), wl_surface.set_buffer_transform
  * as a uv matrix. Y is mirrored for the window surface's bottom-left GL origin. */
 struct awl_gl_quad {
+    GLenum target = GL_TEXTURE_2D;
     GLuint program = 0, vbo = 0;
     GLint a_pos = -1, u_view = -1, u_dst = -1, u_uv = -1, u_xform = -1,
           u_tex = -1;
 };
-bool awl_gl_quad_create(awl_gl_quad* q);   /* on the current context */
+bool awl_gl_quad_create(awl_gl_quad* q, bool external = false);   /* on the current context */
 void awl_gl_quad_destroy(awl_gl_quad* q);
 /* Bind program + vbo + texture unit 0, set the per-target constants. */
 void awl_gl_quad_begin(const awl_gl_quad* q, float view_w, float view_h);
@@ -56,7 +57,7 @@ struct awl_gl_tex {
     EGLImageKHR image = EGL_NO_IMAGE_KHR;
     GLuint texture = 0;
 };
-bool awl_gl_tex_import(AHardwareBuffer* ahb, awl_gl_tex* out);
+bool awl_gl_tex_import(AHardwareBuffer* ahb, awl_gl_tex* out, bool external = false);
 void awl_gl_tex_release(awl_gl_tex* t);
 /* awl_ahb_cache glue: a slot's payload is a heap awl_gl_tex built on first
  * use. Pass awl_gl_tex_payload_destroy as the cache's payload_destroy (must

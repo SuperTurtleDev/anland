@@ -70,6 +70,8 @@ enum awl_role {
  * g_bufref_lock; wl_buffer.release is only ever sent under that lock. */
 struct awl_buffer {
     struct wl_resource* resource;    /* wl_buffer (created by us); NULL = destroyed (g_bufref_lock) */
+    void *native_buffer, *native_cookie, *native_owner;
+    void (*native_destroy)(void *cookie);
     atomic_int refs;
     int dmabuf_fd;                   /* owned after dup */
     uint64_t ino;                    /* dma-buf inode at creation — render-side
@@ -599,6 +601,9 @@ void awl_input_constr_remap(uint64_t root_id);
  *    topology write lock). */
 void awl_idle_setup(void);
 void awl_audio_setup(void);
+void awl_camera_setup(void);
+bool awl_camera_buffer_valid(struct wl_resource *buffer);
+struct wl_event_loop *awl_client_loop(struct wl_client *client);
 uint64_t awl_idle_surface_gone(struct awl_surface* s);
 void awl_idle_gone_notify(uint64_t win);
 

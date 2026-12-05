@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="awl_camera_protcol_v1">
+  <copyright>Copyright © 2026 Anland contributors. SPDX-License-Identifier: MIT</copyright>
+  <interface name="awl_camera_protcol_v1" version="1">
+    <description summary="window-bound NDK Camera2 service">See docs/awl_camera_protcol_v1.md for ownership, synchronization and termination rules.</description>
+    <enum name="error">
+      <entry name="invalid_surface" value="0" />
+      <entry name="failed_object" value="1" />
+      <entry name="invalid_buffer" value="2" />
+    </enum>
+    <enum name="status">
+      <entry name="ok" value="0" />
+      <entry name="unavailable" value="1" />
+      <entry name="invalid_camera" value="2" />
+      <entry name="unsupported_spec" value="3" />
+      <entry name="permission_denied" value="4" />
+      <entry name="busy" value="5" />
+      <entry name="internal_error" value="6" />
+    </enum>
+    <enum name="end_reason">
+      <entry name="stopped" value="0" />
+      <entry name="window_gone" value="1" />
+      <entry name="disconnected" value="2" />
+      <entry name="device_error" value="3" />
+      <entry name="permission_denied" value="4" />
+      <entry name="internal_error" value="5" />
+    </enum>
+    <enum name="format">
+      <entry name="private" value="34" />
+    </enum>
+    <request name="destroy" type="destructor" />
+    <request name="start_service">
+      <arg name="service" type="new_id" interface="awl_camera_service_v1" />
+      <arg name="window" type="object" interface="wl_surface" />
+    </request>
+  </interface>
+  <interface name="awl_camera_service_v1" version="1">
+    <description summary="camera enumeration snapshot">See docs/awl_camera_protcol_v1.md for ownership, synchronization and termination rules.</description>
+    <request name="destroy" type="destructor" />
+    <request name="get_camera_count" />
+    <request name="get_camera">
+      <arg name="camera_id" type="uint" />
+    </request>
+    <request name="get_output_specs">
+      <arg name="camera_id" type="uint" />
+    </request>
+    <request name="create_stream">
+      <arg name="stream" type="new_id" interface="awl_camera_stream_v1" />
+      <arg name="camera_id" type="uint" />
+      <arg name="format" type="uint" />
+      <arg name="width" type="uint" />
+      <arg name="height" type="uint" />
+      <arg name="fps_min" type="uint" />
+      <arg name="fps_max" type="uint" />
+    </request>
+    <event name="ready" />
+    <event name="failed">
+      <arg name="status" type="uint" />
+    </event>
+    <event name="camera_count">
+      <arg name="count" type="uint" />
+    </event>
+    <event name="camera">
+      <arg name="android_id" type="string" />
+      <arg name="facing" type="uint" />
+      <arg name="orientation" type="uint" />
+      <arg name="hardware_level" type="uint" />
+      <arg name="flash_available" type="uint" />
+    </event>
+    <event name="camera_done">
+      <arg name="status" type="uint" />
+    </event>
+    <event name="output_spec">
+      <arg name="format" type="uint" />
+      <arg name="width" type="uint" />
+      <arg name="height" type="uint" />
+      <arg name="fps_min" type="uint" />
+      <arg name="fps_max" type="uint" />
+    </event>
+    <event name="specs_done">
+      <arg name="status" type="uint" />
+    </event>
+  </interface>
+  <interface name="awl_camera_stream_v1" version="1">
+    <description summary="leased camera frames and terminal event">See docs/awl_camera_protcol_v1.md for ownership, synchronization and termination rules.</description>
+    <request name="start_stream" />
+    <request name="stop_stream" />
+    <request name="destroy" type="destructor" />
+    <event name="ready" />
+    <event name="failed">
+      <arg name="status" type="uint" />
+    </event>
+    <request name="release_buffer">
+      <arg name="buffer" type="object" interface="wl_buffer" />
+    </request>
+    <event name="buffer">
+      <arg name="buffer" type="new_id" interface="wl_buffer" />
+    </event>
+    <event name="frame">
+      <arg name="buffer" type="object" interface="wl_buffer" />
+      <arg name="sequence" type="uint" />
+      <arg name="timestamp_hi" type="uint" />
+      <arg name="timestamp_lo" type="uint" />
+    </event>
+    <event name="ended">
+      <description summary="terminal notification, explicit cleanup still required">
+        Sent at most once. No frames follow. This event destroys no client
+        objects. The app must return outstanding buffers, then explicitly
+        destroy the buffer wrappers, stream and unused service and camera
+        surfaces. Consumer synchronization belongs to the app.
+      </description>
+      <arg name="reason" type="uint" />
+    </event>
+  </interface>
+</protocol>

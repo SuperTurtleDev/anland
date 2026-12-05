@@ -88,6 +88,13 @@ rerun container setup to remove the old managed audio redirect; user settings ar
 
 See the [Bionic audio test instructions and device results](docs/awl_audio_testing.md) (Chinese).
 
+[awl_camera_protcol_v1](docs/awl_camera_protcol_v1.md) binds NDK Camera2 streams to
+root windows. Activity-owned AHardwareBuffers are wrapped as reusable wl_buffers;
+clients explicitly return frame ownership and receive a terminal `ended` event.
+The camera service does not copy pixels or wait for consumer GPU work. Clients must
+return outstanding frames and explicitly clean up camera surfaces and objects after end.
+See the [Bionic camera test and device results](docs/awl_camera_testing.md).
+
 ## Requirements
 
 - A rooted arm64 device (SukiSU or KernelSU)

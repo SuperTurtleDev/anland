@@ -475,6 +475,61 @@ extern "C" void awl_audio_call(void *host, int op, int endpoint, int stream,
     if (out) AParcel_delete(out);
 }
 
+#include "awl_camera_bridge.h"
+#include <android/hardware_buffer_aidl.h>
+#include <android/hardware_buffer.h>
+static bool camera_name(void *data, int32_t length, char **buffer) {
+    if (length < 0 || length > 512) return false;
+    *buffer = static_cast<awl_camera_reply*>(data)->name; return true;
+}
+extern "C" void awl_camera_call(void *host, int op, int ep, int stream,
+                                  const int32_t args[6], awl_camera_reply *r) {
+    memset(r, 0, sizeof(*r)); r->status = 1;
+    auto *ctrl = static_cast<AIBinder*>(host);
+    if (!ctrl || !k_ctrl_class || !AIBinder_associateClass(ctrl, k_ctrl_class)) return;
+    AParcel *in = nullptr, *out = nullptr;
+    if (AIBinder_prepareTransaction(ctrl, &in) != STATUS_OK) return;
+    int32_t fields[9] = {op, ep, stream};
+    if (args) memcpy(fields + 3, args, 6 * sizeof(int32_t));
+    for (auto value : fields) if (AParcel_writeInt32(in, value) != STATUS_OK) { AParcel_delete(in); return; }
+    if (AIBinder_transact(ctrl, 12, &in, &out, 0) == STATUS_OK && out &&
+        AParcel_readInt32(out, &r->status) == STATUS_OK && !r->status) {
+        bool ok = AParcel_readInt32(out, &r->count) == STATUS_OK && r->count >= 0 && r->count <= 4000;
+        for (int i=0; ok && i<r->count; ++i) ok = AParcel_readInt32(out, &r->values[i]) == STATUS_OK;
+        ok = ok && AParcel_readString(out, r, camera_name) == STATUS_OK;
+        if (ok && op == CAMERA_NEXT && r->count == 3) {
+            AHardwareBuffer *buffer = nullptr;
+            ok = AHardwareBuffer_readFromParcel(out, &buffer) == STATUS_OK && buffer;
+            r->buffer = buffer;
+        }
+        if (!ok) r->status = 6;
+    }
+    if (out) AParcel_delete(out);
+    /* A successfully acquired image must also be returned when decoding fails. */
+    if (r->status && op == CAMERA_NEXT && r->count == 3 && r->values[0] > 0) {
+        int32_t a[6] = {r->values[0]}; awl_camera_reply ignored;
+        awl_camera_call(host, CAMERA_RETURN, ep, stream, a, &ignored);
+        if (r->buffer) AHardwareBuffer_release(static_cast<AHardwareBuffer*>(r->buffer));
+        r->buffer = nullptr;
+    }
+}
+struct camera_lease { AIBinder *host; int ep, stream, frame; AHardwareBuffer *buffer; };
+extern "C" void *awl_camera_lease(void *host, int ep, int stream, int frame, void *buffer) {
+    auto *p = new(std::nothrow) camera_lease{static_cast<AIBinder*>(host), ep, stream, frame, static_cast<AHardwareBuffer*>(buffer)};
+    if (p) AIBinder_incStrong(p->host);
+    return p;
+}
+extern "C" void awl_camera_return(void *cookie) {
+    auto *p = static_cast<camera_lease*>(cookie);
+    int32_t a[6] = {p->frame}; awl_camera_reply ignored;
+    awl_camera_call(p->host, CAMERA_RETURN, p->ep, p->stream, a, &ignored);
+    AHardwareBuffer_release(p->buffer); AIBinder_decStrong(p->host); delete p;
+}
+extern "C" void awl_camera_buffer_size(void *buffer, uint32_t *w, uint32_t *h) {
+    AHardwareBuffer_Desc d{}; AHardwareBuffer_describe(static_cast<AHardwareBuffer*>(buffer), &d);
+    *w=d.width; *h=d.height;
+}
+
 /* ---------------- window event subscriptions (#35) ----------------
  * Subscriber apps pass a binder ("anland.IEvents") over T_SUBSCRIBE; the
  * daemon pushes oneway lifecycle events (AWL_E_*) to it. Scope: root(0)/
@@ -2193,3 +2248,15 @@ int main(int argc, char** argv) {
     LOGI("awl-daemon exit");
     return 0;
 }
+
+extern "C" void awl_camera_drop(void *host, int ep, int stream, int frame, void *buffer) {
+    int32_t a[6] = {frame}; awl_camera_reply ignored;
+    awl_camera_call(host, CAMERA_RETURN, ep, stream, a, &ignored);
+    AHardwareBuffer_release(static_cast<AHardwareBuffer*>(buffer));
+}
+
+extern "C" uint64_t awl_camera_buffer_id(void *buffer) {
+    uint64_t id = 0; AHardwareBuffer_getId(static_cast<AHardwareBuffer*>(buffer), &id); return id;
+}
+extern "C" void awl_camera_buffer_ref(void *buffer) { AHardwareBuffer_acquire(static_cast<AHardwareBuffer*>(buffer)); }
+extern "C" void awl_camera_buffer_unref(void *buffer) { AHardwareBuffer_release(static_cast<AHardwareBuffer*>(buffer)); }

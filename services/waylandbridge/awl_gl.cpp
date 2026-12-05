@@ -161,9 +161,11 @@ static GLuint compile(GLenum type, const char* src) {
     return sh;
 }
 
-bool awl_gl_quad_create(awl_gl_quad* q) {
+bool awl_gl_quad_create(awl_gl_quad* q, bool external) {
+    q->target = external ? GL_TEXTURE_EXTERNAL_OES : GL_TEXTURE_2D;
     GLuint vs = compile(GL_VERTEX_SHADER, k_vert_src);
-    GLuint fs = compile(GL_FRAGMENT_SHADER, k_frag_src);
+    const char *external_src = "#version 300 es\n#extension GL_OES_EGL_image_external_essl3 : require\nprecision mediump float;\nin vec2 uv;\nuniform samplerExternalOES tex;\nout vec4 color;\nvoid main() { color = texture(tex, uv); }\n";
+    GLuint fs = compile(GL_FRAGMENT_SHADER, external ? external_src : k_frag_src);
     if (!vs || !fs) {
         if (vs) glDeleteShader(vs);
         if (fs) glDeleteShader(fs);
@@ -223,13 +225,14 @@ void awl_gl_quad_draw(const awl_gl_quad* q, GLuint tex, const float dst[4],
     glUniform4f(q->u_dst, dst[0], dst[1], dst[2], dst[3]);
     glUniform4f(q->u_uv, uv[0], uv[1], uv[2], uv[3]);
     glUniformMatrix3fv(q->u_xform, 1, GL_TRUE, awl_gl_xform[transform & 7]);
-    glBindTexture(GL_TEXTURE_2D, tex);
+    glBindTexture(q->target, tex);
     glDrawArrays(GL_TRIANGLES, 0, 6);
 }
 
 /* ---------------- AHB → texture ---------------- */
 
-bool awl_gl_tex_import(AHardwareBuffer* ahb, awl_gl_tex* out) {
+bool awl_gl_tex_import(AHardwareBuffer* ahb, awl_gl_tex* out, bool external) {
+    GLenum target = external ? GL_TEXTURE_EXTERNAL_OES : GL_TEXTURE_2D;
     EGLClientBuffer cb = g.eglGetNativeClientBuffer(ahb);   /* AHB → EGLClientBuffer (the sanctioned path) */
     if (!cb) {
         LOGE("eglGetNativeClientBuffer == NULL");
@@ -246,12 +249,12 @@ bool awl_gl_tex_import(AHardwareBuffer* ahb, awl_gl_tex* out) {
     }
     GLuint tex = 0;
     glGenTextures(1, &tex);
-    glBindTexture(GL_TEXTURE_2D, tex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    g.glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, img);
+    glBindTexture(target, tex);
+    glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    g.glEGLImageTargetTexture2DOES(target, img);
     GLenum terr = glGetError();
     if (terr != GL_NO_ERROR) {
         LOGE("EGLImageTargetTexture: 0x%x", terr);

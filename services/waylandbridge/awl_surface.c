@@ -63,6 +63,7 @@ struct awl_buffer* awl_buffer_ref(struct awl_buffer* b) {
 void awl_buffer_unref(struct awl_buffer* b) {
     if (!b || atomic_fetch_sub(&b->refs, 1) != 1) return;
     if (b->dmabuf_fd >= 0) close(b->dmabuf_fd);
+    if (b->native_destroy) b->native_destroy(b->native_cookie);
     free(b);
 }
 
@@ -185,7 +186,7 @@ void awl_surface_apply_buffer(struct awl_surface* s, struct wl_resource* res,
     shm_release_locked(s);
     s->shm_res = NULL;
     struct awl_buffer* b = wl_resource_get_user_data(res);
-    if (!b || b->dmabuf_fd < 0) {
+    if (!b || (!b->native_buffer && b->dmabuf_fd < 0)) {
         awl_surface_discard_sync(acquire_fd, release_res);
         return;
     }
@@ -196,7 +197,8 @@ void awl_surface_apply_buffer(struct awl_surface* s, struct wl_resource* res,
     }
     struct awl_bq_buffer e;
     memset(&e, 0, sizeof(e));
-    e.dmabuf_fd = fcntl(b->dmabuf_fd, F_DUPFD_CLOEXEC, 0);
+    e.native_buffer = b->native_buffer;
+    e.dmabuf_fd = b->dmabuf_fd >= 0 ? fcntl(b->dmabuf_fd, F_DUPFD_CLOEXEC, 0) : -1;
     e.acquire_fd = acquire_fd >= 0 ? acquire_fd : awl_dmabuf_export_sync_file(b->dmabuf_fd);
     e.release_fd = -1;
     e.ino = b->ino;
@@ -209,7 +211,7 @@ void awl_surface_apply_buffer(struct awl_surface* s, struct wl_resource* res,
     r->release_res = release_res;
     if (release_res) awl_esync_bind_ref(release_res, r);
     e.user = r;
-    if (e.dmabuf_fd < 0 || !awl_bufferqueue_push(s->q, &e)) {
+    if ((!e.native_buffer && e.dmabuf_fd < 0) || !awl_bufferqueue_push(s->q, &e)) {
         LOGD("surface %llu: queue full — frame returned immediately", (unsigned long long)s->id);
         bq_release_cb(&e, NULL);
         if (e.dmabuf_fd >= 0) close(e.dmabuf_fd);
@@ -673,6 +675,7 @@ static void surface_destroy(struct wl_client* client, struct wl_resource* res) {
 
 static void surface_attach(struct wl_client* client, struct wl_resource* res,
                            struct wl_resource* buffer, int32_t x, int32_t y) {
+    if (!awl_camera_buffer_valid(buffer)) return;
     struct awl_surface* s = wl_resource_get_user_data(res);
     LOGD("surface attach buf=%p off=%d,%d", (void*)buffer, x, y);
     if (!s) return;

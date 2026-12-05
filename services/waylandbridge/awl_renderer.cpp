@@ -56,6 +56,8 @@
 struct wl_layer {
     struct awl_ahb_cache* cache = nullptr;
     awl_gl_shm_tex shm;
+    awl_gl_tex native_tex;
+    uint64_t native_seq = 0;
     bool cpu_dmabuf = false;      /* sticky after vendor AHB forging is incompatible */
 };
 
@@ -64,7 +66,7 @@ struct wl_window {
     ANativeWindow* nw;        /* self-held reference */
     EGLSurface surface = EGL_NO_SURFACE;
     EGLContext context = EGL_NO_CONTEXT;
-    awl_gl_quad quad;
+    awl_gl_quad quad, external_quad;
     int cur_vw = 0, cur_vh = 0;    /* ANativeWindow size cache — valid until
                                     * the logic layer reports a resize
                                     * (awl_window_resize → size_dirty;
@@ -93,6 +95,7 @@ static void layer_release(wl_layer* l) {
         l->cache = nullptr;
     }
     awl_gl_shm_release(&l->shm);
+    awl_gl_tex_release(&l->native_tex);
 }
 
 /* ---------------- per-window GL ---------------- */
@@ -136,6 +139,7 @@ static void window_teardown_gl(wl_window* w) {
         for (auto& kv : w->layers) layer_release(&kv.second);   /* GL deletes are no-ops unbound; the context's death frees them */
         w->layers.clear();
         awl_gl_quad_destroy(&w->quad);
+        awl_gl_quad_destroy(&w->external_quad);
         if (bound) eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         if (w->surface != EGL_NO_SURFACE) eglDestroySurface(dpy, w->surface);
         eglDestroyContext(dpy, w->context);
@@ -342,7 +346,17 @@ static void render_frame(wl_window* w) {
         const struct awl_bq_buffer* b = head[i];
         GLuint tex = 0;
         uint32_t bw = 0, bh = 0, fmt = 0;
-        if (b && b->dmabuf_fd >= 0) {
+        bool external = b && b->native_buffer;
+        if (external) {
+            if (!w->external_quad.program && !awl_gl_quad_create(&w->external_quad, true)) continue;
+            if (l.native_seq != b->seq) {
+                awl_gl_tex_release(&l.native_tex);
+                if (!awl_gl_tex_import(static_cast<AHardwareBuffer*>(b->native_buffer), &l.native_tex, true)) continue;
+                if (!l.native_seq) LOGI("window %llu: Camera2 AHB external texture %ux%u imported", (unsigned long long)w->id, b->width, b->height);
+                l.native_seq = b->seq;
+            }
+            tex = l.native_tex.texture; bw = b->width; bh = b->height; fmt = AWL_FOURCC_XRGB8888;
+        } else if (b && b->dmabuf_fd >= 0) {
             /* dmabuf frame → forged AHB → EGLImage texture (cache hit from the second lap on) */
             if (!l.cpu_dmabuf) {
                 if (!l.cache) l.cache = awl_ahb_cache_create(awl_gl_tex_payload_destroy);
@@ -411,7 +425,9 @@ static void render_frame(wl_window* w) {
             (float)awl_snap_extent(lay[i].h, xf.sy, rsh),
         };
         float uv[4] = { lay[i].u0, lay[i].v0, lay[i].su, lay[i].sv };
-        awl_gl_quad_draw(&w->quad, tex, dst, uv, lay[i].transform);
+        auto *quad = external ? &w->external_quad : &w->quad;
+        awl_gl_quad_begin(quad, (float)vw, (float)vh);
+        awl_gl_quad_draw(quad, tex, dst, uv, lay[i].transform);
         drew = true;
 
         if (!w->logged_frame) {
