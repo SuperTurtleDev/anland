@@ -65,7 +65,7 @@ flowchart LR
 - **宿主 APK（`com.anlandnext`）**——每个窗口启动一个 Activity、喂入输入事件，并提供窗口列表和设置界面。
 - **`libawl`**——客户端库（AAR），第三方应用嵌入后即可托管自己的窗口。
 - **anlandx**——容器内的会话：链接守护进程的 socket、运行 rootless Xwayland 和一个小型 X 窗口管理器、发布应用环境。
-- **module**——SukiSU/KernelSU 模块封装：开机服务、SELinux 域、刷入时从设备活系统文件生成 contexts。
+- **module**——SukiSU/KernelSU 模块封装：开机服务、SELinux 域。每次开机从当前系统重新生成服务 contexts，通过 `nsenter -t 1 -m` 绑定挂载并刷新服务标签缓存，无需 metamodule；系统更新后自动采用新的系统条目。挂载日志：`/data/local/tmp/awl_service.log`。
 
 ## 渲染后端：EGL
 

@@ -122,22 +122,20 @@ testapk: native
 
 # ---------------- SukiSU module zip ----------------
 # Template lives in module/ (module.prop / sepolicy.rule / service.sh /
-# customize.sh / the plat_service_contexts.anland fragment). The full
-# contexts file is NOT zipped — customize.sh generates it at flash time from
-# the device's live system original (guards against stale OTA shadowing);
-# update installs are idempotent. The build only merges in the latest
-# waylandbridge binary.
+# customize.sh / mount-contexts.sh / the plat_service_contexts.anland fragment).
+# The full contexts file is generated and bind-mounted in init's namespace
+# at each boot from the current system file, including after an OTA.
 module: native
 	MOD="$(OUT)/module/anland-awl"
 	rm -rf "$(OUT)/module"
 	mkdir -p "$$MOD"
 	cp module/module.prop module/sepolicy.rule module/service.sh \
-	   module/customize.sh module/plat_service_contexts.anland "$$MOD/"
+	   module/customize.sh module/mount-contexts.sh module/plat_service_contexts.anland "$$MOD/"
 	cp LICENSE "$$MOD/"
 	cp "$(OUT)/waylandbridge" "$$MOD/"
-	chmod 755 "$$MOD/waylandbridge" "$$MOD/service.sh" "$$MOD/customize.sh"
+	chmod 755 "$$MOD/waylandbridge" "$$MOD/service.sh" "$$MOD/customize.sh" "$$MOD/mount-contexts.sh"
 	(cd "$$MOD" && zip -qr "$(OUT)/module/anland-awl.zip" \
-	  module.prop sepolicy.rule service.sh customize.sh \
+	  module.prop sepolicy.rule service.sh customize.sh mount-contexts.sh \
 	  plat_service_contexts.anland waylandbridge \
 	  LICENSE)
 	echo "OK: $(OUT)/module/anland-awl.zip"

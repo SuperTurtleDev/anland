@@ -7,6 +7,15 @@
 # below repeat that at boot so a module dir refreshed by other means (deploy
 # script, manual copy) still starts.
 MODDIR=${0%/*}
+# The mount must be visible to servicemanager, not just this su process.
+# Run in init's namespace before registering anland.host; also refresh the
+# already-running servicemanager's label cache without restarting Android.
+if ! nsenter -t 1 -m -- /system/bin/sh "$MODDIR/mount-contexts.sh" \
+    > /data/local/tmp/awl_service.log 2>&1; then
+  echo "anland: service-context mount failed; see /data/local/tmp/awl_service.log" >&2
+  exit 1
+fi
+
 # wayland socket dir: manual-only config key runtime_dir (config.json);
 # default /data/local/tmp/awl — keep in sync with waylandbridge.cpp cfg_load_sock_dir
 RT=$(sed -n 's/.*"runtime_dir": *"\([^"]*\)".*/\1/p' "$MODDIR/config.json" 2>/dev/null | head -1)

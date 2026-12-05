@@ -71,7 +71,7 @@ The pieces:
 - **Host APK (`com.anlandnext`)** — spawns one Activity per window, feeds it input, and provides the window list and settings UI.
 - **`libawl`** — the client library (AAR) that third-party apps embed to host their own windows.
 - **anlandx** — the session inside the container: links the daemon's socket, runs rootless Xwayland with a small X window manager, and publishes the app environment.
-- **module** — the SukiSU/KernelSU packaging: boot service, SELinux domain, contexts generated at flash time from the device's live system files.
+- **module** — the SukiSU/KernelSU packaging: boot service and SELinux domain. Each boot regenerates service contexts from the current system, bind-mounts them through `nsenter -t 1 -m`, and refreshes the service label cache. No metamodule is required; system entries follow OTA updates. Mount log: `/data/local/tmp/awl_service.log`.
 
 ## Rendering backend: EGL
 
