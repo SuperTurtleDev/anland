@@ -703,8 +703,8 @@ impl TabletToolButtonEvent<AnlandInputBackend> for AnlandTabletEvent {
     }
 }
 
-/// The anland input backend. It never produces events on its own; events are pushed
-/// by `poll()` from the consumer.
+/// The anland input backend queues device lifecycle events and translates input
+/// polled from the consumer.
 #[derive(Debug)]
 pub struct AnlandInputBackend {
     pub output_id: Option<OutputId>,
@@ -716,6 +716,7 @@ pub struct AnlandInputBackend {
     /// logical output coordinates.
     pub scale: f64,
     pub time_offset: u64,
+    consumer_device_announced: bool,
     touch_slots: BTreeMap<i32, u32>,
     tablet_devices: BTreeSet<u32>,
     tablet_tools: BTreeMap<u32, ffi::TabletSample>,
@@ -730,6 +731,7 @@ impl Default for AnlandInputBackend {
             native_h: 0,
             scale: 1.5,
             time_offset: 0,
+            consumer_device_announced: false,
             touch_slots: BTreeMap::new(),
             tablet_devices: BTreeSet::new(),
             tablet_tools: BTreeMap::new(),
@@ -745,6 +747,19 @@ impl AnlandInputBackend {
             native_h,
             ..Self::default()
         }
+    }
+
+    /// Announce the primary consumer device once for the shared seat.
+    pub(super) fn queue_consumer_device_added(&mut self) {
+        if self.consumer_device_announced {
+            return;
+        }
+
+        self.pending_events
+            .push_back(smithay::backend::input::InputEvent::DeviceAdded {
+                device: AnlandDevice::consumer(self.output_id),
+            });
+        self.consumer_device_announced = true;
     }
 
     pub fn pop_pending(&mut self) -> Option<smithay::backend::input::InputEvent<Self>> {
@@ -1226,6 +1241,75 @@ mod seat_tests {
 mod touch_tests {
     use super::*;
     use smithay::backend::input::InputEvent;
+
+    #[test]
+    fn consumer_device_is_announced_once() {
+        let output_id = OutputId::next();
+        let mut backend = AnlandInputBackend::new(1000, 500);
+        backend.output_id = Some(output_id);
+        assert!(backend.pop_pending().is_none());
+
+        backend.queue_consumer_device_added();
+        backend.queue_consumer_device_added();
+
+        let Some(InputEvent::DeviceAdded { device }) = backend.pop_pending() else {
+            panic!("expected consumer DeviceAdded event");
+        };
+        assert_eq!(device, AnlandDevice::consumer(Some(output_id)));
+        assert_eq!(device.id(), format!("anland-{}", output_id.get()));
+        assert!(device.has_capability(DeviceCapability::Keyboard));
+        assert!(device.has_capability(DeviceCapability::Pointer));
+        assert!(device.has_capability(DeviceCapability::Touch));
+        assert!(!device.has_capability(DeviceCapability::TabletTool));
+        assert!(backend.pop_pending().is_none());
+
+        backend.queue_consumer_device_added();
+        assert!(backend.pop_pending().is_none());
+    }
+
+    #[test]
+    fn consumer_device_survives_session_cleanup() {
+        let mut backend = AnlandInputBackend::new(1000, 500);
+        backend.output_id = Some(OutputId::next());
+        backend.queue_consumer_device_added();
+        let Some(InputEvent::DeviceAdded { device }) = backend.pop_pending() else {
+            panic!("expected consumer DeviceAdded event");
+        };
+
+        for pointer_id in [1, 2] {
+            let raw = ffi::InputEvent {
+                type_: ffi::INPUT_TYPE_TOUCH,
+                pointer_id,
+                action: ffi::INPUT_ACTION_DOWN,
+                ..Default::default()
+            };
+            assert!(matches!(
+                translate(&mut backend, &raw, false),
+                Some(InputEvent::TouchDown { event }) if event.device() == device
+            ));
+        }
+
+        backend.queue_tablet_releases();
+        let releases = backend.touch_releases();
+        assert_eq!(releases.len(), 3);
+        for (release, pointer_id) in releases[..2].iter().zip([1, 2]) {
+            assert_eq!(release.type_, ffi::INPUT_TYPE_TOUCH);
+            assert_eq!(release.pointer_id, pointer_id);
+            assert_eq!(release.action, ffi::INPUT_ACTION_UP);
+            assert!(matches!(
+                translate(&mut backend, release, false),
+                Some(InputEvent::TouchUp { event }) if event.device() == device
+            ));
+        }
+        assert!(matches!(
+            translate(&mut backend, &releases[2], false),
+            Some(InputEvent::TouchFrame { event }) if event.device() == device
+        ));
+        assert!(backend.touch_releases().is_empty());
+
+        backend.queue_consumer_device_added();
+        assert!(backend.pop_pending().is_none());
+    }
 
     #[test]
     fn matching_android_ids_use_different_seat_slots() {

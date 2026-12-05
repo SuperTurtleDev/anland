@@ -339,11 +339,10 @@ impl Anland {
         self.create_dmabuf_global(niri);
         self.primary
             .add_output(niri, &self.ipc_outputs, "anland-0", "0".to_owned());
-        // Android may send touch events as soon as either surface is ready.
-        // Keep one seat touch handle across the lifetimes of those surfaces.
-        if niri.seat.get_touch().is_none() {
-            niri.seat.add_touch();
-        }
+
+        // The primary queue is drained before either output polls consumer input.
+        self.primary.input_backend.queue_consumer_device_added();
+
         // Android already provides committed UTF-8 text. Act as an input method
         // for the focused text-input-v3 client even when no Wayland IME is bound.
         // Enable before focus is established so Smithay sends enter on focus.
