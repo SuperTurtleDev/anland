@@ -11,6 +11,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.graphics.SurfaceTexture;
 import android.hardware.display.DisplayManager;
 import android.hardware.input.InputManager;
 import android.content.SharedPreferences;
@@ -33,6 +34,7 @@ import android.view.PointerIcon;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.TextureView;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -53,6 +55,9 @@ public class MainActivity extends Activity
     private static final String KEY_USE_HUD_OVERLAY = "use_hud_overlay";
 
     private SurfaceView surfaceView;
+    private TextureView extendedDesktopView;
+    private SurfaceTexture extendedDesktopTexture;
+    private Surface extendedDesktopSurface;
     private boolean surfaceReady = false;
     // Snapshotted for this window: changing the setting must never switch only
     // the Android end while its paired KDE compositor is still running.
@@ -102,6 +107,7 @@ public class MainActivity extends Activity
     // This window's own native transport instance (its own consumer_state handle).
     private Native mNative;
     private ProjectionController projection;
+    private ExtendedDisplayController extendedDisplays;
     private float brightnessBeforeProjectionLock;
     private boolean projectionFrameTouch;
     private boolean projectionFrameMultiFinger;
@@ -276,6 +282,7 @@ public class MainActivity extends Activity
     private long pointerCaptureBackDownTime = 0L;
     private float pointerX = Float.NaN;
     private float pointerY = Float.NaN;
+    private final RelativePointerMotion extendedMouse = new RelativePointerMotion(this::movePointerBy);
 
     // Raw hardware-touchpad coordinate state while pointer capture is active.
     // Gesture recognition itself belongs to Touchpad above.
@@ -324,8 +331,10 @@ public class MainActivity extends Activity
     // its RenderLoop. Re-fires on every onDisplayChanged (e.g. 60/90/120 switch).
     private final DisplayManager.DisplayListener displayListener =
         new DisplayManager.DisplayListener() {
-            @Override public void onDisplayAdded(int displayId) {}
-            @Override public void onDisplayRemoved(int displayId) {}
+            @Override public void onDisplayAdded(int displayId) { maybeExtendAutomatically(); }
+            @Override public void onDisplayRemoved(int displayId) {
+                ExtendedDisplayController.forgetDisconnectedDisplay(displayId);
+            }
             @Override public void onDisplayChanged(int displayId) {
                 Display d = getDisplay();
                 if (d != null && d.getDisplayId() == displayId) {
@@ -333,7 +342,8 @@ public class MainActivity extends Activity
                     updateDisplayRotation();
                     if (hdrEnabled && !supportsHdr10())
                         onDisplayError(1);
-                }
+                } else
+                    maybeExtendAutomatically();
             }
         };
 
@@ -355,6 +365,8 @@ public class MainActivity extends Activity
         lifecycleHandler.post(() -> {
             if (generation != outputGeneration || isDestroyed())
                 return;
+            if (extendedDisplays != null && mNative.activeTransportEpoch() == 0)
+                extendedDisplays.transportChanged(0);
             // The producer connection is gone: every consumer var regresses to 0.
             // The producer resends the current value once it reconnects.
             tabletInput.cancelAll(SystemClock.uptimeMillis());
@@ -392,6 +404,7 @@ public class MainActivity extends Activity
         if (!hasFocus) {
             if (projection != null)
                 projection.resetMouse();
+            extendedMouse.reset();
             if (systemIme != null)
                 systemIme.resetTransportInput();
             softKeyboardChord.clearHeld();
@@ -401,6 +414,7 @@ public class MainActivity extends Activity
         }
         if (hasFocus && clipboard != null) {
             clipboard.pushClipboard();
+            maybeExtendAutomatically();
         }
         if (mRoot != null) {
             if (hasFocus)
@@ -457,6 +471,11 @@ public class MainActivity extends Activity
                     return;
                 }
                 projection.fail(error == 1 ? R.string.projection_hdr_unsupported : R.string.projection_failed);
+                return;
+            }
+            if (extendedDesktopSurface != null && extendedDisplays != null) {
+                extendedDisplays.fail(error == 1 ? R.string.projection_hdr_unsupported
+                        : R.string.projection_extend_failed);
                 return;
             }
             displayFailed = true;
@@ -538,8 +557,103 @@ public class MainActivity extends Activity
 
     void startProjection(Context visibleContext, int displayId) {
         if (projection != null)
-            projection.start(visibleContext, displayId, getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-                    .getInt(ProjectionRefreshRate.KEY, 0));
+            projection.start(visibleContext, displayId, preferredProjectionRefreshRate());
+    }
+
+    void startExtension(Context visibleContext, int displayId) {
+        if (extendedDisplays != null && !displayFailed && !isFinishing())
+            extendedDisplays.start(visibleContext, displayId, preferredProjectionRefreshRate());
+    }
+
+    private void maybeExtendAutomatically() {
+        Display local = getDisplay();
+        if (!mResumed || isFinishing() || displayFailed || local == null
+                || local.getDisplayId() != Display.DEFAULT_DISPLAY
+                || extendedDisplays == null || !extendedDisplays.canExtend())
+            return;
+        int id = ExtendedDisplayController.claimAutomaticDisplay(this, local,
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE));
+        if (id != Display.INVALID_DISPLAY)
+            startExtension(this, id);
+    }
+
+    private int preferredProjectionRefreshRate() {
+        return getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getInt(ProjectionRefreshRate.KEY, 0);
+    }
+
+    static void openDesktop(Activity from, MainActivity desktop) {
+        if (from == desktop)
+            return;
+        if (from.getTaskId() == desktop.getTaskId()) {
+            from.finish();
+        } else {
+            ActivityManager manager = from.getSystemService(ActivityManager.class);
+            if (manager != null)
+                manager.moveTaskToFront(desktop.getTaskId(), 0);
+        }
+    }
+
+    private boolean openExtendedDesktopFromLauncher(Intent intent) {
+        ExtendedDisplayController active = ExtendedDisplayController.current();
+        if (getClass() != MainActivity.class || intent == null || active == null || active.owner() == this
+                || !Intent.ACTION_MAIN.equals(intent.getAction()) || !intent.hasCategory(Intent.CATEGORY_LAUNCHER)
+                || intent.hasExtra(EXTRA_SOCKET_PATH))
+            return false;
+        openDesktop(this, active.owner());
+        return true;
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        openExtendedDesktopFromLauncher(intent);
+    }
+
+    private Surface localSurface() {
+        return extendedDesktopSurface != null ? extendedDesktopSurface : surfaceView.getHolder().getSurface();
+    }
+
+    void setExtendedDesktop(boolean enabled) {
+        if (enabled) {
+            // Keep the BufferQueue alive independently of the Activity's window Surface.
+            extendedDesktopView = new TextureView(this);
+            extendedDesktopView.setPointerIcon(PointerIcon.getSystemIcon(this, PointerIcon.TYPE_NULL));
+            extendedDesktopTexture = new SurfaceTexture(false);
+            extendedDesktopView.setSurfaceTexture(extendedDesktopTexture);
+            extendedDesktopView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+                @Override public void onSurfaceTextureAvailable(SurfaceTexture texture, int w, int h) {}
+                @Override public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int w, int h) {}
+                @Override public void onSurfaceTextureUpdated(SurfaceTexture texture) {}
+                @Override public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
+                    return false;
+                }
+            });
+            extendedDesktopSurface = new Surface(extendedDesktopTexture);
+            stopNativePipeline();
+            mRoot.addView(extendedDesktopView, 1,
+                    new FrameLayout.LayoutParams((FrameLayout.LayoutParams) surfaceView.getLayoutParams()));
+            // Starting from Settings also works before the local window has drawn.
+            android.graphics.Rect bounds = getWindowManager().getCurrentWindowMetrics().getBounds();
+            int width = viewWidth > 0 ? viewWidth : bounds.width();
+            int height = viewHeight > 0 ? viewHeight : bounds.height();
+            reconnectOutput(extendedDesktopSurface, getDisplay(), width, height, -1);
+            requestMediaAudioFocus();
+        } else {
+            if (extendedDesktopView == null)
+                return;
+            stopNativePipeline();
+            mRoot.removeView(extendedDesktopView);
+            extendedDesktopView = null;
+            if (extendedDesktopSurface != null)
+                extendedDesktopSurface.release();
+            extendedDesktopSurface = null;
+            if (extendedDesktopTexture != null)
+                extendedDesktopTexture.release();
+            extendedDesktopTexture = null;
+            if (!mResumed)
+                abandonMediaAudioFocus();
+        }
+        if (!enabled && mResumed && surfaceReady && !isFinishing())
+            scheduleReconnect();
     }
 
     boolean canProjectTo(Display display) {
@@ -627,7 +741,7 @@ public class MainActivity extends Activity
     void restoreLocalSurface() {
         if (mResumed && !isFinishing() && surfaceReady
                 && (connectedW != viewWidth || connectedH != viewHeight)) {
-            Surface surface = surfaceView.getHolder().getSurface();
+            Surface surface = localSurface();
             if (surface.isValid() && canProjectTo(getDisplay())) {
                 cancelPendingReconnect();
                 reconnectOutput(surface, getDisplay(), viewWidth, viewHeight, -1);
@@ -652,6 +766,8 @@ public class MainActivity extends Activity
         cancelPendingReconnect();
         if (systemIme != null)
             systemIme.resetTransportInput();
+        if (extendedDisplays != null)
+            extendedDisplays.transportChanged(0);
         if (mNative != null)
             mNative.stop();
         outputGeneration++;
@@ -661,10 +777,10 @@ public class MainActivity extends Activity
         connectedH = 0;
     }
 
-    private void scheduleReconnect(SurfaceHolder holder) {
+    private void scheduleReconnect() {
         if (displayFailed || projectionRequested())
             return;
-        final android.view.Surface surface = holder.getSurface();
+        final Surface surface = localSurface();
         if (surface == null || !surface.isValid())
             return;
         cancelPendingReconnect();
@@ -684,7 +800,7 @@ public class MainActivity extends Activity
             return;
         long now = android.os.SystemClock.uptimeMillis();
         if (viewWidth == connectedW && viewHeight == connectedH
-                && now - lastReconnectTimeMs < RECONNECT_COOLDOWN_MS)
+                && (extendedDesktopSurface != null || now - lastReconnectTimeMs < RECONNECT_COOLDOWN_MS))
             return;
         if (hdrEnabled && !supportsHdr10()) {
             onDisplayError(1);
@@ -710,6 +826,8 @@ public class MainActivity extends Activity
         releaseAllMouseButtons();
         if (systemIme != null)
             systemIme.resetTransportInput();
+        if (extendedDisplays != null)
+            extendedDisplays.transportChanged(0);
         mNative.stop();
         outputGeneration++;
         captureMouseForced = false;
@@ -719,7 +837,7 @@ public class MainActivity extends Activity
         mNative.setScreenSize(width, height);
         if (display != null)
             mNative.setRefreshRate(projecting() ? projection.outputRefreshRate() : display.getRefreshRate());
-        mNative.start(surface, clipboard, this, bufferTurns);
+        mNative.start(surface, clipboard, this, bufferTurns, surface == extendedDesktopSurface);
         connectedW = width;
         connectedH = height;
         lastReconnectTimeMs = SystemClock.uptimeMillis();
@@ -742,7 +860,7 @@ public class MainActivity extends Activity
             mNative.setScreenSize(width, height);
         updateDisplayRotation();
         updateTouchpadBounds(null);
-        scheduleReconnect(surfaceView.getHolder());
+        scheduleReconnect();
     }
 
     // True only when `path` exists and is a unix-domain socket. In root mode the
@@ -930,6 +1048,11 @@ public class MainActivity extends Activity
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        if (openExtendedDesktopFromLauncher(getIntent())) {
+            finish();
+            return;
+        }
+
         hdrEnabled = savedInstanceState != null
                 ? savedInstanceState.getBoolean(KEY_EXPERIMENTAL_HDR, false)
                 : getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
@@ -1076,6 +1199,7 @@ public class MainActivity extends Activity
             @Override
             public void dispatchPointerCaptureChanged(boolean hasCapture) {
                 super.dispatchPointerCaptureChanged(hasCapture);
+                extendedMouse.reset();
                 tabletInput.cancelAll(SystemClock.uptimeMillis());
                 if (!hasCapture) {
                     releaseAllMouseButtons();
@@ -1087,6 +1211,7 @@ public class MainActivity extends Activity
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT));
         projection = new ProjectionController(this, mNative);
+        extendedDisplays = new ExtendedDisplayController(this, mNative);
         root.addView(projection.backdrop(), new FrameLayout.LayoutParams(-1, -1));
         // 1x1 so the IME target never overlaps the surface and steals touches.
         root.addView(systemIme.getInputView(), new FrameLayout.LayoutParams(1, 1));
@@ -1507,6 +1632,26 @@ public class MainActivity extends Activity
         });
     }
 
+    public void nativeExtendedDisplayAvailable(long epoch) {
+        int generation = outputGeneration;
+        lifecycleHandler.post(() -> {
+            if (generation == outputGeneration && extendedDisplays != null) {
+                extendedMouse.reset();
+                extendedDisplays.transportChanged(epoch);
+                if (epoch != 0)
+                    maybeExtendAutomatically();
+            }
+        });
+    }
+
+    public void nativeExtendedDisplayRequest(long epoch, int displayId, int serial, int announcement) {
+        int generation = outputGeneration;
+        lifecycleHandler.post(() -> {
+            if (generation == outputGeneration && extendedDisplays != null)
+                extendedDisplays.request(epoch, displayId, serial, announcement);
+        });
+    }
+
     /** Keep the window's pointer-capture state in sync with the saved setting. */
     private void syncPointerCapture() {
         if (mRoot == null)
@@ -1567,7 +1712,7 @@ public class MainActivity extends Activity
      * gesture / three-button navigation Back is a virtual key with no scan code,
      * so it stays the one way to release the capture.
      */
-    private boolean isKeyboardBackKey(KeyEvent event) {
+    static boolean isKeyboardBackKey(KeyEvent event) {
         if (event.getScanCode() == 0)
             return false;
         InputDevice device = InputDevice.getDevice(event.getDeviceId());
@@ -2080,9 +2225,11 @@ public class MainActivity extends Activity
         // (scaled into the output coordinate space).  This is important for games:
         // movement continues to be reported even while the virtual cursor is at an
         // output edge.
-        mNative.sendMouseMotion((pointerX - originX) * scaleX,
-                (pointerY - originY) * scaleY,
-                dx * scaleX, dy * scaleY);
+        if (usesExtendedPointer())
+            mNative.sendRelativeMouseMotion(dx * scaleX, dy * scaleY);
+        else
+            mNative.sendMouseMotion((pointerX - originX) * scaleX, (pointerY - originY) * scaleY,
+                    dx * scaleX, dy * scaleY);
     }
 
     /*
@@ -2124,8 +2271,17 @@ public class MainActivity extends Activity
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        if (extendedDesktopView != null && extendedDesktopView.getSurfaceTexture() == null)
+            extendedDesktopView.setSurfaceTexture(extendedDesktopTexture);
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
+        if (isFinishing())
+            return;
         mResumed = true;
         // Cached while the screen is up: the immersive routing must never read
         // shared preferences from an evdev frame.
@@ -2204,7 +2360,7 @@ public class MainActivity extends Activity
             }
             if (connectedW != viewWidth || connectedH != viewHeight) {
                 cancelPendingReconnect();
-                reconnectNow(surfaceView.getHolder().getSurface());
+                reconnectNow(localSurface());
             }
         }
         if (surfaceReady || projecting()) {
@@ -2285,7 +2441,7 @@ public class MainActivity extends Activity
         DisplayManager dm = getSystemService(DisplayManager.class);
         if (dm != null)
             dm.unregisterDisplayListener(displayListener);
-        if (!projecting()) {
+        if (!projecting() && extendedDesktopSurface == null) {
             stopNativePipeline();
             abandonMediaAudioFocus();
         }
@@ -2329,6 +2485,10 @@ public class MainActivity extends Activity
         if (projection != null) {
             projection.close();
             projection = null;
+        }
+        if (extendedDisplays != null) {
+            extendedDisplays.stop();
+            extendedDisplays = null;
         }
         if (mNative != null) {
             mNative.destroy();
@@ -2435,7 +2595,7 @@ public class MainActivity extends Activity
         updateDisplayRotation();
         ensurePointerPosition();
         surfaceReady = true;
-        scheduleReconnect(holder);
+        scheduleReconnect();
         scheduleAutomaticImmersiveEntry();
 
         // ===== 更新屏幕尺寸并重置平滑状态 =====
@@ -2460,7 +2620,7 @@ public class MainActivity extends Activity
             releaseScreenTouches();
         }
         releasePointerCapture(false);
-        if (!projecting())
+        if (!projecting() && extendedDesktopSurface == null)
             stopNativePipeline();
     }
 
@@ -2560,13 +2720,19 @@ public class MainActivity extends Activity
             lp.topMargin = 0;
             if (lp.bottomMargin != target) {
                 lp.bottomMargin = target;
-                surfaceView.setLayoutParams(lp);
+                layoutDesktopSurface(lp);
             }
         } else {
             lp.bottomMargin = target;
             adjustSurfaceViewLayout(lp);
         }
         
+    }
+
+    private void layoutDesktopSurface(FrameLayout.LayoutParams params) {
+        surfaceView.setLayoutParams(params);
+        if (extendedDesktopView != null)
+            extendedDesktopView.setLayoutParams(new FrameLayout.LayoutParams(params));
     }
     
     private void adjustSurfaceViewLayout(FrameLayout.LayoutParams lp) {
@@ -2576,7 +2742,7 @@ public class MainActivity extends Activity
             lp.gravity = Gravity.NO_GRAVITY;
             lp.leftMargin = 0;
             lp.topMargin = 0;
-            surfaceView.setLayoutParams(lp);
+            layoutDesktopSurface(lp);
             surfaceOffsetX = 0f;
             surfaceOffsetY = 0f;
             surfaceScale = 1f;
@@ -2606,7 +2772,7 @@ public class MainActivity extends Activity
         lp.gravity = Gravity.CENTER;
         lp.leftMargin = 0;
         lp.topMargin = 0;
-        surfaceView.setLayoutParams(lp);
+        layoutDesktopSurface(lp);
         
         surfaceOffsetX = (parentW - surfaceW) / 2f;
         surfaceOffsetY = (parentH - surfaceH) / 2f;
@@ -3162,6 +3328,8 @@ public class MainActivity extends Activity
             int action = event.getActionMasked();
             if (projecting() && action == MotionEvent.ACTION_HOVER_EXIT)
                 projection.resetMouse();
+            if (action == MotionEvent.ACTION_HOVER_ENTER || action == MotionEvent.ACTION_HOVER_EXIT)
+                extendedMouse.reset();
             if (action == MotionEvent.ACTION_BUTTON_PRESS
                     && pointerCaptureWanted() && mRoot != null
                     && !mRoot.hasPointerCapture()) {
@@ -3172,6 +3340,13 @@ public class MainActivity extends Activity
                     projection.acceptMouse(event);
                     return true;
                 }
+                if (usesExtendedPointer()) {
+                    // Android's cursor coordinates stop at the window edge.
+                    // Feed the motion deltas to KWin's shared cursor instead.
+                    extendedMouse.accept(event);
+                    return true;
+                }
+                extendedMouse.reset();
                 float nativeX, nativeY;
                 if (autoStretch) {
                     float scaleX = (customScreenWidth > 0 && viewWidth > 0) ? 
@@ -3444,7 +3619,7 @@ public class MainActivity extends Activity
     // ACTION_BUTTON_RELEASE may report a stale buttonState on some touchpad
     // drivers. Use the explicit action button as a correction when available.
     /** Effective button bitmask, correcting PRESS/RELEASE actions against getButtonState. */
-    private static int effectiveButtonState(MotionEvent event) {
+    static int effectiveButtonState(MotionEvent event) {
         int buttonState = event.getButtonState();
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_BUTTON_PRESS)
@@ -3759,7 +3934,7 @@ public class MainActivity extends Activity
                 false, sampleButtons, timeMsec));
     }
 
-    private static int tabletButtons(MotionEvent event) {
+    static int tabletButtons(MotionEvent event) {
         int state = event.getButtonState();
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_BUTTON_PRESS)
@@ -3774,7 +3949,7 @@ public class MainActivity extends Activity
         return buttons;
     }
 
-    private static int tabletCapabilities(MotionEvent event) {
+    static int tabletCapabilities(MotionEvent event) {
         int capabilities = 0;
         if (tabletMotionRange(event, MotionEvent.AXIS_PRESSURE) != null)
             capabilities |= TabletInput.CAP_PRESSURE;
@@ -3799,7 +3974,7 @@ public class MainActivity extends Activity
                 : event.getHistoricalAxisValue(axis, pointer, history);
     }
 
-    private static float normalizedTabletAxis(MotionEvent event, int axis, int pointer,
+    static float normalizedTabletAxis(MotionEvent event, int axis, int pointer,
                                               int history) {
         float value = tabletAxis(event, axis, pointer, history);
         InputDevice.MotionRange range = tabletMotionRange(event, axis);
@@ -3831,7 +4006,7 @@ public class MainActivity extends Activity
         releaseAllForwardedKeys();
     }
 
-    private boolean isMouseEvent(MotionEvent event) {
+    static boolean isMouseEvent(MotionEvent event) {
         int source = event.getSource();
         if (event.getPointerCount() == 0)
             return false;
@@ -3854,14 +4029,30 @@ public class MainActivity extends Activity
                 || event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE);
     }
 
+    private boolean usesExtendedPointer() {
+        return extendedDisplays != null && extendedDisplays.usesRelativePointer();
+    }
+
     private boolean handleMouseEvent(MotionEvent event) {
+        int action = event.getActionMasked();
         if (projecting()) {
-            if (event.getActionMasked() == MotionEvent.ACTION_MOVE
-                    || event.getActionMasked() == MotionEvent.ACTION_DOWN)
+            if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_DOWN)
                 projection.acceptMouse(event);
             updateMouseButtonStateFromEvent(event);
             return true;
         }
+        if (usesExtendedPointer()) {
+            if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_DOWN)
+                extendedMouse.accept(event);
+            if (action == MotionEvent.ACTION_CANCEL) {
+                extendedMouse.reset();
+                releaseAllMouseButtons();
+            } else {
+                updateMouseButtonStateFromEvent(event);
+            }
+            return true;
+        }
+        extendedMouse.reset();
         float dx = 0f;
         float dy = 0f;
         

@@ -87,6 +87,16 @@
             android:taskAffinity="" />
 
         <activity
+            android:name=".ExtendedDisplayActivity"
+            android:exported="false"
+            android:enableOnBackInvokedCallback="false"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode|locale|layoutDirection|fontScale|touchscreen"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
+
+        <activity
             android:name=".SettingsActivity"
             android:exported="true"
             android:enableOnBackInvokedCallback="false"

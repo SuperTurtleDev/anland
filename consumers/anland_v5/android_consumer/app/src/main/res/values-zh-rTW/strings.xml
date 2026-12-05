@@ -414,4 +414,10 @@
     <string name="projection_rotate">旋轉 90°</string>
     <string name="projection_rotate_requires_root">旋轉外接螢幕需要 Root 權限。</string>
     <string name="projection_rotate_failed">無法旋轉外接螢幕。</string>
+    <string name="projection_extend_mode">延伸螢幕模式</string>
+    <string name="projection_auto_extend">自動延伸外接螢幕</string>
+    <string name="projection_extend_active">桌面已延伸到 %1$s</string>
+    <string name="projection_extend_stop">停止延伸</string>
+    <string name="projection_extend_failed">無法將 KWin 桌面延伸到所選的顯示器。</string>
+    <string name="projection_open_desktop">進入 Anland 桌面</string>
 </resources>

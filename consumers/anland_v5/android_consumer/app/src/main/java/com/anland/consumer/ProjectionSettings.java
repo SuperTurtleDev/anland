@@ -1,7 +1,6 @@
 package com.anland.consumer;
 
 import android.app.Activity;
-import android.app.ActivityManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -32,6 +31,8 @@ final class ProjectionSettings extends LinearLayout implements DisplayManager.Di
     private final DisplayManager displays;
     private final Runnable observer = this::update;
     private final RadioGroup sources;
+    private final Switch extend;
+    private final Switch autoExtend;
     private final Button reload;
     private final TextView discoveryStatus;
     private final TextView outputStatus;
@@ -57,6 +58,28 @@ final class ProjectionSettings extends LinearLayout implements DisplayManager.Di
         this.selected = selected;
         displays = settings.getSystemService(DisplayManager.class);
         setOrientation(VERTICAL);
+
+        extend = new Switch(settings);
+        extend.setText(R.string.projection_extend_mode);
+        extend.setChecked(prefs.getBoolean(ExtendedDisplayController.KEY_EXTENDED_MODE, false));
+        addView(extend);
+        autoExtend = new Switch(settings);
+        autoExtend.setText(R.string.projection_auto_extend);
+        autoExtend.setChecked(prefs.getBoolean(ExtendedDisplayController.KEY_AUTO_EXTEND, false));
+        autoExtend.setEnabled(extend.isChecked());
+        addView(autoExtend);
+
+        extend.setOnCheckedChangeListener((button, checked) -> {
+            prefs.edit().putBoolean(ExtendedDisplayController.KEY_EXTENDED_MODE, checked).apply();
+            autoExtend.setEnabled(checked);
+            if (checked && autoExtend.isChecked())
+                enableAutomaticExtension();
+        });
+        autoExtend.setOnCheckedChangeListener((button, checked) -> {
+            prefs.edit().putBoolean(ExtendedDisplayController.KEY_AUTO_EXTEND, checked).apply();
+            if (checked)
+                enableAutomaticExtension();
+        });
 
         LinearLayout header = new LinearLayout(settings);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -88,6 +111,11 @@ final class ProjectionSettings extends LinearLayout implements DisplayManager.Di
             ProjectionController active = ProjectionController.current();
             if (active != null)
                 active.setPreferredRefreshRate(rate);
+            else {
+                ExtendedDisplayController extended = ExtendedDisplayController.current();
+                if (extended != null)
+                    extended.setPreferredRefreshRate(rate);
+            }
         });
         addView(refreshRate);
         targets = new LinearLayout(settings);
@@ -100,6 +128,11 @@ final class ProjectionSettings extends LinearLayout implements DisplayManager.Di
             ProjectionController active = ProjectionController.current();
             if (active != null)
                 active.stop();
+            else {
+                ExtendedDisplayController extended = ExtendedDisplayController.current();
+                if (extended != null)
+                    extended.stop();
+            }
         });
         addView(stop);
         openController = new Button(settings);
@@ -134,6 +167,12 @@ final class ProjectionSettings extends LinearLayout implements DisplayManager.Di
         super.onDetachedFromWindow();
     }
 
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus)
+            maybeExtendAutomatically();
+    }
+
     private void discover() {
         if (discovering)
             return;
@@ -155,13 +194,15 @@ final class ProjectionSettings extends LinearLayout implements DisplayManager.Di
                 containers = discoveryFailed ? Collections.emptyMap() : running;
                 standalone = foundStandalone ? socket : null;
                 update();
+                maybeExtendAutomatically();
             });
         }, "anland-projection-sources").start();
     }
 
     private void update() {
         ProjectionController active = ProjectionController.current();
-        boolean busy = active != null || SecondaryActivity.Projection.isOpening();
+        ExtendedDisplayController extended = ExtendedDisplayController.current();
+        boolean busy = active != null || extended != null || SecondaryActivity.Projection.isOpening();
         availableSources = new LinkedHashMap<>(containers);
         MainActivity.addOpenProjectionSources(availableSources);
         if (standalone != null)
@@ -172,11 +213,14 @@ final class ProjectionSettings extends LinearLayout implements DisplayManager.Di
 
         if (active != null)
             selected = active.owner().resolveSocketPath();
+        else if (extended != null)
+            selected = extended.owner().resolveSocketPath();
         else if (!availableSources.containsKey(selected) && (!discovering || selected == null))
             selected = ordered.size() == 1 ? ordered.get(0).getKey() : null;
 
         updateSources(ordered, busy);
         reload.setEnabled(!busy && !discovering);
+        extend.setEnabled(!busy);
         int message = discoveryFailed ? R.string.projection_droidspaces_failed : 0;
         if (message == 0 && ordered.isEmpty())
             message = discovering ? R.string.projection_droidspaces_loading : R.string.projection_no_source;
@@ -198,6 +242,7 @@ final class ProjectionSettings extends LinearLayout implements DisplayManager.Di
                 source.setOnClickListener(v -> {
                     selected = entry.getKey();
                     updateOutput();
+                    maybeExtendAutomatically();
                 });
                 sources.addView(source, new RadioGroup.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
             }
@@ -215,20 +260,30 @@ final class ProjectionSettings extends LinearLayout implements DisplayManager.Di
 
     private void updateOutput() {
         ProjectionController active = ProjectionController.current();
-        targets.setVisibility(active == null ? VISIBLE : GONE);
-        stop.setVisibility(active == null ? GONE : VISIBLE);
-        openController.setVisibility(active == null ? GONE : VISIBLE);
-        openController.setEnabled(active != null && active.isProjecting());
+        ExtendedDisplayController extended = ExtendedDisplayController.current();
+        boolean busy = active != null || extended != null;
+        targets.setVisibility(busy ? GONE : VISIBLE);
+        stop.setVisibility(busy ? VISIBLE : GONE);
+        stop.setText(extended == null ? R.string.projection_stop : R.string.projection_extend_stop);
+        openController.setVisibility(busy ? VISIBLE : GONE);
+        openController.setText(extended == null ? R.string.projection_open_controller
+                : R.string.projection_open_desktop);
+        openController.setEnabled((extended != null && extended.isExtending())
+                || (active != null && active.isProjecting()));
+        outputDetail.setVisibility(GONE);
         if (active != null) {
             setLabel(outputStatus, active.isProjecting()
                     ? settings.getString(R.string.projection_status_active, active.displayName())
                     : settings.getString(R.string.projection_starting));
-            outputDetail.setVisibility(GONE);
             refreshRate.update(active.projectionDisplay(), active.hardwareRefreshRate());
         } else {
-            refreshRate.update(null, 0);
-            setLabel(outputStatus, settings.getString(R.string.projection_targets));
-            updateTargets();
+            refreshRate.update(extended == null ? null : extended.display(),
+                    extended == null ? 0 : extended.hardwareRefreshRate());
+            setLabel(outputStatus, extended == null ? settings.getString(R.string.projection_targets)
+                    : extended.isExtending() ? settings.getString(R.string.projection_extend_active,
+                            extended.display().getName()) : settings.getString(R.string.projection_starting));
+            if (extended == null)
+                updateTargets();
         }
     }
 
@@ -261,24 +316,44 @@ final class ProjectionSettings extends LinearLayout implements DisplayManager.Di
 
     private void startProjection(int displayId) {
         String name = availableSources.get(selected);
-        if (name == null || ProjectionController.current() != null || SecondaryActivity.Projection.isOpening())
+        if (name == null || ProjectionController.current() != null
+                || ExtendedDisplayController.current() != null || SecondaryActivity.Projection.isOpening())
             return;
         MainActivity owner = MainActivity.windowForSocket(selected);
-        if (owner != null)
-            owner.startProjection(settings, displayId);
+        boolean extended = extend.isChecked();
+        if (owner == null)
+            SecondaryActivity.Projection.launch(settings, selected, name, displayId, extended);
+        else if (extended)
+            owner.startExtension(settings, displayId);
         else
-            SecondaryActivity.Projection.launch(settings, selected, name, displayId);
+            owner.startProjection(settings, displayId);
+    }
+
+    private void enableAutomaticExtension() {
+        ExtendedDisplayController.resetAutomaticRequest();
+        maybeExtendAutomatically();
+    }
+
+    private void maybeExtendAutomatically() {
+        if (!isAttachedToWindow() || !availableSources.containsKey(selected))
+            return;
+        MainActivity owner = MainActivity.windowForSocket(selected);
+        Display local = owner == null ? settings.getDisplay() : owner.getDisplay();
+        int id = ExtendedDisplayController.claimAutomaticDisplay(settings, local, prefs);
+        if (id != Display.INVALID_DISPLAY)
+            startProjection(id);
     }
 
     private void openController() {
-        ProjectionController active = ProjectionController.current();
-        if (active == null || !active.isProjecting())
+        ExtendedDisplayController extended = ExtendedDisplayController.current();
+        if (extended != null) {
+            if (extended.isExtending())
+                MainActivity.openDesktop(settings, extended.owner());
             return;
-        int task = active.owner().getTaskId();
-        if (settings.getTaskId() == task)
-            settings.finish();
-        else
-            settings.getSystemService(ActivityManager.class).moveTaskToFront(task, 0);
+        }
+        ProjectionController active = ProjectionController.current();
+        if (active != null && active.isProjecting())
+            MainActivity.openDesktop(settings, active.owner());
     }
 
     private static void setLabel(TextView view, String text) {
@@ -286,10 +361,21 @@ final class ProjectionSettings extends LinearLayout implements DisplayManager.Di
             view.setText(text);
     }
 
-    @Override public void onDisplayAdded(int id) { updateOutput(); }
-    @Override public void onDisplayRemoved(int id) { updateOutput(); }
+    @Override public void onDisplayAdded(int id) {
+        updateOutput();
+        maybeExtendAutomatically();
+    }
+
+    @Override public void onDisplayRemoved(int id) {
+        ExtendedDisplayController.forgetDisconnectedDisplay(id);
+        updateOutput();
+    }
+
     @Override public void onDisplayChanged(int id) {
-        if (id != Display.DEFAULT_DISPLAY && ProjectionController.current() == null)
+        if (id != Display.DEFAULT_DISPLAY && ProjectionController.current() == null
+                && ExtendedDisplayController.current() == null) {
             updateOutput();
+            maybeExtendAutomatically();
+        }
     }
 }

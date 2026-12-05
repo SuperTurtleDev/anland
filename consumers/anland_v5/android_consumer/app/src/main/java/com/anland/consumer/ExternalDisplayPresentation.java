@@ -56,12 +56,7 @@ final class ExternalDisplayPresentation extends Presentation implements SurfaceH
     }
 
     void setPreferredMode(int modeId) {
-        Window window = getWindow();
-        WindowManager.LayoutParams attrs = window.getAttributes();
-        if (attrs.preferredDisplayModeId != modeId) {
-            attrs.preferredDisplayModeId = modeId;
-            window.setAttributes(attrs);
-        }
+        ExternalDisplayRefreshRate.applyWindowMode(getWindow(), modeId);
     }
 
     @Override public void surfaceCreated(SurfaceHolder holder) {}

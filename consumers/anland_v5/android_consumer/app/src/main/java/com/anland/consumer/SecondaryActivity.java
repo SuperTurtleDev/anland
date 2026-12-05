@@ -25,13 +25,14 @@ public class SecondaryActivity extends MainActivity {
     public static final class Projection extends SecondaryActivity {
         private static final String EXTRA_LAUNCH = "projection_launch";
         private static final String EXTRA_DISPLAY = "projection_target_display";
+        private static final String EXTRA_EXTEND = "projection_extend_desktop";
         private static long pending;
         private final Runnable initialProjectionObserver = this::checkInitialProjection;
 
         static boolean isOpening() { return pending != 0; }
 
-        static void launch(Activity settings, String socket, String name, int displayId) {
-            if (isOpening() || ProjectionController.current() != null)
+        static void launch(Activity settings, String socket, String name, int displayId, boolean extend) {
+            if (isOpening() || ProjectionController.current() != null || ExtendedDisplayController.current() != null)
                 return;
             long launch = SystemClock.elapsedRealtimeNanos();
             pending = launch;
@@ -41,12 +42,14 @@ public class SecondaryActivity extends MainActivity {
                     .putExtra(EXTRA_WINDOW_NAME, name)
                     .putExtra(EXTRA_LAUNCH, launch)
                     .putExtra(EXTRA_DISPLAY, displayId)
+                    .putExtra(EXTRA_EXTEND, extend)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
             try {
                 settings.startActivity(intent, ActivityOptions.makeTaskLaunchBehind().toBundle());
             } catch (ActivityNotFoundException | SecurityException error) {
                 finishLaunch(launch);
-                Toast.makeText(settings, R.string.projection_failed, Toast.LENGTH_SHORT).show();
+                Toast.makeText(settings, extend ? R.string.projection_extend_failed
+                        : R.string.projection_failed, Toast.LENGTH_SHORT).show();
                 return;
             }
             new Handler(Looper.getMainLooper()).postDelayed(() -> finishLaunch(launch), 5000);
@@ -75,12 +78,14 @@ public class SecondaryActivity extends MainActivity {
 
         private void checkInitialProjection() {
             ProjectionController active = ProjectionController.current();
+            ExtendedDisplayController extended = ExtendedDisplayController.current();
             boolean ownsProjection = active != null && active.owner() == this;
-            if (ownsProjection && !active.isProjecting())
+            boolean ownsExtension = extended != null && extended.owner() == this;
+            if ((ownsProjection && !active.isProjecting()) || (ownsExtension && !extended.isExtending()))
                 return;
             // Once the external surface is ready, this window can be reused as a local desktop.
             ProjectionController.unobserve(initialProjectionObserver);
-            if (!ownsProjection && !isFinishing())
+            if (!ownsProjection && !ownsExtension && !isFinishing())
                 finishAndRemoveTask();
         }
 
@@ -93,7 +98,11 @@ public class SecondaryActivity extends MainActivity {
             long launch = getIntent().getLongExtra(EXTRA_LAUNCH, 0);
             if (launch == 0 || launch != pending)
                 return false;
-            owner.startProjection(this, getIntent().getIntExtra(EXTRA_DISPLAY, -1));
+            int displayId = getIntent().getIntExtra(EXTRA_DISPLAY, -1);
+            if (getIntent().getBooleanExtra(EXTRA_EXTEND, false))
+                owner.startExtension(this, displayId);
+            else
+                owner.startProjection(this, displayId);
             finishLaunch(launch);
             return true;
         }

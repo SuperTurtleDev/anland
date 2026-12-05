@@ -44,18 +44,21 @@ public final class ProjectionService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         ProjectionController controller = ProjectionController.current();
+        ExtendedDisplayController extended = ExtendedDisplayController.current();
         long requested = intent == null ? 0 : intent.getLongExtra(EXTRA_SESSION, 0);
         if (intent != null && STOP.equals(intent.getAction())) {
             if (controller != null && controller.session() == requested)
                 controller.stop();
-            else if (controller == null)
+            else if (extended != null && extended.session() == requested)
+                extended.stop();
+            else if (controller == null && extended == null)
                 stopSelf(startId);
             return START_NOT_STICKY;
         }
 
         try {
             // Promote even if the display was removed before the start was delivered.
-            Notification notification = notification(controller);
+            Notification notification = notification(controller, extended);
             if (Build.VERSION.SDK_INT >= 34)
                 startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
             else
@@ -64,20 +67,25 @@ public final class ProjectionService extends Service {
             Log.w("AnlandProjection", "Could not enter foreground", error);
             if (controller != null)
                 controller.fail(R.string.projection_failed);
+            if (extended != null)
+                extended.fail(R.string.projection_extend_failed);
             stopSelf(startId);
             return START_NOT_STICKY;
         }
-        if (controller == null) {
-            stopForeground(STOP_FOREGROUND_REMOVE);
-            stopSelf(startId);
-        } else {
+        if (controller != null) {
             session = controller.session();
             controller.showOutput(requested);
+        } else if (extended != null) {
+            session = extended.session();
+            extended.showOutput(requested);
+        } else {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf(startId);
         }
         return START_NOT_STICKY;
     }
 
-    private Notification notification(ProjectionController controller) {
+    private Notification notification(ProjectionController controller, ExtendedDisplayController extended) {
         Notification.Builder builder = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(getString(R.string.projection_title))
@@ -92,6 +100,17 @@ public final class ProjectionService extends Service {
                             PendingIntent.FLAG_IMMUTABLE))
                     .addAction(new Notification.Action.Builder(null, getString(R.string.projection_stop),
                             PendingIntent.getService(this, 0, stop, PendingIntent.FLAG_IMMUTABLE)).build());
+        } else if (extended != null) {
+            long token = extended.session();
+            Intent stop = new Intent(this, ProjectionService.class).setAction(STOP)
+                    .putExtra(EXTRA_SESSION, token).setIdentifier(Long.toString(token));
+            Intent desktop = new Intent(this, MainActivity.class)
+                    .setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            builder.setContentText(getString(R.string.projection_extend_active, extended.display().getName()))
+                    .setContentIntent(PendingIntent.getActivity(this, 0, desktop, PendingIntent.FLAG_IMMUTABLE))
+                    .addAction(new Notification.Action.Builder(null, getString(R.string.projection_extend_stop),
+                            PendingIntent.getService(this, 0, stop, PendingIntent.FLAG_IMMUTABLE)).build());
         }
         return builder.build();
     }
@@ -104,6 +123,9 @@ public final class ProjectionService extends Service {
         ProjectionController controller = ProjectionController.current();
         if (controller != null && controller.session() == session)
             controller.fail(R.string.projection_failed);
+        ExtendedDisplayController extended = ExtendedDisplayController.current();
+        if (extended != null && extended.session() == session)
+            extended.fail(R.string.projection_extend_failed);
         super.onDestroy();
     }
 }

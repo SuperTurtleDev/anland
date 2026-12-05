@@ -20,7 +20,11 @@ public final class Native {
     private long handle;
 
     public Native() {
-        handle = nativeCreate();
+        this(true);
+    }
+
+    Native(boolean primary) {
+        handle = nativeCreate(primary);
     }
 
     /** Release the native instance. Idempotent; the object is unusable afterwards. */
@@ -51,10 +55,28 @@ public final class Native {
                         hdrEnabled, hdr10Supported);
     }
     // JNI callbacks can send input while stop waits for the worker threads.
-    public void start(Surface surface, Object clipboardTarget, Object activityTarget, int bufferTurns) {
+    void start(Surface surface, Object clipboardTarget, Object activityTarget, int bufferTurns,
+               boolean retainedSurface) {
         synchronized (lifecycleLock) {
-            nativeStart(handle, surface, clipboardTarget, activityTarget, bufferTurns);
+            nativeStart(handle, surface, clipboardTarget, activityTarget, bufferTurns, retainedSurface);
         }
+    }
+
+    // The controller owns both instances and destroys this child before primary.
+    boolean startSecondary(Native primary, long epoch, int id, int serial, Surface surface, Object callback) {
+        synchronized (lifecycleLock) {
+            synchronized (primary) {
+                return nativeStartSecondary(handle, primary.handle, epoch, id, serial, surface, callback);
+            }
+        }
+    }
+
+    synchronized void displayEvent(long epoch, int action, int id, int width, int height, float hz, int announcement) {
+        nativeDisplayEvent(handle, epoch, action, id, width, height, Math.round(hz * 1000), announcement);
+    }
+
+    synchronized void displayResourcesUnavailable(long epoch, int id, int serial) {
+        nativeDisplayResourcesUnavailable(handle, epoch, id, serial);
     }
 
     public void stop() {
@@ -73,7 +95,10 @@ public final class Native {
     public synchronized void sendTouch(int action, float x, float y, int pointerId) { nativeSendTouch(handle, action, x, y, pointerId); }
     public synchronized void sendTouchFrame() { nativeSendTouchFrame(handle); }
     public synchronized void sendKey(int action, int keycode) { nativeSendKey(handle, action, keycode); }
-    public synchronized void sendMouseMotion(float x, float y, float dx, float dy) { nativeSendMouseMotion(handle, x, y, dx, dy); }
+    public synchronized void sendMouseMotion(float x, float y, float dx, float dy) { nativeSendMouseMotion(handle, x, y, dx, dy, false); }
+    synchronized void sendRelativeMouseMotion(float dx, float dy) {
+        nativeSendMouseMotion(handle, 0, 0, dx, dy, true);
+    }
     public synchronized void sendMouseButton(int button, boolean pressed) { nativeSendMouseButton(handle, button, pressed); }
     public synchronized void sendMouseScroll(int axis, float value) { nativeSendMouseScroll(handle, axis, value); }
     public synchronized void sendTabletSample(int toolId, int toolType, int capabilities, int deviceId,
@@ -93,7 +118,7 @@ public final class Native {
 
     // ---- native handle lifecycle + handle-taking entry points ----
 
-    private static native long nativeCreate();
+    private static native long nativeCreate(boolean primary);
     private static native void nativeDestroy(long handle);
     private static native void nativeSetFocused(long handle, boolean focused);
 
@@ -110,7 +135,12 @@ public final class Native {
     // activityTarget is the owning MainActivity; native calls its onFallback() when the
     // display lib drops the connection (see on_fallback in native_consumer.c).
     private static native void nativeStart(long handle, Surface surface, Object clipboardTarget,
-                                           Object activityTarget, int bufferTurns);
+                                          Object activityTarget, int bufferTurns, boolean retainedSurface);
+    private static native boolean nativeStartSecondary(long handle, long primary, long epoch, int id,
+                                                       int serial, Surface surface, Object callback);
+    private static native void nativeDisplayEvent(long handle, long epoch, int action, int id,
+                                                  int width, int height, int refresh, int announcement);
+    private static native void nativeDisplayResourcesUnavailable(long primary, long epoch, int id, int serial);
     private static native void nativeStop(long handle);
     private static native long nativeActiveTransportEpoch(long handle);
     private static native void nativeSetCustomResolution(long handle, int width, int height);
@@ -120,7 +150,7 @@ public final class Native {
     private static native void nativeSendTouch(long handle, int action, float x, float y, int pointerId);
     private static native void nativeSendTouchFrame(long handle);
     private static native void nativeSendKey(long handle, int action, int keycode);
-    private static native void nativeSendMouseMotion(long handle, float x, float y, float dx, float dy);
+    private static native void nativeSendMouseMotion(long handle, float x, float y, float dx, float dy, boolean relative);
     private static native void nativeSendMouseButton(long handle, int button, boolean pressed);
     private static native void nativeSendMouseScroll(long handle, int axis, float value);
     private static native void nativeSendTabletSample(long handle, int toolId, int toolType,

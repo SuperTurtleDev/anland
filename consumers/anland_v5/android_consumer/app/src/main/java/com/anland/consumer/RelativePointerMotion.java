@@ -1,6 +1,8 @@
 package com.anland.consumer;
 
-/** Resolves uncaptured mouse motion in controller pixels, independent of output size. */
+import android.view.MotionEvent;
+
+/** Resolves uncaptured mouse motion in view pixels, independent of output size. */
 final class RelativePointerMotion {
     interface Receiver {
         void move(float dx, float dy);
@@ -13,6 +15,18 @@ final class RelativePointerMotion {
 
     RelativePointerMotion(Receiver receiver) {
         this.receiver = receiver;
+    }
+
+    void accept(MotionEvent event) {
+        int device = event.getDeviceId();
+        for (int i = 0; i < event.getHistorySize(); i++) {
+            accept(device, event.getHistoricalX(0, i), event.getHistoricalY(0, i),
+                    event.getHistoricalAxisValue(MotionEvent.AXIS_RELATIVE_X, 0, i),
+                    event.getHistoricalAxisValue(MotionEvent.AXIS_RELATIVE_Y, 0, i));
+        }
+        accept(device, event.getX(), event.getY(),
+                event.getAxisValue(MotionEvent.AXIS_RELATIVE_X),
+                event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y));
     }
 
     void accept(int device, float x, float y, float dx, float dy) {

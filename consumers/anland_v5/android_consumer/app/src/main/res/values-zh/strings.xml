@@ -451,4 +451,10 @@
     <string name="projection_rotate">旋转 90°</string>
     <string name="projection_rotate_requires_root">旋转外接屏需要 Root 权限。</string>
     <string name="projection_rotate_failed">无法旋转外接屏。</string>
+    <string name="projection_extend_mode">扩展屏幕模式</string>
+    <string name="projection_auto_extend">自动扩展外接屏</string>
+    <string name="projection_extend_active">桌面已扩展到 %1$s</string>
+    <string name="projection_extend_stop">停止扩展</string>
+    <string name="projection_extend_failed">无法将 KWin 桌面扩展到所选显示器。</string>
+    <string name="projection_open_desktop">进入 Anland 桌面</string>
 </resources>

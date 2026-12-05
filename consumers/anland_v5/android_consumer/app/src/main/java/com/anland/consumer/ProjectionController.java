@@ -28,7 +28,6 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     static final String EXTRA_SHOW_SETTINGS = "show_projection_settings";
     private static final String TAG = "AnlandProjection";
     private static final long SURFACE_TIMEOUT_MS = 5000;
-    private static final long REFRESH_FALLBACK_DELAY_MS = 1200;
     private enum State { IDLE, STARTING, ACTIVE, STOPPING }
 
     // One external session at a time. Each Activity still owns its own local desktop.
@@ -41,8 +40,6 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final RelativePointerMotion mouse = new RelativePointerMotion(this::movePointer);
     private final Runnable surfaceTimeout = () -> fail(R.string.projection_failed);
-    private final Runnable refreshFallback = this::tryHardwareRefresh;
-    private final QualcommDisplayConfig hardware = new QualcommDisplayConfig(new SuCommand.SuRunner());
     private final ProjectionBackdropView backdrop;
     private AlertDialog controllerDialog;
     private boolean dimLocked;
@@ -57,10 +54,7 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     private int previousSoftwareTurns;
     private boolean softwareRotationUsed;
     private boolean softwareRotationPending;
-    private int preferredRefreshRate;
-    private int hardwareRefreshRate;
-    private volatile int refreshGeneration;
-    private boolean hardwareRequested;
+    private ExternalDisplayRefreshRate refreshRate;
     private long session;
     private int width;
     private int height;
@@ -88,10 +82,8 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     MainActivity owner() { return owner; }
     Display projectionDisplay() { return display; }
     boolean canUseProjectionMode(Display.Mode mode) { return owner.canUseProjectionMode(mode); }
-    int hardwareRefreshRate() { return hardwareRefreshRate; }
-    float outputRefreshRate() {
-        return hardwareRefreshRate != 0 ? hardwareRefreshRate / 1000f : display.getRefreshRate();
-    }
+    int hardwareRefreshRate() { return refreshRate.hardwareRate(); }
+    float outputRefreshRate() { return refreshRate.actualRate(); }
     long session() { return session; }
     String displayName() { return display == null ? "" : display.getName(); }
     static ProjectionController current() { return current; }
@@ -145,8 +137,12 @@ final class ProjectionController implements DisplayManager.DisplayListener,
             toast(R.string.projection_hdr_unsupported);
             return;
         }
+        ExtendedDisplayController extended = ExtendedDisplayController.current();
+        if (extended != null)
+            extended.stop();
 
-        preferredRefreshRate = refreshRate;
+        this.refreshRate = new ExternalDisplayRefreshRate(owner, display, this::canUseProjectionMode,
+                refreshRate, this::refreshChanged);
         width = 0;
         state = State.STARTING;
         session = SystemClock.elapsedRealtimeNanos();
@@ -170,7 +166,7 @@ final class ProjectionController implements DisplayManager.DisplayListener,
         }
         try {
             presentation = new ExternalDisplayPresentation(owner, display, this);
-            applyWindowRefreshRate();
+            refreshRate.setWindow(presentation::setPreferredMode);
             presentation.show();
         } catch (WindowManager.InvalidDisplayException | WindowManager.BadTokenException | SecurityException error) {
             Log.w(TAG, "Could not show external display", error);
@@ -179,79 +175,14 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     }
 
     void setPreferredRefreshRate(int rate) {
-        preferredRefreshRate = rate;
-        applyWindowRefreshRate();
-        if (rate == 0) {
-            restoreHardwareRefresh();
-            if (isProjecting())
-                transport.setRefreshRate(outputRefreshRate());
-        } else {
-            scheduleHardwareRefresh();
-        }
+        refreshRate.setPreferredRate(rate);
+    }
+
+    private void refreshChanged() {
+        if (isProjecting())
+            transport.setRefreshRate(outputRefreshRate());
         updateBackdrop();
         changed();
-    }
-
-    private void applyWindowRefreshRate() {
-        if (presentation != null && display.isValid()) {
-            int modeId = preferredRefreshRate == 0 ? 0 : ProjectionRefreshRate
-                    .modeIds(display, this::canUseProjectionMode).getOrDefault(preferredRefreshRate, 0);
-            presentation.setPreferredMode(modeId);
-        }
-    }
-
-    private void scheduleHardwareRefresh() {
-        refreshGeneration++;
-        handler.removeCallbacks(refreshFallback);
-        if (isRequested() && width > 0 && preferredRefreshRate > 0
-                && Build.VERSION.SDK_INT >= 34 && owner.allowsProjectionRoot()
-                && ("QTI".equalsIgnoreCase(Build.SOC_MANUFACTURER)
-                    || "Qualcomm".equalsIgnoreCase(Build.SOC_MANUFACTURER)))
-            handler.postDelayed(refreshFallback, REFRESH_FALLBACK_DELAY_MS);
-    }
-
-    private void tryHardwareRefresh() {
-        int rate = preferredRefreshRate;
-        if (!isRequested() || !display.isValid() || !owner.allowsProjectionRoot()
-                || !ProjectionRefreshRate.modeIds(display, this::canUseProjectionMode).containsKey(rate))
-            return;
-        Display.Mode mode = display.getMode();
-        if (hardwareRefreshRate == 0 && ProjectionRefreshRate.millihertz(mode) == rate)
-            return;
-        int id = display.getDisplayId();
-        int generation = refreshGeneration;
-        hardwareRequested = true;
-        QualcommDisplayConfig.WORKER.execute(() -> {
-            if (generation != refreshGeneration)
-                return;
-            boolean applied = hardware.switchMode(id, mode.getPhysicalWidth(), mode.getPhysicalHeight(),
-                    rate, () -> generation == refreshGeneration);
-            handler.post(() -> {
-                if (generation != refreshGeneration)
-                    return;
-                if (applied) {
-                    hardwareRefreshRate = rate;
-                    Log.i(TAG, "External display " + id + " hardware refresh: " + rate + " mHz");
-                    if (isProjecting())
-                        transport.setRefreshRate(outputRefreshRate());
-                    updateBackdrop();
-                    changed();
-                } else {
-                    Log.w(TAG, "External display " + id + " rejected hardware refresh: " + rate + " mHz");
-                    toast(R.string.projection_hardware_refresh_failed);
-                }
-            });
-        });
-    }
-
-    private void restoreHardwareRefresh() {
-        refreshGeneration++;
-        handler.removeCallbacks(refreshFallback);
-        hardwareRefreshRate = 0;
-        if (hardwareRequested) {
-            hardwareRequested = false;
-            QualcommDisplayConfig.WORKER.execute(hardware::restore);
-        }
     }
 
     @Override public void onOutputChanged(ExternalDisplayPresentation source, Surface surface, int w, int h) {
@@ -294,8 +225,7 @@ final class ProjectionController implements DisplayManager.DisplayListener,
         owner.useProjectionSurface(outputSurface, display, w, h, bufferTurns);
         updateBackdrop();
         owner.applyHudVisibility();
-        if (initial)
-            scheduleHardwareRefresh();
+        refreshRate.outputReady();
         changed();
     }
 
@@ -319,15 +249,7 @@ final class ProjectionController implements DisplayManager.DisplayListener,
             fail(R.string.projection_disconnected);
     }
 
-    void acceptMouse(MotionEvent event) {
-        for (int i = 0; i < event.getHistorySize(); i++) {
-            mouse.accept(event.getDeviceId(), event.getHistoricalX(0, i), event.getHistoricalY(0, i),
-                    event.getHistoricalAxisValue(MotionEvent.AXIS_RELATIVE_X, 0, i),
-                    event.getHistoricalAxisValue(MotionEvent.AXIS_RELATIVE_Y, 0, i));
-        }
-        mouse.accept(event.getDeviceId(), event.getX(), event.getY(),
-                event.getAxisValue(MotionEvent.AXIS_RELATIVE_X), event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y));
-    }
+    void acceptMouse(MotionEvent event) { mouse.accept(event); }
 
     void resetMouse() { mouse.reset(); }
 
@@ -477,7 +399,8 @@ final class ProjectionController implements DisplayManager.DisplayListener,
         boolean hadOutput = isProjecting();
         state = State.STOPPING;
         handler.removeCallbacks(surfaceTimeout);
-        restoreHardwareRefresh();
+        refreshRate.close();
+        refreshRate = null;
         dismissControllerDialog();
         setDimLocked(false);
         owner.cancelProjectionTabletInput();
@@ -534,11 +457,7 @@ final class ProjectionController implements DisplayManager.DisplayListener,
                 fail(R.string.projection_hdr_unsupported);
                 return;
             }
-            applyWindowRefreshRate();
-            if (isProjecting())
-                transport.setRefreshRate(outputRefreshRate());
-            updateBackdrop();
-            changed();
+            refreshRate.displayChanged();
         }
     }
 }

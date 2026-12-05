@@ -467,4 +467,10 @@
     <string name="projection_rotate">Rotate 90°</string>
     <string name="projection_rotate_requires_root">External display rotation requires root access.</string>
     <string name="projection_rotate_failed">Could not rotate the external display.</string>
+    <string name="projection_extend_mode">Extended desktop mode</string>
+    <string name="projection_auto_extend">Automatically extend to an external display</string>
+    <string name="projection_extend_active">Desktop extended to %1$s</string>
+    <string name="projection_extend_stop">Stop extending</string>
+    <string name="projection_extend_failed">Could not extend the KWin desktop to the selected display.</string>
+    <string name="projection_open_desktop">Open Anland desktop</string>
 </resources>

@@ -72,6 +72,12 @@ static void on_fallback(void *userdata);
 
 static void on_exit_fallback(void *userdata);
 struct consumer_state {
+    bool is_primary;
+    struct consumer_state *direct_parent; /* UI joins this child before destroying the parent */
+    jlong direct_epoch;
+    uint32_t direct_id, direct_serial;
+    bool direct_sent;
+
     pthread_mutex_t window_lock;
     pthread_mutex_t ctx_lock; /* publication and interrupt, never held over a join */
     /* Serialises the producer input stream; tablet frames hold it across their
@@ -99,6 +105,7 @@ struct consumer_state {
     int screen_h;
     uint32_t pixel_format;
     int buffer_turns;
+    bool retained_surface;
     bool active_hdr_enabled; /* render-thread-owned snapshot, never a live toggle */
 
     // Latest display refresh rate (milli-Hz) reported from Java. Read on
@@ -515,6 +522,10 @@ static void *event_thread_func(void *arg)
     }
 
     jmethodID set_clip = callback_method(env, s->clipboard_obj, "nativeSetClipboardText", "(J[B)V");
+    jmethodID display_capability = callback_method(env, s->activity_obj,
+                                                   "nativeExtendedDisplayAvailable", "(J)V");
+    jmethodID display_request = callback_method(env, s->activity_obj,
+                                                "nativeExtendedDisplayRequest", "(JIII)V");
     jmethodID set_var = callback_method(env, s->activity_obj, "nativeSetConsumerVar", "(II)V");
     display_ctx *ctx = s->ctx;
     jlong epoch = (jlong)s->transport_epoch;
@@ -533,7 +544,17 @@ static void *event_thread_func(void *arg)
             /* Producer is asking for a service's fds (e.g. camera). The display lib
              * matches the type against the registered services and sends the
              * pre-created fds back over SCM_RIGHTS. */
-            handle_resource_request(ctx, &ev);
+            if (ev.resources_request.type == SERVICE_TYPE_DISPLAY) {
+                if (display_request) {
+                    (*env)->CallVoidMethod(env, s->activity_obj, display_request, epoch,
+                                           (jint)ev.resources_request.args[0],
+                                           (jint)ev.resources_request.args[1],
+                                           (jint)ev.resources_request.args[2]);
+                    clear_jni_exception(env);
+                }
+            } else {
+                handle_resource_request(ctx, &ev);
+            }
         } else if (ev.type == OUTPUT_TYPE_CLIPBOARD && ev.clipboard.size > 0) {
             uint32_t size = ev.clipboard.size;
             char *buf = set_clip && size <= INT32_MAX ? malloc(size) : NULL;
@@ -558,7 +579,13 @@ static void *event_thread_func(void *arg)
             /* Producer asserts a transient runtime override. CONSUMER_VAR_CAPTURE_MOUSE
              * forces pointer capture on for Wayland pointer lock (games); 0 releases.
              * Forwarded to MainActivity, which marshals to the UI thread. */
-            if (set_var) {
+            if (ev.set_consumer_var.var == CONSUMER_VAR_EXTENDED_DISPLAY) {
+                if (display_capability) {
+                    (*env)->CallVoidMethod(env, s->activity_obj, display_capability,
+                                           ev.set_consumer_var.value ? epoch : (jlong)0);
+                    clear_jni_exception(env);
+                }
+            } else if (set_var) {
                 (*env)->CallVoidMethod(env, s->activity_obj, set_var,
                                        (jint)ev.set_consumer_var.var, (jint)ev.set_consumer_var.value);
                 clear_jni_exception(env);
@@ -1056,6 +1083,42 @@ static void close_connection(struct consumer_state *s)
     cleanup_dmabufs(s);
 }
 
+static bool send_secondary_resources(struct consumer_state *parent, jlong epoch,
+                                     uint32_t id, uint32_t serial, const int *fds)
+{
+    pthread_mutex_lock(&parent->input_lock);
+    bool sent = parent->transport_active && (jlong)parent->transport_epoch == epoch &&
+        get_data_fd(parent->ctx) >= 0 && send_display_resources(parent->ctx, id, serial, fds) == 0;
+    pthread_mutex_unlock(&parent->input_lock);
+    return sent;
+}
+
+static int connect_secondary(struct consumer_state *s)
+{
+    pacing_reset(s);
+    int peers[DISPLAY_DIRECT_FDS];
+    display_ctx *ctx;
+    if (create_display_ctx_direct(&ctx, peers) < 0)
+        return -1;
+
+    bool sent = push_dmabufs(ctx, s->dmabuf_fds, s->dmabuf_infos, s->buf_count) == 0 &&
+        s->running && send_secondary_resources(s->direct_parent, s->direct_epoch,
+                                              s->direct_id, s->direct_serial, peers);
+    for (int i = 0; i < DISPLAY_DIRECT_FDS; ++i)
+        close(peers[i]);
+
+    pthread_mutex_lock(&s->input_lock);
+    pthread_mutex_lock(&s->ctx_lock);
+    s->direct_sent = sent;
+    if (sent && s->running)
+        s->ctx = ctx;
+    else
+        disconnect(ctx);
+    pthread_mutex_unlock(&s->ctx_lock);
+    pthread_mutex_unlock(&s->input_lock);
+    return sent && s->running ? 0 : -1;
+}
+
 static int do_connect(struct consumer_state *s)
 {
     close_connection(s);
@@ -1149,6 +1212,11 @@ static int do_connect(struct consumer_state *s)
         total = MAX_COLLECT_BUFS;
 
     int count_rc = api.setBufferCount(win, total);
+    if (count_rc == 0 && s->retained_surface) {
+        /* Without a visible TextureView, the asynchronous queue can keep
+         * cycling the first two allocated slots. Allocate the pool up front. */
+        ANativeWindow_tryAllocateBuffers(win);
+    }
     pthread_mutex_unlock(&s->window_lock);
     if (count_rc != 0) {
         LOGE("setBufferCount failed");
@@ -1158,6 +1226,9 @@ static int do_connect(struct consumer_state *s)
     s->buf_count = total;
     if (collect_dmabufs(s) < 0)
         return hdr_enabled ? reject_display(s, 2) : -1;
+
+    if (s->direct_parent)
+        return connect_secondary(s);
 
     LOGI("connecting to %s (%dx%d, %d bufs, root=%d format=%u HDR=%d)", sock,
          s->screen_w, s->screen_h, s->buf_count, use_root,
@@ -1286,6 +1357,8 @@ static void *render_thread_func(void *arg)
             if (rc == CONNECT_DISPLAY_REJECTED)
                 break;
             if (rc < 0) {
+                if (s->direct_parent)
+                    break;
                 wait_for_render_fd(s, -1, 500);
                 continue;
             }
@@ -1307,6 +1380,8 @@ static void *render_thread_func(void *arg)
                 reject_display(s, 2);
                 break;
             }
+            if (s->direct_parent)
+                break;
             wait_for_render_fd(s, -1, 16);
             continue;
         }
@@ -1347,6 +1422,10 @@ static void *render_thread_func(void *arg)
                 reject_display(s, 2);
                 break;
             }
+            if (s->direct_parent) {
+                submit_surface_buffer(s, anb, -1, false);
+                break;
+            }
             queue_surface_buffer(s, anb, -1, -1, 0);
             wait_for_render_fd(s, -1, 16);
             continue;
@@ -1363,6 +1442,8 @@ static void *render_thread_func(void *arg)
         if (sel < 0) {
             reconnect = true;
             submit_surface_buffer(s, anb, -1, false);
+            if (s->direct_parent)
+                break;
             wait_for_render_fd(s, -1, 16);
             continue;
         }
@@ -1381,18 +1462,42 @@ static void *render_thread_func(void *arg)
         }
         if (rendered < 0 || !s->running) {
             submit_surface_buffer(s, anb, rfence, false);
+            if (s->direct_parent)
+                break;
             continue;
         }
         int queue_rc = queue_surface_buffer(s, anb, rfence, idx, completion_ns);
         if (rendered == 0)
             wait_for_render_fd(s, -1, 16);
-        if (queue_rc != 0 && s->active_hdr_enabled) {
-            reject_display(s, 2);
-            break;
+        if (queue_rc != 0) {
+            if (s->active_hdr_enabled) {
+                reject_display(s, 2);
+                break;
+            }
+            if (s->direct_parent)
+                break;
         }
         TracyCFrameMark;
     }
 
+    if (s->direct_parent) {
+        // Close the secondary sockets while the Java host still owns its Surface.
+        close_connection(s);
+        if (s->running) {
+            if (!s->direct_sent)
+                send_secondary_resources(s->direct_parent, s->direct_epoch,
+                                         s->direct_id, s->direct_serial, NULL);
+            JNIEnv *env = NULL;
+            if ((*g_jvm)->AttachCurrentThread(g_jvm, &env, NULL) == JNI_OK) {
+                jmethodID method = callback_method(env, s->activity_obj, "onFallback", "()V");
+                if (method) {
+                    (*env)->CallVoidMethod(env, s->activity_obj, method);
+                    clear_jni_exception(env);
+                }
+                (*g_jvm)->DetachCurrentThread(g_jvm);
+            }
+        }
+    }
     LOGI("render thread stopped");
     return NULL;
 }
@@ -1460,7 +1565,7 @@ static void copy_jstring(JNIEnv *env, jstring js, char *dst, size_t dstsz)
 #define STATE(h) ((struct consumer_state *)(uintptr_t)(h))
 
 JNIEXPORT jlong JNICALL
-Java_com_anland_consumer_Native_nativeCreate(JNIEnv *env, jclass clazz)
+Java_com_anland_consumer_Native_nativeCreate(JNIEnv *env, jclass clazz, jboolean primary)
 {
     (void)env; (void)clazz;
     struct consumer_state *s = calloc(1, sizeof(*s));
@@ -1485,7 +1590,9 @@ Java_com_anland_consumer_Native_nativeCreate(JNIEnv *env, jclass clazz)
         s->dmabuf_fds[i] = -1;
     strncpy(s->cfg_socket_path, "/data/local/tmp/display_daemon.sock",
             sizeof(s->cfg_socket_path) - 1);
-    s->audio = audio_create();
+    s->is_primary = (primary == JNI_TRUE);
+    if (s->is_primary)
+        s->audio = audio_create();
     LOGI("instance %p created", (void *)s);
     return (jlong)(uintptr_t)s;
 }
@@ -1499,7 +1606,8 @@ Java_com_anland_consumer_Native_nativeDestroy(JNIEnv *env, jclass clazz, jlong h
 
     stop_pipeline(env, s);
     audio_destroy(s->audio);
-    camera_release_client(s);
+    if (s->is_primary)
+        camera_release_client(s);
     close(s->render_stop_fd);
     pthread_mutex_destroy(&s->cfg_lock);
     pthread_mutex_destroy(&s->input_lock);
@@ -1517,7 +1625,7 @@ Java_com_anland_consumer_Native_nativeSetFocused(
 {
     (void)env; (void)clazz;
     struct consumer_state *s = STATE(handle);
-    if (s && focused)
+    if (s && s->is_primary && focused)
         camera_set_focus(s);
 }
 
@@ -1625,14 +1733,12 @@ Java_com_anland_consumer_Native_nativeSetScreenSize(
     pthread_mutex_unlock(&s->cfg_lock);
 }
 
-JNIEXPORT void JNICALL
-Java_com_anland_consumer_Native_nativeStart(
-    JNIEnv *env, jclass clazz, jlong handle, jobject surface, jobject clipboardTarget,
-    jobject activityTarget, jint bufferTurns)
+static bool start_pipeline(JNIEnv *env, struct consumer_state *s, jobject surface,
+                           jobject clipboardTarget, jobject activityTarget, jint bufferTurns,
+                           bool retainedSurface)
 {
-    struct consumer_state *s = STATE(handle);
     if (!s)
-        return;
+        return false;
 
     pthread_mutex_lock(&s->cfg_lock);
     bool hdr_enabled = s->cfg_hdr_enabled;
@@ -1640,12 +1746,13 @@ Java_com_anland_consumer_Native_nativeStart(
 
     stop_pipeline(env, s);
     s->buffer_turns = bufferTurns;
+    s->retained_surface = retainedSurface;
     pthread_once(&api_once, load_window_api);
     if (api_status < 0) {
         LOGE("failed to load ANativeWindow hidden API");
         if (hdr_enabled)
             call_display_error(env, activityTarget, 2);
-        return;
+        return false;
     }
 
     if (surface)
@@ -1672,13 +1779,71 @@ Java_com_anland_consumer_Native_nativeStart(
         goto fail;
     s->render_joinable = true;
     audio_start(s->audio);
-    return;
+    return true;
 
 fail:
     LOGE("failed to start native display pipeline");
     stop_pipeline(env, s);
     if (hdr_enabled)
         call_display_error(env, activityTarget, 2);
+    return false;
+}
+
+JNIEXPORT void JNICALL
+Java_com_anland_consumer_Native_nativeStart(
+    JNIEnv *env, jclass clazz, jlong handle, jobject surface, jobject clipboardTarget,
+    jobject activityTarget, jint bufferTurns, jboolean retainedSurface)
+{
+    start_pipeline(env, STATE(handle), surface, clipboardTarget, activityTarget, bufferTurns,
+                   retainedSurface == JNI_TRUE);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_anland_consumer_Native_nativeStartSecondary(
+    JNIEnv *env, jclass clazz, jlong handle, jlong parent, jlong epoch,
+    jint id, jint serial, jobject surface, jobject callback)
+{
+    struct consumer_state *s = STATE(handle);
+    if (!s || !parent)
+        return JNI_FALSE;
+    stop_pipeline(env, s);
+    s->direct_parent = STATE(parent);
+    s->direct_epoch = epoch;
+    s->direct_id = (uint32_t)id;
+    s->direct_serial = (uint32_t)serial;
+    s->direct_sent = false;
+    return start_pipeline(env, s, surface, NULL, callback, -1, false) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_anland_consumer_Native_nativeDisplayResourcesUnavailable(
+    JNIEnv *env, jclass clazz, jlong parent, jlong epoch, jint id, jint serial)
+{
+    if (parent)
+        send_secondary_resources(STATE(parent), epoch, (uint32_t)id, (uint32_t)serial, NULL);
+}
+
+JNIEXPORT void JNICALL
+Java_com_anland_consumer_Native_nativeDisplayEvent(
+    JNIEnv *env, jclass clazz, jlong handle, jlong epoch, jint action, jint id,
+    jint width, jint height, jint refresh, jint announcement)
+{
+    struct consumer_state *s = STATE(handle);
+    if (!s || width < 0 || height < 0 || width > UINT16_MAX || height > UINT16_MAX || refresh < 0)
+        return;
+    const struct InputEvent event = {
+        .type = INPUT_TYPE_DISPLAY_EVENT,
+        .display_event = {
+            .id = (uint32_t)id, .refresh_mhz = (uint32_t)refresh,
+            .width = (uint16_t)width, .height = (uint16_t)height,
+            .action = (uint8_t)action, .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
+            .announcement = (uint16_t)announcement,
+        },
+    };
+    pthread_mutex_lock(&s->input_lock);
+    if (s->transport_active && (jlong)s->transport_epoch == epoch && s->ctx)
+        push_input_event(s->ctx, &event);
+    pthread_mutex_unlock(&s->input_lock);
 }
 
 JNIEXPORT void JNICALL
@@ -1760,7 +1925,8 @@ Java_com_anland_consumer_Native_nativeSendKey(
 
 JNIEXPORT void JNICALL
 Java_com_anland_consumer_Native_nativeSendMouseMotion(
-    JNIEnv *env, jclass clazz, jlong handle, jfloat x, jfloat y, jfloat dx, jfloat dy)
+    JNIEnv *env, jclass clazz, jlong handle, jfloat x, jfloat y, jfloat dx, jfloat dy,
+    jboolean relative)
 {
     struct consumer_state *s = STATE(handle);
     if (!s)
@@ -1772,17 +1938,17 @@ Java_com_anland_consumer_Native_nativeSendMouseMotion(
         return;
     }
 
-    if (dx == 0.0f && dy == 0.0f && s->motion_has_last) {
+    if (!relative && dx == 0.0f && dy == 0.0f && s->motion_has_last) {
         dx = x - s->motion_last_x;
         dy = y - s->motion_last_y;
     }
 
     s->motion_last_x = x;
     s->motion_last_y = y;
-    s->motion_has_last = true;
+    s->motion_has_last = !relative;
 
     struct InputEvent ev = {
-        .type = INPUT_TYPE_POINTER_MOTION,
+        .type = relative ? INPUT_TYPE_POINTER_RELATIVE : INPUT_TYPE_POINTER_MOTION,
         .pointer_motion = { .x = x, .y = y, .dx = dx, .dy = dy },
     };
     push_input_event(s->ctx, &ev);
