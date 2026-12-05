@@ -10,11 +10,13 @@ import android.graphics.RectF;
 import android.view.View;
 import android.widget.FrameLayout;
 
+import java.util.function.Function;
+
 /**
  * A container widget that keeps several keys together so they can be moved,
  * snapped and duplicated as a single unit.
  *
- * The children are ordinary {@link HudFreeformButtonView}s. They are arranged
+ * Child widgets are arranged
  * automatically in a centred grid inside the group's content box, so the user
  * never has to position them by hand: dropping a key on the group is enough.
  * Because they are real child views, dragging the group drags everything with
@@ -28,19 +30,18 @@ public final class HudGroupView extends FrameLayout {
     private static final int EMPTY_MIN_HEIGHT_DP = 48;
 
     private final HudButton mModel;
-    private final HudFreeformButtonView.ButtonActionListener mListener;
     private final Paint mFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mHintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF mRect = new RectF();
-    private boolean mInEditMode = false;
+    private final boolean mInEditMode;
     private boolean mDropTarget = false;
+    private boolean mDimLocked;
 
-    public HudGroupView(Context context, HudButton model,
-                        HudFreeformButtonView.ButtonActionListener listener) {
+    HudGroupView(Context context, HudButton model, Function<HudButton, View> createChild, boolean editMode) {
         super(context);
         this.mModel = model;
-        this.mListener = listener;
+        this.mInEditMode = editMode;
         setClipChildren(false);
         setClipToPadding(false);
         mFillPaint.setStyle(Paint.Style.FILL);
@@ -48,21 +49,11 @@ public final class HudGroupView extends FrameLayout {
         mBorderPaint.setPathEffect(new DashPathEffect(new float[]{dp(6), dp(4)}, 0));
         mHintPaint.setTextAlign(Paint.Align.CENTER);
         setWillNotDraw(false);
-        buildChildren();
+        buildChildren(createChild);
     }
 
     public HudButton getModel() {
         return mModel;
-    }
-
-    public void setInEditMode(boolean editMode) {
-        mInEditMode = editMode;
-        for (int i = 0; i < getChildCount(); i++) {
-            View child = getChildAt(i);
-            if (child instanceof HudFreeformButtonView)
-                ((HudFreeformButtonView) child).setInEditMode(editMode);
-        }
-        invalidate();
     }
 
     /** Highlight the container while a key is dragged over it. */
@@ -72,16 +63,24 @@ public final class HudGroupView extends FrameLayout {
         invalidate();
     }
 
-    private void buildChildren() {
-        removeAllViews();
+    private void buildChildren(Function<HudButton, View> createChild) {
         float density = getResources().getDisplayMetrics().density;
         for (HudButton child : mModel.children) {
-            HudFreeformButtonView view = new HudFreeformButtonView(getContext(), child, mListener);
-            view.setInEditMode(mInEditMode);
+            View view = createChild.apply(child);
             int w = Math.max(1, Math.round(child.widthDp * density));
             int h = Math.max(1, Math.round(child.heightDp * density));
             addView(view, new FrameLayout.LayoutParams(w, h));
         }
+    }
+
+    boolean applyProjectionVisibility(boolean projecting, boolean locked, Runnable unlock) {
+        mDimLocked = locked;
+        boolean anyVisible = false;
+        for (int i = 0; i < getChildCount(); i++) {
+            anyVisible |= HudOverlayView.applyProjectionVisibility(getChildAt(i), mModel.children.get(i),
+                    projecting, locked, unlock);
+        }
+        return anyVisible || (!locked && getChildCount() == 0);
     }
 
     private int dp(float value) {
@@ -96,14 +95,14 @@ public final class HudGroupView extends FrameLayout {
     private int cellWidth() {
         int max = 0;
         for (int i = 0; i < getChildCount(); i++)
-            max = Math.max(max, getChildAt(i).getMeasuredWidth());
+            max = Math.max(max, getChildAt(i).getLayoutParams().width);
         return max;
     }
 
     private int cellHeight() {
         int max = 0;
         for (int i = 0; i < getChildCount(); i++)
-            max = Math.max(max, getChildAt(i).getMeasuredHeight());
+            max = Math.max(max, getChildAt(i).getLayoutParams().height);
         return max;
     }
 
@@ -181,6 +180,7 @@ public final class HudGroupView extends FrameLayout {
 
         for (int i = 0; i < count; i++) {
             View child = getChildAt(i);
+            if (child.getVisibility() == GONE) continue;
             int row = i / cols;
             int col = i % cols;
             int cellLeft = originX + col * (cellW + gap);
@@ -196,6 +196,7 @@ public final class HudGroupView extends FrameLayout {
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
+        if (mDimLocked) return;
         // A faint container wash makes the group readable while editing without
         // hiding the desktop behind it.
         float corner = mModel.cornerRadiusDp * getResources().getDisplayMetrics().density;
@@ -219,6 +220,7 @@ public final class HudGroupView extends FrameLayout {
     @Override
     protected void dispatchDraw(Canvas canvas) {
         super.dispatchDraw(canvas);
+        if (mDimLocked) return;
         // Border goes on top of the keys so the container stays readable even
         // when the children cover its whole surface.
         float density = getResources().getDisplayMetrics().density;

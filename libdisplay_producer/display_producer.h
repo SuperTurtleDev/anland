@@ -32,6 +32,14 @@ void disconnect(display_ctx *ctx);
  * may be zero until try_exit_fallback observes the consumer. No fake mode.
  * Partial screen/pickup/pool records survive arbitrarily delayed consumers. */
 int connect_to_deamon_deferred(display_ctx **out, const char *socket_path);
+/* Takes all four fds even on failure. try_exit_fallback() receives the pool
+ * without blocking; EAGAIN means more bytes are needed. A lost direct channel
+ * is terminal and its context must be destroyed. */
+int display_ctx_from_fds(display_ctx **out, const int fds[DISPLAY_DIRECT_FDS],
+                         const struct screen_info *info);
+/* Local end of a direct secondary context's fence socketpair (for EOF/hangup
+ * watching in an event loop), or -1 on primary/closed contexts. */
+int get_direct_fence_fd(display_ctx *ctx);
 
 /* Geometry starts with HELLO; refresh also tracks valid DISPLAY_REFRESH events
  * delivered by poll_input_event(). A zero initial rate is pending, not 60 Hz. */

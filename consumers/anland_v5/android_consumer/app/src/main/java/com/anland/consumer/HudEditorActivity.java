@@ -34,17 +34,19 @@ import com.anland.consumer.theme.M3;
  * temporarily starting the Anland desktop and placing the editor over it.
  */
 public final class HudEditorActivity extends Activity {
+    static final String EXTRA_EDIT_PROJECTION = "edit_projection";
+    private static final String STATE_LAYER = "hud_editor_layer";
     private static final String PREFS_NAME = "anland_settings";
 
     private HudOverlayView mHudOverlay;
 
-    // The floating keyboard is the other half of the layout: it shares the
-    // screen with the HUD, so both are edited here and only one is shown at a
-    // time (they are mutually exclusive at runtime as well).
+    private ProjectionBackdropView mProjectionPreview;
     private VirtualKeyboardView mKeyboard;
-    private View mLayerButton;
+    private View mKeyboardLayerButton;
+    private View mProjectionLayerButton;
     private View mKeyboardSettingsButton;
-    private boolean mKeyboardLayer = false;
+    /** The keyboard-wings dialog outlives its builder, so it has to be tracked. */
+    private AlertDialog mWingsDialog;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -55,6 +57,15 @@ public final class HudEditorActivity extends Activity {
         root.setBackgroundColor(Color.BLACK);
         root.setClipChildren(false);
         root.setClipToPadding(false);
+
+        mProjectionPreview = new ProjectionBackdropView(this, true);
+        mProjectionPreview.setVisibility(View.GONE);
+        root.addView(mProjectionPreview, new FrameLayout.LayoutParams(-1, -1));
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            mProjectionPreview.applySystemInsets(insets);
+            if (mHudOverlay != null) mHudOverlay.applySystemInsets(insets);
+            return v.onApplyWindowInsets(insets);
+        });
 
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         mHudOverlay = new HudOverlayView(this, prefs, new HudOverlayView.HudHost() {
@@ -95,6 +106,12 @@ public final class HudEditorActivity extends Activity {
         setContentView(root);
         hideSystemBars();
 
+        int initialLayer = savedInstanceState != null
+                ? savedInstanceState.getInt(STATE_LAYER, HudOverlayView.LAYER_HUD)
+                : getIntent().getBooleanExtra(EXTRA_EDIT_PROJECTION, false)
+                        ? HudOverlayView.LAYER_PROJECTION : HudOverlayView.LAYER_HUD;
+        setLayer(initialLayer);
+
         // Enter edit mode only after the view is attached. This keeps the
         // editor toolbar and the first-use notice on the standalone canvas.
         mHudOverlay.post(() -> {
@@ -102,10 +119,12 @@ public final class HudEditorActivity extends Activity {
                 mHudOverlay.setEditMode(true);
                 // The layer switch lives in the editor toolbar so it stays
                 // reachable while the HUD widgets themselves are hidden.
-                mLayerButton = mHudOverlay.addToolbarButton(
-                        getString(R.string.keyboard_layer_to_keyboard),
-                        mKeyboardLayer ? HudVectorIcons.ICON_KEYBOARD_OFF : HudVectorIcons.ICON_KEYBOARD,
-                        () -> setKeyboardLayer(!mKeyboardLayer));
+                mKeyboardLayerButton = mHudOverlay.addToolbarButton(
+                        getString(R.string.keyboard_layer_to_keyboard), HudVectorIcons.ICON_KEYBOARD,
+                        () -> toggleLayer(HudOverlayView.LAYER_KEYBOARD));
+                mProjectionLayerButton = mHudOverlay.addToolbarButton(
+                        getString(R.string.hud_projection_layer), HudVectorIcons.ICON_MONITOR,
+                        () -> toggleLayer(HudOverlayView.LAYER_PROJECTION));
                 mKeyboardSettingsButton = mHudOverlay.addToolbarButton(
                         getString(R.string.keyboard_layer_settings),
                         HudVectorIcons.ICON_SETTINGS,
@@ -116,35 +135,62 @@ public final class HudEditorActivity extends Activity {
     }
 
     private void updateLayerBar() {
-        if (mLayerButton != null && mHudOverlay != null) {
-            mHudOverlay.updateToolbarButtonIcon(mLayerButton,
-                    mKeyboardLayer ? HudVectorIcons.ICON_KEYBOARD_OFF : HudVectorIcons.ICON_KEYBOARD,
-                    getString(mKeyboardLayer ? R.string.keyboard_layer_to_hud : R.string.keyboard_layer_to_keyboard));
+        boolean keyboard = mHudOverlay.getLayer() == HudOverlayView.LAYER_KEYBOARD;
+        boolean projection = mHudOverlay.getLayer() == HudOverlayView.LAYER_PROJECTION;
+        if (mKeyboardLayerButton != null) {
+            mHudOverlay.updateToolbarButtonIcon(mKeyboardLayerButton,
+                    keyboard ? HudVectorIcons.ICON_KEYBOARD_OFF : HudVectorIcons.ICON_KEYBOARD,
+                    getString(keyboard ? R.string.keyboard_layer_to_hud : R.string.keyboard_layer_to_keyboard));
+            mKeyboardLayerButton.setActivated(keyboard);
         }
-        if (mKeyboardSettingsButton != null) {
-            mKeyboardSettingsButton.setVisibility(mKeyboardLayer ? View.VISIBLE : View.GONE);
+        if (mProjectionLayerButton != null) {
+            mHudOverlay.updateToolbarButtonIcon(mProjectionLayerButton, HudVectorIcons.ICON_MONITOR,
+                    getString(projection ? R.string.hud_projection_layer_to_hud : R.string.hud_projection_layer));
+            mProjectionLayerButton.setActivated(projection);
         }
+        if (mKeyboardSettingsButton != null)
+            mKeyboardSettingsButton.setVisibility(keyboard ? View.VISIBLE : View.GONE);
     }
 
-    /**
-     * Show exactly one floating layer. This mirrors the runtime rule that the
-     * keyboard and the HUD are never visible together.
-     */
-    private void setKeyboardLayer(boolean keyboardLayer) {
-        mKeyboardLayer = keyboardLayer;
-        if (mKeyboard == null) return;
-        if (keyboardLayer) {
-            // The keyboard owns a second HUD layer: same widgets, own layout.
-            mHudOverlay.setLayer(HudOverlayView.LAYER_KEYBOARD);
+    private void toggleLayer(int layer) {
+        setLayer(mHudOverlay.getLayer() == layer ? HudOverlayView.LAYER_HUD : layer);
+    }
+
+    private void setLayer(int layer) {
+        mHudOverlay.setLayer(layer);
+        mProjectionPreview.setVisibility(layer == HudOverlayView.LAYER_PROJECTION ? View.VISIBLE : View.GONE);
+        if (layer == HudOverlayView.LAYER_KEYBOARD) {
             mKeyboard.setVisibility(View.VISIBLE);
             mKeyboard.refreshKeyboardPreferences();
             positionKeyboard();
         } else {
             mKeyboard.setVisibility(View.GONE);
-            mHudOverlay.setLayer(HudOverlayView.LAYER_HUD);
-            mHudOverlay.rebuildActiveLayout();
         }
         updateLayerBar();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt(STATE_LAYER, mHudOverlay.getLayer());
+    }
+
+    @Override protected void onDestroy() {
+        // The settings dialog holds this Activity as its context; leaving it up leaks
+        // the window once the editor is gone.
+        dismissWingsDialog();
+        super.onDestroy();
+    }
+
+    private void dismissWingsDialog() {
+        AlertDialog dialog = mWingsDialog;
+        mWingsDialog = null;
+        if (dialog == null)
+            return;
+        try {
+            dialog.dismiss();
+        } catch (IllegalArgumentException | IllegalStateException error) {
+            // The window manager already dropped the dialog's window.
+        }
     }
 
     /**
@@ -197,6 +243,10 @@ public final class HudEditorActivity extends Activity {
      * platform's light default widgets.
      */
     private void showKeyboardSettings() {
+        // A rotation or a finish can land between the click and here; showing a dialog
+        // from a dead window throws WindowManager.BadTokenException.
+        if (isFinishing() || isDestroyed())
+            return;
         final SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
 
         LinearLayout content = new LinearLayout(this);
@@ -269,10 +319,16 @@ public final class HudEditorActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(content);
 
+        if (mWingsDialog != null && mWingsDialog.isShowing())
+            dismissWingsDialog();
         AlertDialog dialog = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setView(scroll)
                 .setPositiveButton(R.string.keyboard_wings_done, null)
                 .create();
+        mWingsDialog = dialog;
+        dialog.setOnDismissListener(ignored -> {
+            if (mWingsDialog == dialog) mWingsDialog = null;
+        });
         dialog.show();
         Window dialogWindow = dialog.getWindow();
         if (dialogWindow != null) {
@@ -403,9 +459,8 @@ public final class HudEditorActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        // Back walks out of the keyboard layer first, then out of the editor.
-        if (mKeyboardLayer) {
-            setKeyboardLayer(false);
+        if (mHudOverlay.getLayer() != HudOverlayView.LAYER_HUD) {
+            setLayer(HudOverlayView.LAYER_HUD);
             return;
         }
         if (mHudOverlay != null && mHudOverlay.isEditMode()) {

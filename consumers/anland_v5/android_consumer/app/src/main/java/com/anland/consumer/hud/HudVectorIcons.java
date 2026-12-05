@@ -44,16 +44,29 @@ public final class HudVectorIcons {
     public static final String ICON_SLIDER = "slider";
     public static final String ICON_EYE = "eye";
 
+    public static final String ICON_MONITOR = "monitor";
+    public static final String ICON_REFRESH = "refresh_cw";
+    public static final String ICON_ROTATE = "rotate_cw";
+    public static final String ICON_MOON_LOCK = "moon_lock";
+    public static final String ICON_SUN = "sun";
+    public static final String ICON_PEN = "pen_tool";
+    public static final String ICON_CROSSHAIR = "crosshair";
+    public static final String ICON_POWER = "power";
+
     public static final String[] ALL_ICONS = new String[]{
             ICON_UP, ICON_DOWN, ICON_LEFT, ICON_RIGHT,
             ICON_MOUSE_L, ICON_MOUSE_R, ICON_COPY, ICON_PASTE,
-            ICON_KEYBOARD, ICON_FULLSCREEN, ICON_MENU, ICON_SETTINGS
+            ICON_KEYBOARD, ICON_FULLSCREEN, ICON_MENU, ICON_SETTINGS,
+            ICON_MONITOR, ICON_ROTATE, ICON_MOON_LOCK, ICON_SUN, ICON_PEN, ICON_CROSSHAIR, ICON_POWER
     };
 
     public static final int[] ICON_LABELS = new int[]{
             R.string.hud_direction_up, R.string.hud_direction_down, R.string.hud_direction_left, R.string.hud_direction_right,
             R.string.hud_editor_icon_mouse_l, R.string.hud_editor_icon_mouse_r, R.string.hud_editor_copy, R.string.hud_editor_icon_paste,
-            R.string.hud_editor_icon_keyboard, R.string.hud_editor_icon_fullscreen, R.string.hud_editor_icon_menu, R.string.hud_editor_icon_settings
+            R.string.hud_editor_icon_keyboard, R.string.hud_editor_icon_fullscreen, R.string.hud_editor_icon_menu, R.string.hud_editor_icon_settings,
+            R.string.projection_title, R.string.projection_rotate, R.string.projection_dim_lock,
+            R.string.projection_hdr_panel, R.string.projection_tablet_badge, R.string.projection_center_cursor,
+            R.string.projection_stop
     };
 
     /**
@@ -77,6 +90,70 @@ public final class HudVectorIcons {
         paint.setStrokeJoin(Paint.Join.ROUND);
 
         switch (iconId) {
+            case ICON_MONITOR:
+                drawLucideRect(canvas, cx, cy, 2, 3, 20, 14, 2, scale, paint);
+                line(canvas, cx, cy, scale, paint, 12, 17, 12, 21);
+                line(canvas, cx, cy, scale, paint, 8, 21, 16, 21);
+                break;
+            case ICON_ROTATE:
+                arc(canvas, cx, cy, scale, paint, 3, 3, 21, 21, 15, 320);
+                line(canvas, cx, cy, scale, paint, 21, 3, 21, 9);
+                line(canvas, cx, cy, scale, paint, 15, 9, 21, 9);
+                break;
+            case ICON_REFRESH:
+                arc(canvas, cx, cy, scale, paint, 3, 3, 21, 21, 180, 150);
+                arc(canvas, cx, cy, scale, paint, 3, 3, 21, 21, 0, 150);
+                line(canvas, cx, cy, scale, paint, 21, 3, 21, 9);
+                line(canvas, cx, cy, scale, paint, 15, 9, 21, 9);
+                line(canvas, cx, cy, scale, paint, 3, 15, 3, 21);
+                line(canvas, cx, cy, scale, paint, 3, 15, 9, 15);
+                break;
+            case ICON_MOON_LOCK:
+                sPath.reset();
+                sPath.moveTo(p(cx, 12, scale), p(cy, 3, scale));
+                sPath.cubicTo(p(cx, 3, scale), p(cy, 3, scale), p(cx, 0, scale), p(cy, 15, scale),
+                        p(cx, 8, scale), p(cy, 20, scale));
+                sPath.cubicTo(p(cx, 10, scale), p(cy, 21, scale), p(cx, 11, scale), p(cy, 21, scale),
+                        p(cx, 12, scale), p(cy, 21, scale));
+                sPath.moveTo(p(cx, 12, scale), p(cy, 3, scale));
+                sPath.cubicTo(p(cx, 10, scale), p(cy, 7, scale), p(cx, 11, scale), p(cy, 10, scale),
+                        p(cx, 13, scale), p(cy, 12, scale));
+                canvas.drawPath(sPath, paint);
+                drawLucideRect(canvas, cx, cy, 15, 15, 7, 6, 1, scale, paint);
+                arc(canvas, cx, cy, scale, paint, 16, 10, 21, 16, 180, 180);
+                line(canvas, cx, cy, scale, paint, 16, 13, 16, 15);
+                line(canvas, cx, cy, scale, paint, 21, 13, 21, 15);
+                break;
+            case ICON_SUN:
+                canvas.drawCircle(cx, cy, 4 * scale, paint);
+                for (int i = 0; i < 8; i++) {
+                    canvas.save();
+                    canvas.rotate(i * 45f, cx, cy);
+                    line(canvas, cx, cy, scale, paint, 12, 2, 12, 4);
+                    canvas.restore();
+                }
+                break;
+            case ICON_PEN:
+                sPath.reset();
+                sPath.moveTo(p(cx, 3, scale), p(cy, 21, scale));
+                float[] points = {7, 7, 15, 4, 20, 9, 17, 17, 3, 21};
+                for (int i = 0; i < points.length; i += 2)
+                    sPath.lineTo(p(cx, points[i], scale), p(cy, points[i + 1], scale));
+                canvas.drawPath(sPath, paint);
+                line(canvas, cx, cy, scale, paint, 3, 21, 10.5f, 13.5f);
+                canvas.drawCircle(p(cx, 12, scale), p(cy, 12, scale), 2 * scale, paint);
+                break;
+            case ICON_CROSSHAIR:
+                canvas.drawCircle(cx, cy, 8 * scale, paint);
+                line(canvas, cx, cy, scale, paint, 12, 2, 12, 8);
+                line(canvas, cx, cy, scale, paint, 12, 16, 12, 22);
+                line(canvas, cx, cy, scale, paint, 2, 12, 8, 12);
+                line(canvas, cx, cy, scale, paint, 16, 12, 22, 12);
+                break;
+            case ICON_POWER:
+                line(canvas, cx, cy, scale, paint, 12, 2, 12, 11);
+                arc(canvas, cx, cy, scale, paint, 3, 3, 21, 21, -49, 278);
+                break;
             case ICON_SAVE: { // Lucide: save
                 // <path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" />
                 // <path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" />
@@ -435,6 +512,17 @@ public final class HudVectorIcons {
         paint.setColor(originalColor);
         paint.setStyle(origStyle);
         paint.setStrokeWidth(origStroke);
+    }
+
+    private static void line(Canvas canvas, float cx, float cy, float scale, Paint paint,
+                             float x0, float y0, float x1, float y1) {
+        canvas.drawLine(p(cx, x0, scale), p(cy, y0, scale), p(cx, x1, scale), p(cy, y1, scale), paint);
+    }
+
+    private static void arc(Canvas canvas, float cx, float cy, float scale, Paint paint,
+                            float left, float top, float right, float bottom, float start, float sweep) {
+        canvas.drawArc(p(cx, left, scale), p(cy, top, scale), p(cx, right, scale), p(cy, bottom, scale),
+                start, sweep, false, paint);
     }
 
     private static float p(float center, float svgCoord, float scale) {

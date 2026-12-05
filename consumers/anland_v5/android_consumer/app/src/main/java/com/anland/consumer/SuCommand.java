@@ -1,8 +1,10 @@
 package com.anland.consumer;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -14,7 +16,7 @@ import java.util.concurrent.TimeUnit;
  */
 final class SuCommand {
 
-    /** Anything past this is a runaway process, not an answer. */
+    /** Maximum bytes retained per stream. */
     static final int MAX_OUTPUT_BYTES = 4096;
 
     /** Runs one already-built shell command. */
@@ -57,103 +59,95 @@ final class SuCommand {
 
     /** Production runner: one {@code su -c} per call. */
     static final class SuRunner implements CommandRunner {
+        // Give the root-side timeout time to escalate from TERM to KILL.
+        private static final long EXIT_GRACE_NANOS = TimeUnit.MILLISECONDS.toNanos(1100);
+        private final int maxOutputBytes;
+
+        SuRunner() {
+            this(MAX_OUTPUT_BYTES);
+        }
+
+        SuRunner(int maxOutputBytes) {
+            // A non-positive cap would make readAvailable() reject the very first byte
+            // and report every call as truncated, so refuse it at construction time.
+            if (maxOutputBytes <= 0)
+                throw new IllegalArgumentException("maxOutputBytes must be > 0: " + maxOutputBytes);
+            this.maxOutputBytes = maxOutputBytes;
+        }
+
         @Override
         public CommandResult run(String command, long timeoutMs) {
+            if (timeoutMs <= 0)
+                return new CommandResult(-1, "", "", true, false, false);
+            String duration = String.format(Locale.ROOT, "%d.%03ds",
+                    timeoutMs / 1000, timeoutMs % 1000);
+            String guarded = "exec /system/bin/timeout -k 1s " + duration
+                    + " /system/bin/sh -c " + shellQuote(command);
             Process process;
             try {
-                process = new ProcessBuilder("su", "-c", command).start();
+                process = new ProcessBuilder("su", "-c", guarded).start();
             } catch (IOException e) {
                 return new CommandResult(-1, "", String.valueOf(e.getMessage()), false, false,
                         true);
             }
 
-            StreamDrain out = new StreamDrain(process.getInputStream());
-            StreamDrain err = new StreamDrain(process.getErrorStream());
-            Thread tOut = drain(out, "su-stdout");
-            Thread tErr = drain(err, "su-stderr");
-
-            boolean finished;
-            try {
-                finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                finished = false;
-            }
-            if (!finished) {
-                process.destroy();
-                try {
-                    process.waitFor(500, TimeUnit.MILLISECONDS);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-            }
-            join(tOut);
-            join(tErr);
-            if (!finished)
-                return new CommandResult(-1, out.text(), err.text(), true,
-                        out.truncated() || err.truncated(), false);
-            return new CommandResult(process.exitValue(), out.text(), err.text(), false,
-                    out.truncated() || err.truncated(), false);
-        }
-
-        private static Thread drain(StreamDrain drain, String name) {
-            Thread thread = new Thread(drain, name);
-            thread.setDaemon(true);
-            thread.start();
-            return thread;
-        }
-
-        private static void join(Thread thread) {
-            try {
-                thread.join(500);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
-    }
-
-    /** Reads one stream to EOF, keeping at most {@link #MAX_OUTPUT_BYTES}. */
-    private static final class StreamDrain implements Runnable {
-        private final InputStream in;
-        private final StringBuilder text = new StringBuilder();
-        /** Written by the drain thread, read by the caller after a bounded join. */
-        private volatile boolean over;
-
-        StreamDrain(InputStream in) {
-            this.in = in;
-        }
-
-        @Override
-        public void run() {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            ByteArrayOutputStream err = new ByteArrayOutputStream();
             byte[] buffer = new byte[512];
-            try {
-                int read;
-                while ((read = in.read(buffer)) != -1) {
-                    synchronized (text) {
-                        int room = MAX_OUTPUT_BYTES - text.length();
-                        if (room <= 0) {
-                            over = true;
-                            continue;
+            long start = System.nanoTime();
+            long limit = Math.min(TimeUnit.MILLISECONDS.toNanos(timeoutMs),
+                    Long.MAX_VALUE - EXIT_GRACE_NANOS) + EXIT_GRACE_NANOS;
+            try (InputStream stdout = process.getInputStream();
+                 InputStream stderr = process.getErrorStream()) {
+                process.getOutputStream().close();
+                while (System.nanoTime() - start < limit) {
+                    if (Thread.currentThread().isInterrupted())
+                        return result(-1, out, err, false, false);
+                    boolean exited = !process.isAlive();
+                    int stdoutRead = readAvailable(stdout, out, buffer);
+                    int stderrRead = readAvailable(stderr, err, buffer);
+                    if (stdoutRead < 0 || stderrRead < 0)
+                        return result(-1, out, err, false, true);
+                    if (stdoutRead == 0 && stderrRead == 0) {
+                        if (exited) {
+                            int code = process.exitValue();
+                            return result(code, out, err, code == 124 || code == 137, false);
                         }
-                        int take = Math.min(read, room);
-                        text.append(new String(buffer, 0, take, StandardCharsets.UTF_8));
-                        if (take < read || text.length() >= MAX_OUTPUT_BYTES)
-                            over = true;
+                        Thread.sleep(10);
                     }
                 }
-            } catch (IOException ignored) {
-                // Closed by destroy(), or the child exited mid-read.
+                return result(-1, out, err, true, false);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return result(-1, out, err, false, false);
+            } catch (IOException e) {
+                return result(-1, out, err, false, false);
+            } finally {
+                if (process.isAlive())
+                    process.destroyForcibly();
             }
         }
 
-        String text() {
-            synchronized (text) {
-                return text.toString();
-            }
+        // Read only bytes that are ready. A descendant can keep a pipe open
+        // after su exits, so waiting for EOF would defeat the deadline.
+        private int readAvailable(InputStream in, ByteArrayOutputStream out, byte[] buffer)
+                throws IOException {
+            int ready = in.available();
+            if (ready <= 0)
+                return 0;
+            int remaining = maxOutputBytes - out.size();
+            int read = in.read(buffer, 0, Math.min(ready, Math.min(buffer.length, remaining + 1)));
+            if (read <= 0)
+                return 0;
+            out.write(buffer, 0, Math.min(read, remaining));
+            return read > remaining ? -1 : read;
         }
 
-        boolean truncated() {
-            return over;
+        private static CommandResult result(int code, ByteArrayOutputStream out,
+                                            ByteArrayOutputStream err, boolean timedOut,
+                                            boolean truncated) {
+            return new CommandResult(code, new String(out.toByteArray(), StandardCharsets.UTF_8),
+                    new String(err.toByteArray(), StandardCharsets.UTF_8), timedOut, truncated, false);
         }
     }
 }

@@ -30,6 +30,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,10 +40,29 @@
  * packed InputEvent so poll_input() can hand events through verbatim. */
 _Static_assert(sizeof(anland_device_input_t) == sizeof(struct InputEvent),
                "anland_device_input_t must stay layout-compatible with InputEvent");
+_Static_assert(offsetof(anland_device_input_t, resource.id) == offsetof(struct InputEvent, resource.id) &&
+               offsetof(anland_device_input_t, resource.serial) == offsetof(struct InputEvent, resource.serial) &&
+               offsetof(anland_device_input_t, display_event) == offsetof(struct InputEvent, display_event) &&
+               offsetof(anland_device_input_t, display_event.announcement) ==
+                   offsetof(struct InputEvent, display_event.announcement),
+               "anland_device_input_t extended display fields must match InputEvent");
+_Static_assert(ANLAND_DEVICE_IN_DISPLAY_EVENT == INPUT_TYPE_DISPLAY_EVENT &&
+               ANLAND_DEVICE_IN_POINTER_RELATIVE == INPUT_TYPE_POINTER_RELATIVE &&
+               ANLAND_DEVICE_SERVICE_DISPLAY == SERVICE_TYPE_DISPLAY &&
+               ANLAND_DEVICE_DISPLAY_DIRECT_FDS == DISPLAY_DIRECT_FDS &&
+               ANLAND_DEVICE_DISPLAY_EVENT_ADD == DISPLAY_EVENT_ADD &&
+               ANLAND_DEVICE_DISPLAY_EVENT_UPDATE == DISPLAY_EVENT_UPDATE &&
+               ANLAND_DEVICE_DISPLAY_EVENT_REMOVE == DISPLAY_EVENT_REMOVE &&
+               ANLAND_DEVICE_EXTENDED_DISPLAY_AVAILABLE == EXTENDED_DISPLAY_AVAILABLE &&
+               ANLAND_DEVICE_EXTENDED_DISPLAY_HDR10 == EXTENDED_DISPLAY_HDR10 &&
+               ANLAND_DEVICE_VAR_EXTENDED_DISPLAY == CONSUMER_VAR_EXTENDED_DISPLAY,
+               "anland_device display constants must match protocol.h");
 
 struct anland_device {
     display_ctx *ctx;        /* owned transport context */
     bool deferred;
+    bool primary;
+    char name[ANLAND_DEVICE_MAX_NAME];
     uint32_t     format;     /* screen_info.format (1 = ABGR8888) */
     int          pending_fb; /* committed fb index for the next pageflip */
     uint32_t     hdr_sdr_white_nits;
@@ -76,6 +96,29 @@ static display_ctx *try_socket_mode(const char *path, bool deferred)
     return NULL;
 }
 
+static anland_device *device_create(display_ctx *ctx, const char *endpoint,
+                                    const char *name, bool primary, bool deferred)
+{
+    anland_device *dev = calloc(1, sizeof(*dev));
+    if (!dev) {
+        disconnect(ctx);
+        return NULL;
+    }
+    dev->ctx = ctx;
+    dev->primary = primary;
+    dev->deferred = deferred;
+    dev->pending_fb = -1;
+    dev->hdr_sdr_white_nits = (uint32_t)ANLAND_HDR_SDR_WHITE_NITS;
+    dev->hdr_content_gain_percent = ANLAND_HDR_CONTENT_GAIN_DEFAULT_PERCENT;
+    snprintf(dev->name, sizeof(dev->name), "%s",
+             (name && *name) ? name : (primary ? "ANLAND-1" : "ANLAND-2"));
+    if (endpoint)
+        snprintf(dev->socket_path, sizeof(dev->socket_path), "%s", endpoint);
+    uint32_t w, h, r;
+    get_screen_info(ctx, &w, &h, &dev->format, &r);
+    return dev;
+}
+
 static anland_device *device_open(const char *socket_path, bool deferred)
 {
     const char *hint = (socket_path && *socket_path) ? socket_path : NULL;
@@ -106,28 +149,20 @@ static anland_device *device_open(const char *socket_path, bool deferred)
     if (!ctx)
         return NULL;
 
-    anland_device *dev = calloc(1, sizeof(*dev));
-    if (!dev) {
-        disconnect(ctx);
-        return NULL;
-    }
-    dev->ctx = ctx;
-    dev->deferred = deferred;
-    dev->pending_fb = -1;
-    dev->hdr_sdr_white_nits = (uint32_t)ANLAND_HDR_SDR_WHITE_NITS;
-    dev->hdr_content_gain_percent = ANLAND_HDR_CONTENT_GAIN_DEFAULT_PERCENT;
-    /* Record which candidate answered so callers can log the real path. */
-    snprintf(dev->socket_path, sizeof(dev->socket_path), "%s", used ? used : "");
-
-    uint32_t w = 0, h = 0, f = 0, r = 0;
-    if (get_screen_info(ctx, &w, &h, &f, &r) == 0)
-        dev->format = f;
-
-    return dev;
+    return device_create(ctx, used, "ANLAND-1", true, deferred);
 }
 
 anland_device *anland_device_open(const char *path) { return device_open(path, false); }
 anland_device *anland_device_open_deferred(const char *path) { return device_open(path, true); }
+
+anland_device *anland_device_open_from_fds(const int *fds, const struct screen_info *info,
+                                           const char *name)
+{
+    display_ctx *ctx;
+    if (display_ctx_from_fds(&ctx, fds, info) < 0)
+        return NULL;
+    return device_create(ctx, NULL, name, false, false);
+}
 
 /* The daemon socket this device actually connected to ("" when unknown). Lets the
  * backend report the resolved path instead of the one it merely requested. */
@@ -183,6 +218,14 @@ anland_device_connect_result_t anland_device_connect_result(anland_device *dev)
     if (anland_device_connect(dev) == 0)
         return ANLAND_DEVICE_CONNECT_READY;
 
+    if (!dev->primary) {
+        /* Direct secondary channels have no daemon ctrl_fd: while data_fd is
+         * still open, failure means EAGAIN waiting for consumer dmabufs. */
+        return get_data_fd(dev->ctx) >= 0 ?
+               ANLAND_DEVICE_CONNECT_NO_CONSUMER :
+               ANLAND_DEVICE_CONNECT_DAEMON_LOST;
+    }
+
     /* pickup can only fail for two reasons, and the return code alone cannot
      * tell them apart (both are -1). A dead control connection is permanent
      * until the device is reopened, so classify it explicitly instead of letting
@@ -201,6 +244,11 @@ void anland_device_force_fallback(anland_device *dev)
     force_fallback(dev->ctx);
 }
 
+bool anland_device_is_primary(const anland_device *dev)
+{
+    return dev && dev->primary;
+}
+
 bool anland_device_is_daemon_alive(const anland_device *dev)
 {
     return dev && is_daemon_alive(dev->ctx);
@@ -208,8 +256,10 @@ bool anland_device_is_daemon_alive(const anland_device *dev)
 
 int anland_device_reopen(anland_device *dev, const char *socket_path)
 {
-    if (!dev)
+    if (!dev || !dev->primary) {
+        errno = dev ? ENOTSUP : EINVAL;
         return -1;
+    }
 
     const char *path = (socket_path && *socket_path) ? socket_path : dev->socket_path;
     display_ctx *ctx = try_socket_mode(path, dev->deferred);
@@ -273,6 +323,11 @@ int anland_device_audio_fd(anland_device *dev)
     return get_audio_fd(dev->ctx);
 }
 
+int anland_device_direct_fence_fd(anland_device *dev)
+{
+    return dev ? get_direct_fence_fd(dev->ctx) : -1;
+}
+
 int anland_device_get_outputs(anland_device *dev,
                               anland_device_output_t *outs, int max)
 {
@@ -306,13 +361,13 @@ int anland_device_get_outputs(anland_device *dev,
 
     anland_device_output_t *o = &outs[0];
     memset(o, 0, sizeof(*o));
-    snprintf(o->name, sizeof(o->name), "ANLAND-1");
+    snprintf(o->name, sizeof(o->name), "%s", dev->name);
     o->width       = w;
     o->height      = h;
     o->format      = f;
     o->refresh_mhz = r;
     o->connected   = !is_fallback(dev->ctx);
-    o->primary     = true;
+    o->primary     = dev->primary;
     return 1;
 }
 

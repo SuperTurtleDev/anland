@@ -56,6 +56,8 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
         // were set when the editor was opened, so a stray daemon-down event
         // fired right after exit does not bounce the user out of the app.
         void onEditModeExited();
+        default void onProjectionAction(ProjectionAction action) {}
+        default void onProjectionUnlockUnavailable() {}
     }
 
     /* Shared with MainActivity / SettingsActivity / HudEditorActivity. Kept
@@ -74,7 +76,12 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
     /** Second HUD layer, shown together with the virtual keyboard. */
     public static final int LAYER_KEYBOARD = 1;
 
+    public static final int LAYER_PROJECTION = 2;
+
     private int mLayer = LAYER_HUD;
+    private boolean mProjecting;
+    private boolean mProjectionDimLocked;
+    private boolean mProjectionHudHidden;
 
     private boolean mIsEditMode = false;
     private boolean mHasUnsavedChanges = false;
@@ -180,7 +187,11 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
             if (HudAction.TYPE_MODIFIER.equals(btn.action.type)) {
                 if (isDown) toggleModifier(btn.action.code);
             } else if (HudAction.TYPE_KEY.equals(btn.action.type)) {
-                if (mHost != null && btn.action.code > 0) mHost.sendKey(isDown ? 0 : 1, btn.action.code);
+                if (mProjecting && mLayer == LAYER_PROJECTION) {
+                    if (isDown) dispatchHudAction(btn.action);
+                } else if (mHost != null && btn.action.code > 0) {
+                    mHost.sendKey(isDown ? 0 : 1, btn.action.code);
+                }
             } else if (isDown) {
                 dispatchHudAction(btn.action);
             }
@@ -370,12 +381,18 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
      * Hide the HUD while retaining controls that can toggle it back on.
      */
     private void toggleHudHidden() {
-        mHudHidden = !mHudHidden;
-        mPrefs.edit().putBoolean(PREF_KEY_HUD_HIDDEN, mHudHidden).apply();
+        boolean hidden;
+        if (mProjecting) {
+            if (mLayer != LAYER_PROJECTION) return;
+            hidden = mProjectionHudHidden = !mProjectionHudHidden;
+        } else {
+            hidden = mHudHidden = !mHudHidden;
+            mPrefs.edit().putBoolean(PREF_KEY_HUD_HIDDEN, hidden).apply();
+        }
         selectButton(null, null);
         rebuildActiveLayout();
         Toast.makeText(getContext(),
-                mHudHidden ? R.string.hud_overlay_hidden_on : R.string.hud_overlay_hidden_off,
+                hidden ? R.string.hud_overlay_hidden_on : R.string.hud_overlay_hidden_off,
                 Toast.LENGTH_SHORT).show();
     }
 
@@ -469,21 +486,25 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
         dialog.show();
     }
 
-    /** Switches between the HUD layer and the keyboard layer. */
     public void setLayer(int layer) {
-        if (mLayer == layer) return;
+        setDisplayLayer(layer, false, false);
+    }
+
+    public void setDisplayLayer(int layer, boolean projecting, boolean dimLocked) {
+        boolean layerChanged = mLayer != layer;
+        boolean rebuild = layerChanged || mProjecting != projecting || mProjectionDimLocked != dimLocked;
         mLayer = layer;
-        selectButton(null, null);
-        rebuildActiveLayout();
-        invalidate();
+        mProjecting = projecting;
+        mProjectionDimLocked = dimLocked;
+        if (!projecting) mProjectionHudHidden = false;
+        if (layerChanged) selectButton(null, null);
+        if (rebuild) {
+            rebuildActiveLayout();
+        }
     }
 
     public int getLayer() {
         return mLayer;
-    }
-
-    private boolean isKeyboardLayer() {
-        return mLayer == LAYER_KEYBOARD;
     }
 
     public HudLayout getActiveLayout() {
@@ -496,7 +517,7 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
         }
         int orientation = getResources().getConfiguration().orientation;
         boolean wantLandscape = orientation == Configuration.ORIENTATION_LANDSCAPE;
-        return mProfile.getLayout(mLayoutSlot, wantLandscape, isKeyboardLayer());
+        return mProfile.getLayout(mLayoutSlot, wantLandscape, mLayer);
     }
 
     private void switchLayoutSlot(int slot) {
@@ -748,7 +769,12 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
     private LinearLayout.LayoutParams createToolButtonLayoutParams(boolean hasLeftMargin) {
         int orientation = getResources().getConfiguration().orientation;
         boolean isLandscape = (orientation == Configuration.ORIENTATION_LANDSCAPE);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(36), dp(32));
+        int width = dp(36);
+        if (!isLandscape) {
+            int usable = dp(getResources().getConfiguration().screenWidthDp) - dp(16 + 7 * 5);
+            width = Math.max(dp(28), Math.min(width, usable / 8));
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(width, dp(32));
         if (hasLeftMargin) lp.leftMargin = isLandscape ? dp(6) : dp(5);
         return lp;
     }
@@ -857,6 +883,26 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
         LinearLayout.LayoutParams hotLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
         hotLp.bottomMargin = dp(6);
         root.addView(btnHotkeys, hotLp);
+
+        if (mLayer == LAYER_PROJECTION) {
+            Button projection = createLayoutActionButton(ctx, ctx.getString(R.string.hud_projection_preset),
+                    0xFF484848, Color.WHITE, () -> {
+                dialog.dismiss();
+                HudLayout dst = getActiveLayout();
+                HudLayout preset = HudLayoutProfile.createProjectionLayout(isLandscape);
+                dst.floatingButtons = preset.floatingButtons;
+                dst.dockItems.clear();
+                dst.dockEnabled = false;
+                mHasUnsavedChanges = true;
+                selectButton(null, null);
+                rebuildActiveLayout();
+                Toast.makeText(ctx, R.string.hud_projection_preset_loaded, Toast.LENGTH_SHORT).show();
+            });
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(38));
+            params.bottomMargin = dp(6);
+            root.addView(projection, params);
+        }
 
         // Clear Layout (Destructive Red)
         Button btnClear = createLayoutActionButton(ctx, getContext().getString(R.string.hud_editor_clear_layout), 0xFF484848, 0xFFF38BA8, () -> {
@@ -1220,7 +1266,7 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
             protected void onDraw(Canvas canvas) {
                 super.onDraw(canvas);
                 String activeIcon = (getTag() instanceof String) ? (String) getTag() : iconId;
-                int col = Color.WHITE;
+                int col = isActivated() ? 0xFFA39CB8 : Color.WHITE;
                 if (getContext().getString(R.string.hud_overlay_toolbar_exit).equals(label)) {
                     col = 0xFFF38BA8;
                 }
@@ -1489,6 +1535,7 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
             m.active = false;
             m.locked = false;
         }
+        if (mProjecting && mLayer == LAYER_PROJECTION) refreshProjectionHighlights();
     }
 
     private void toggleModifier(int evdev) {
@@ -1505,10 +1552,7 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
     private void setModifierActive(ModState state, boolean active) {
         state.active = active;
         if (!active) state.locked = false;
-        // Dock strip was removed; floating TrackPoint / SuperGesture buttons
-        // do not surface modifier latch state visually today. A future
-        // floating modifier indicator widget could subscribe to a
-        // listener here if we ever add one.
+        if (mProjecting && mLayer == LAYER_PROJECTION) refreshProjectionHighlights();
     }
 
     private void sendWithModifiers(Runnable emit) {
@@ -1543,16 +1587,21 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
         }
         mFloatingContainer.removeAllViews();
         HudLayout layout = getActiveLayout();
-        if (mHudHidden && !mIsEditMode && !isKeyboardLayer()) {
-            boolean hasRestore = false;
-            for (HudButton button : layout.floatingButtons) {
-                if (button.canToggleHudVisibility()) { hasRestore = true; break; }
-            }
-            // A layout or orientation switch must never strand the user without a restore control.
-            if (!hasRestore) {
-                mHudHidden = false;
+        boolean locked = !mIsEditMode && mProjectionDimLocked;
+        if (locked && layout.floatingButtons.stream().noneMatch(HudButton::hasDimLockAction))
+            post(() -> {
+                if (mHost != null && mProjectionDimLocked && getActiveLayout().floatingButtons.stream().noneMatch(HudButton::hasDimLockAction))
+                    mHost.onProjectionUnlockUnavailable();
+            });
+        boolean hideDesktop = !mIsEditMode && mLayer == LAYER_HUD && mHudHidden;
+        boolean hideProjection = !mIsEditMode && mLayer == LAYER_PROJECTION && mProjectionHudHidden;
+        if ((hideDesktop || hideProjection)
+                && layout.floatingButtons.stream().noneMatch(HudButton::canToggleHudVisibility)) {
+            if (hideDesktop) {
+                mHudHidden = hideDesktop = false;
                 mPrefs.edit().putBoolean(PREF_KEY_HUD_HIDDEN, false).apply();
             }
+            if (hideProjection) mProjectionHudHidden = hideProjection = false;
         }
         mBuiltLayout = layout;
         // A rebuild supersedes any rebuild that was already queued: this call
@@ -1561,65 +1610,114 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
         removeCallbacks(mDeferredRebuild);
 
         for (HudButton b : layout.floatingButtons) {
-            View widgetView;
-            if (HudButton.WIDGET_TRACKPOINT.equals(b.widgetType)) {
-                widgetView = new TrackpointNubView(getContext(), b, mTrackpointDispatcher);
-                ((TrackpointNubView) widgetView).setInEditMode(mIsEditMode);
-            } else if (HudButton.WIDGET_SUPER_GESTURE.equals(b.widgetType)) {
-                widgetView = new SuperGestureButtonView(getContext(), b, mSuperGestureListener);
-                ((SuperGestureButtonView) widgetView).setInEditMode(mIsEditMode);
-            } else if (HudButton.WIDGET_TOUCHPAD.equals(b.widgetType)) {
-                widgetView = new HudTouchpadView(getContext(), b, mTouchpadDispatcher);
-                ((HudTouchpadView) widgetView).setInEditMode(mIsEditMode);
-            } else if (HudButton.WIDGET_SCROLLBAR.equals(b.widgetType)) {
-                widgetView = new HudScrollBarView(getContext(), b, mScrollBarDispatcher);
-                ((HudScrollBarView) widgetView).setInEditMode(mIsEditMode);
-            } else if (HudButton.WIDGET_DPAD.equals(b.widgetType)) {
-                HudDpadInput input = new HudDpadInput((keyAction, code) -> {
-                    if (mHost != null) mHost.sendKey(keyAction, code);
-                });
-                widgetView = new HudDpadView(getContext(), b, (direction, pressed) -> {
-                    if (mIsEditMode && pressed) return;
-                    int slot;
-                    switch (direction) {
-                        case HudDpadView.DIR_UP: slot = 4; break;
-                        case HudDpadView.DIR_DOWN: slot = 5; break;
-                        case HudDpadView.DIR_LEFT: slot = 2; break;
-                        case HudDpadView.DIR_RIGHT: slot = 3; break;
-                        default: return;
-                    }
-                    HudAction action = b.directionalAction(slot);
-                    input.update(direction, action, pressed);
-                    if (pressed && action != null && !HudDpadInput.isHeldAction(action))
-                        dispatchHudAction(action);
-                });
-                ((HudDpadView) widgetView).setInEditMode(mIsEditMode);
-            } else if (HudButton.WIDGET_GROUP.equals(b.widgetType)) {
-                HudGroupView groupView = new HudGroupView(getContext(), b, mKeyButtonListener);
-                groupView.setInEditMode(mIsEditMode);
-                widgetView = groupView;
-            } else {
-                HudFreeformButtonView keyView = new HudFreeformButtonView(
-                        getContext(), b, mKeyButtonListener);
-                keyView.setInEditMode(mIsEditMode);
-                widgetView = keyView;
-            }
-
+            View widgetView = createWidgetView(b);
             if (b == mSelectedButton) {
                 mSelectedView = widgetView;
             }
-            // Keep controls that can restore the HUD. Editing shows everything.
-            if (mHudHidden && !mIsEditMode && !isKeyboardLayer()) {
-                if (b.canToggleHudVisibility()) {
-                    widgetView.setAlpha(0.6f);
-                } else {
-                    widgetView.setVisibility(GONE);
+            attachTouchAndLayout(widgetView, b);
+            if (!mIsEditMode) {
+                applyProjectionVisibility(widgetView, b, mProjecting, locked,
+                        () -> post(() -> {
+                            if (mHost != null && mProjectionDimLocked)
+                                mHost.onProjectionAction(ProjectionAction.DIM_LOCK);
+                        }));
+                refreshProjectionHighlight(widgetView, b);
+                if (!locked && (hideDesktop || hideProjection) && widgetView.getVisibility() == VISIBLE) {
+                    if (b.canToggleHudVisibility()) widgetView.setAlpha(0.6f);
+                    else widgetView.setVisibility(GONE);
                 }
             }
-            attachTouchAndLayout(widgetView, b);
             mFloatingContainer.addView(widgetView);
         }
         invalidate();
+    }
+
+    private View createWidgetView(HudButton b) {
+        View widgetView;
+        if (HudButton.WIDGET_TRACKPOINT.equals(b.widgetType)) {
+            widgetView = new TrackpointNubView(getContext(), b, mTrackpointDispatcher);
+            ((TrackpointNubView) widgetView).setInEditMode(mIsEditMode);
+        } else if (HudButton.WIDGET_SUPER_GESTURE.equals(b.widgetType)) {
+            widgetView = new SuperGestureButtonView(getContext(), b, mSuperGestureListener);
+            ((SuperGestureButtonView) widgetView).setInEditMode(mIsEditMode);
+        } else if (HudButton.WIDGET_TOUCHPAD.equals(b.widgetType)) {
+            widgetView = new HudTouchpadView(getContext(), b, mTouchpadDispatcher);
+            ((HudTouchpadView) widgetView).setInEditMode(mIsEditMode);
+        } else if (HudButton.WIDGET_SCROLLBAR.equals(b.widgetType)) {
+            widgetView = new HudScrollBarView(getContext(), b, mScrollBarDispatcher);
+            ((HudScrollBarView) widgetView).setInEditMode(mIsEditMode);
+        } else if (HudButton.WIDGET_DPAD.equals(b.widgetType)) {
+            HudDpadInput input = new HudDpadInput((keyAction, code) -> {
+                if (mHost != null) mHost.sendKey(keyAction, code);
+            });
+            widgetView = new HudDpadView(getContext(), b, (direction, pressed) -> {
+                if (mIsEditMode && pressed) return;
+                int slot;
+                switch (direction) {
+                    case HudDpadView.DIR_UP: slot = 4; break;
+                    case HudDpadView.DIR_DOWN: slot = 5; break;
+                    case HudDpadView.DIR_LEFT: slot = 2; break;
+                    case HudDpadView.DIR_RIGHT: slot = 3; break;
+                    default: return;
+                }
+                HudAction action = b.directionalAction(slot);
+                input.update(direction, action, pressed);
+                if (pressed && action != null && !HudDpadInput.isHeldAction(action))
+                    dispatchHudAction(action);
+            });
+            ((HudDpadView) widgetView).setInEditMode(mIsEditMode);
+        } else if (HudButton.WIDGET_GROUP.equals(b.widgetType)) {
+            widgetView = new HudGroupView(getContext(), b, this::createWidgetView, mIsEditMode);
+        } else {
+            HudFreeformButtonView keyView = new HudFreeformButtonView(
+                    getContext(), b, mKeyButtonListener);
+            keyView.setInEditMode(mIsEditMode);
+            widgetView = keyView;
+        }
+        return widgetView;
+    }
+
+    static boolean applyProjectionVisibility(View view, HudButton model, boolean projecting,
+                                             boolean locked, Runnable unlock) {
+        boolean visible;
+        if (view instanceof HudGroupView) {
+            visible = ((HudGroupView) view).applyProjectionVisibility(projecting, locked, unlock);
+        } else {
+            visible = locked ? model.hasDimLockAction() : projecting || !model.isProjectionOnlyAction();
+            if (locked && visible) {
+                view.setAlpha(0.28f);
+                view.setContentDescription(view.getContext().getString(R.string.projection_unlock));
+                view.setOnClickListener(v -> unlock.run());
+                view.setOnTouchListener((v, event) -> {
+                    if (event.getActionMasked() == MotionEvent.ACTION_UP
+                            && event.getX() >= 0 && event.getX() < v.getWidth()
+                            && event.getY() >= 0 && event.getY() < v.getHeight())
+                        v.performClick();
+                    return true;
+                });
+            }
+        }
+        view.setVisibility(visible ? VISIBLE : GONE);
+        return visible;
+    }
+
+    private void refreshProjectionHighlights() {
+        if (mBuiltLayout == null) return;
+        for (int i = 0; i < mFloatingContainer.getChildCount(); i++)
+            refreshProjectionHighlight(mFloatingContainer.getChildAt(i), mBuiltLayout.floatingButtons.get(i));
+    }
+
+    private void refreshProjectionHighlight(View view, HudButton model) {
+        if (view instanceof HudFreeformButtonView) {
+            ModState modifier = mProjecting && mLayer == LAYER_PROJECTION
+                    && HudAction.TYPE_MODIFIER.equals(model.action.type) ? mModifiers.get(model.action.code) : null;
+            ((HudFreeformButtonView) view).setActiveHighlight(mProjectionDimLocked
+                    ? model.hasDimLockAction() : modifier != null && modifier.active);
+        } else if (view instanceof HudGroupView) {
+            HudGroupView group = (HudGroupView) view;
+            for (int i = 0; i < group.getChildCount(); i++)
+                refreshProjectionHighlight(group.getChildAt(i), model.children.get(i));
+        }
     }
 
     private void attachTouchAndLayout(View view, HudButton model) {
@@ -2063,8 +2161,11 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
             float w = getWidth();
             float h = getHeight();
 
-            // 1. Semi-transparent dark scrim overlay (backdrop)
-            canvas.drawColor(0xBB11111B);
+            // 1. Semi-transparent dark scrim overlay (backdrop).
+            // The projection layer already renders its own dark preview backdrop beneath.
+            if (mLayer != LAYER_PROJECTION) {
+                canvas.drawColor(0xBB11111B);
+            }
 
             // 2. Blueprint subtle grid (32dp steps)
             float step = 32f * density;
@@ -2133,8 +2234,7 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
                 drawActionPillWithIcon(canvas, p3, pillY, pillW, pillH, 0xFF3A3A3A, 0x55F38BA8, HudVectorIcons.ICON_DELETE, 0xFFF38BA8, density);
             }
 
-            // 5. Bottom-center daemon status banner (only when we know the host)
-            if (mHost != null) {
+            if (mHost != null && mLayer != LAYER_PROJECTION) {
                 drawDaemonBanner(canvas, w, h, density);
             }
         }
@@ -2221,6 +2321,12 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
                 }
             });
         } else if (HudAction.TYPE_SYSTEM.equals(action.type)) {
+            ProjectionAction projection = ProjectionAction.fromCommand(action.systemCommand);
+            if (projection != null) {
+                if ((mProjecting || projection == ProjectionAction.SETTINGS) && !mProjectionDimLocked)
+                    post(() -> mHost.onProjectionAction(projection));
+                return;
+            }
             if ("switch_layout_1".equals(action.systemCommand)) post(() -> switchLayoutSlot(0));
             else if ("switch_layout_2".equals(action.systemCommand)) post(() -> switchLayoutSlot(1));
             else if ("switch_layout_3".equals(action.systemCommand)) post(() -> switchLayoutSlot(2));

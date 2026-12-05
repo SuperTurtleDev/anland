@@ -58,7 +58,7 @@ public class SettingsActivity extends Activity {
     private static final String TAG = "AnlandSettings";
     private static final String PREFS_NAME = "anland_settings";
     private static final String KEY_SOCKET_PATH = "socket_path";
-    private static final String KEY_USE_ROOT = "use_root";
+    static final String KEY_USE_ROOT = "use_root";
     private static final String KEY_MIC_ENABLED = "mic_enabled";
     private static final String KEY_CAMERA_ENABLED = "camera_enabled";
     private static final String KEY_AUDIO_KEEPALIVE = "audio_keepalive";
@@ -108,9 +108,11 @@ public class SettingsActivity extends Activity {
     // Back from HOME exits the activity.
     private enum Page {
         HOME, KEYBOARD, TOUCHPAD, CONNECTION, RESOLUTION, GENERAL,
-        IMMERSIVE, IMMERSIVE_INPUTS
+        IMMERSIVE, IMMERSIVE_INPUTS, PROJECTION
     }
     private Page currentPage = Page.HOME;
+    private ProjectionSettings projectionSettings;
+    private String restoredProjectionSource;
 
     /**
      * Where Back goes from each page. Immersive inputs is reached from the
@@ -151,14 +153,24 @@ public class SettingsActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (savedInstanceState != null) pendingHudExport = savedInstanceState.getString("pending_hud_export");
-        showHome();
+        if (savedInstanceState != null) {
+            pendingHudExport = savedInstanceState.getString("pending_hud_export");
+            restoredProjectionSource = savedInstanceState.getString("projection_source");
+        }
+        if (getIntent().getBooleanExtra(ProjectionController.EXTRA_SHOW_SETTINGS, false)
+                || (savedInstanceState != null && savedInstanceState.getBoolean("projection_page")))
+            showProjectionPage();
+        else
+            showHome();
     }
 
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
         outState.putString("pending_hud_export", pendingHudExport);
+        outState.putBoolean("projection_page", currentPage == Page.PROJECTION);
+        if (projectionSettings != null)
+            outState.putString("projection_source", projectionSettings.selectedSocket());
     }
 
     // ============================================================
@@ -169,6 +181,8 @@ public class SettingsActivity extends Activity {
     // Wrap `content` in the standard white ScrollView, apply edge-to-edge insets,
     // and install it. Reused by the home list and every secondary page.
     private void setContent(final LinearLayout content) {
+        if (currentPage != Page.PROJECTION)
+            projectionSettings = null;
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(Color.WHITE);
         scroll.addView(content);
@@ -214,6 +228,8 @@ public class SettingsActivity extends Activity {
             R.string.cat_connection_subtitle, this::showConnectionPage);
         addCategoryRow(root, R.string.section_resolution,
             R.string.cat_resolution_subtitle, this::showResolutionPage);
+        addCategoryRow(root, R.string.projection_title,
+            R.string.projection_settings_description, this::showProjectionPage);
         addCategoryRow(root, R.string.cat_immersive_title,
             R.string.cat_immersive_subtitle, this::showImmersivePage);
         addCategoryRow(root, R.string.cat_general_title,
@@ -318,6 +334,7 @@ public class SettingsActivity extends Activity {
             case GENERAL: showGeneralPage(); break;
             case IMMERSIVE: showImmersivePage(); break;
             case IMMERSIVE_INPUTS: showImmersiveInputsPage(); break;
+            case PROJECTION: showProjectionPage(); break;
             case HOME:
             default: showHome(); break;
         }
@@ -358,6 +375,16 @@ public class SettingsActivity extends Activity {
         LinearLayout root = newPage(R.string.cat_general_title);
         buildOrientationSection(root);
         buildNotificationSection(root);
+        setContent(root);
+    }
+
+    private void showProjectionPage() {
+        currentPage = Page.PROJECTION;
+        LinearLayout root = newPage(R.string.projection_title);
+        projectionSettings = new ProjectionSettings(this,
+                getSharedPreferences(PREFS_NAME, MODE_PRIVATE), restoredProjectionSource);
+        restoredProjectionSource = null;
+        root.addView(projectionSettings);
         setContent(root);
     }
 

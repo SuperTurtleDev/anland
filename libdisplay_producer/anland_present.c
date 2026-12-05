@@ -9,21 +9,31 @@ struct anland_present {
     anland_scene_legacy *transport;
 };
 
-anland_present *anland_present_create(const anland_present_config_t *config)
+anland_present *anland_present_create_for_device(anland_device *device)
 {
-    if (!config)
+    if (!device)
         return NULL;
     anland_present *present = calloc(1, sizeof(*present));
-    if (!present)
+    if (!present) {
+        anland_device_close(device);
         return NULL;
-    present->transport = config->defer_connector
-        ? anland_scene_legacy_create_deferred(config->endpoint)
-        : anland_scene_legacy_create(config->endpoint);
+    }
+    present->transport = anland_scene_legacy_create_for_device(device);
     if (!present->transport) {
         free(present);
         return NULL;
     }
     return present;
+}
+
+anland_present *anland_present_create(const anland_present_config_t *config)
+{
+    if (!config)
+        return NULL;
+    anland_device *device = config->defer_connector
+        ? anland_device_open_deferred(config->endpoint)
+        : anland_device_open(config->endpoint);
+    return anland_present_create_for_device(device);
 }
 
 void anland_present_destroy(anland_present *present)

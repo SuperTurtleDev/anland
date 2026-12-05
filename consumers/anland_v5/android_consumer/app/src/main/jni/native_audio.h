@@ -17,8 +17,8 @@
  * inaudible keepalive when Linux is idle. This keeps Android's mixer awake across
  * short UI sounds without reconnecting the display pipeline. The capture worker
  * opens the input stream while forwarding is enabled and a session is live.
- * The active display_ctx (and thus the live audio fd) is swapped via
- * audio_set_ctx(). The display library owns the audio fd.
+ * audio_set_ctx() publishes a duplicate of the live audio fd. Each worker keeps
+ * its own descriptor until it observes a new socket generation.
  *
  * The bridge is per-instance: each consumer window owns its own audio_bridge (its
  * own AAudio playback + capture streams, connected to its own producer). Multiple
@@ -34,8 +34,8 @@ void audio_destroy(audio_bridge *b);
 void audio_start(audio_bridge *b);
 void audio_stop(audio_bridge *b);
 
-/* Point the bridge at the current connection (its audio fd is fetched live via
- * get_audio_fd), or NULL to detach. Mirrors the event thread's use of s->ctx. */
+/* Duplicate the active audio socket or detach with NULL. The bridge keeps no
+ * reference to the display context. */
 void audio_set_ctx(audio_bridge *b, display_ctx *ctx);
 
 /* Enable/disable microphone capture (the up path). Off by default; the Java layer

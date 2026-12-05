@@ -16,6 +16,7 @@ namespace Anland {
     void reportActiveClient(pid_t pid);
     size_t swapchainLength(SP<Aquamarine::IOutput> output, size_t nativeLength);
     uint32_t renderTargetFormat(SP<Aquamarine::IOutput> output);
+    void configureModeRule(SP<Aquamarine::IOutput> output, Config::CMonitorRule& rule);
     std::optional<bool> outputHdrMode(SP<Aquamarine::IOutput> output);
     float hdrContentGain(SP<Aquamarine::IOutput> output);
     void configureColorRule(SP<Aquamarine::IOutput> output, Config::CMonitorRule& rule);

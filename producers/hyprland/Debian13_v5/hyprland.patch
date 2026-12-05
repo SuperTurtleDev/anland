@@ -233,6 +233,20 @@ index b3a2070..6447194 100644
  }
  
  void CFocusState::rawMonitorFocus(PHLMONITOR pMonitor) {
+diff --git a/src/devices/TouchDevice.cpp b/src/devices/TouchDevice.cpp
+index db79e7e..a765705 100644
+--- a/src/devices/TouchDevice.cpp
++++ b/src/devices/TouchDevice.cpp
+@@ -17,4 +17,7 @@ CTouchDevice::CTouchDevice(SP<Aquamarine::ITouch> touch_) : m_touch(touch_) {
+     m_listeners.destroy = m_touch->events.destroy.listen([this] {
+-        m_events.destroy.emit();
+-        m_touch.reset();
++        const auto self = m_self.lock();
++        if (!self)
++            return;
++        self->m_events.destroy.emit();
++        sc<CTouchDevice*>(self.get())->m_touch.reset();
+     });
 diff --git a/src/managers/SeatManager.cpp b/src/managers/SeatManager.cpp
 index 8e91638..b9083e7 100644
 --- a/src/managers/SeatManager.cpp
@@ -304,14 +318,15 @@ diff --git a/src/managers/input/InputManager.cpp b/src/managers/input/InputManag
 index b39f439..9a44715 100644
 --- a/src/managers/input/InputManager.cpp
 +++ b/src/managers/input/InputManager.cpp
-@@ -1,5 +1,6 @@
+@@ -1,5 +1,7 @@
  #include "InputManager.hpp"
  #include "../../desktop/view/window/WindowPresentation.hpp"
 +#include "../../anland/Bridge.hpp"
++#include <aquamarine/backend/AnlandBackend.hpp>
  #include "../../Compositor.hpp"
  #include <aquamarine/output/Output.hpp>
  #include <cstdint>
-@@ -1702,6 +1703,8 @@ void CInputManager::onKeyboardKey(const IKeyboard::SKeyEvent& event, SP<IKeyboar
+@@ -1702,6 +1704,8 @@ void CInputManager::onKeyboardKey(const IKeyboard::SKeyEvent& event, SP<IKeyboar
      if (!pKeyboard->m_enabled || !pKeyboard->m_allowed)
          return;
  
@@ -320,7 +335,7 @@ index b39f439..9a44715 100644
      const bool           DISALLOWACTION = pKeyboard->isVirtual() && shouldIgnoreVirtualKeyboard(pKeyboard);
  
      const auto           IME    = m_relay.m_inputMethod.lock();
-@@ -1775,6 +1778,8 @@ void CInputManager::onKeyboardMod(SP<IKeyboard> pKeyboard) {
+@@ -1775,6 +1779,8 @@ void CInputManager::onKeyboardMod(SP<IKeyboard> pKeyboard) {
      if (!pKeyboard->m_enabled)
          return;
  
@@ -329,6 +344,30 @@ index b39f439..9a44715 100644
      const bool DISALLOWACTION = pKeyboard->isVirtual() && shouldIgnoreVirtualKeyboard(pKeyboard);
  
      const auto IME               = m_relay.m_inputMethod.lock();
+@@ -2027,6 +2033,11 @@
+
+ void CInputManager::setTouchDeviceConfigs(SP<ITouch> dev) {
+     auto setConfig = [](SP<ITouch> PTOUCHDEV) -> void {
++        if (const auto output = Aquamarine::CAnlandBackend::inputOutput(PTOUCHDEV->aq().get()); !output.empty()) {
++            PTOUCHDEV->m_boundOutput = output;
++            return;
++        }
++
+         if (PTOUCHDEV->aq() && PTOUCHDEV->aq()->getLibinputHandle()) {
+             const auto LIBINPUTDEV = PTOUCHDEV->aq()->getLibinputHandle();
+
+@@ -2077,6 +2088,11 @@
+ void CInputManager::setTabletConfigs() {
+     for (auto const& t : m_tablets) {
+         t->m_enabled = Config::mgr()->getDeviceInt(t->m_hlName, "enabled", "input:tablet:enabled") != 0;
++        if (const auto output = Aquamarine::CAnlandBackend::inputOutput(t->aq().get()); !output.empty()) {
++            t->m_boundOutput = output;
++            continue;
++        }
++
+
+         if (t->aq()->getLibinputHandle()) {
+             const auto NAME        = t->m_hlName;
 diff --git a/src/managers/input/InputMethodRelay.cpp b/src/managers/input/InputMethodRelay.cpp
 index 48229ca..a820f23 100644
 --- a/src/managers/input/InputMethodRelay.cpp
@@ -502,7 +541,7 @@ index 798f31e..1165eba 100644
      CBox                   cursorBox();
  
 diff --git a/src/output/Monitor.cpp b/src/output/Monitor.cpp
-index 3a4fb7f..bb32ab0 100644
+index 3a4fb7f..8a53f68 100644
 --- a/src/output/Monitor.cpp
 +++ b/src/output/Monitor.cpp
 @@ -1,3 +1,4 @@
@@ -518,7 +557,7 @@ index 3a4fb7f..bb32ab0 100644
          if (m_pendingDpmsAnimation) {
              m_pendingDpmsAnimationCounter++;
              // we give ourselves 5 frames of a buffer. The first presentation event still doesn't usually say that we actually
-@@ -228,6 +228,20 @@ void CMonitor::onConnect(bool noRule) {
+@@ -228,6 +228,27 @@ void CMonitor::onConnect(bool noRule) {
      });
  
      m_listeners.state = m_output->events.state.listen([this](const Aquamarine::IOutput::SStateEvent& event) {
@@ -536,10 +575,17 @@ index 3a4fb7f..bb32ab0 100644
 +            g_pHyprRenderer->damageMonitor(m_self.lock());
 +            return;
 +        }
++        if (event.size != Vector2D{} && Anland::outputHdrMode(m_output).has_value()) {
++            // The consumer can change refresh rate or replace its buffers at the same size.
++            auto rule = m_activeMonitorRule;
++            applyMonitorRule(std::move(rule));
++            State::monitorLayoutController()->scheduleRecheck();
++            return;
++        }
          if (event.size == Vector2D{}) {
              // an indication to re-set state
              // we can't do much for createdByUser displays I think
-@@ -584,6 +598,16 @@ void CMonitor::applyCMType(NCMType::eCMType cmType, NTransferFunction::eTF cmSdr
+@@ -584,6 +605,16 @@ void CMonitor::applyCMType(NCMType::eCMType cmType, NTransferFunction::eTF cmSdr
          default: UNREACHABLE();
      }
  
@@ -556,7 +602,7 @@ index 3a4fb7f..bb32ab0 100644
      if (oldImageDescription != m_imageDescription) {
          if (PROTO::colorManagement)
              PROTO::colorManagement->onMonitorImageDescriptionChanged(m_self);
-@@ -594,6 +618,7 @@ void CMonitor::applyCMType(NCMType::eCMType cmType, NTransferFunction::eTF cmSdr
+@@ -594,6 +625,7 @@ void CMonitor::applyCMType(NCMType::eCMType cmType, NTransferFunction::eTF cmSdr
  }
  
  bool CMonitor::applyMonitorRuleSoft(Config::CMonitorRule&& pMonitorRule) {
@@ -564,10 +610,11 @@ index 3a4fb7f..bb32ab0 100644
      m_activeMonitorRule = std::move(pMonitorRule);
      m_reservedArea.setStatic(m_activeMonitorRule.m_reservedArea);
      m_transform         = m_activeMonitorRule.m_transform;
-@@ -661,13 +686,16 @@ bool CMonitor::applyMonitorRuleSoft(Config::CMonitorRule&& pMonitorRule) {
+@@ -661,13 +693,17 @@ bool CMonitor::applyMonitorRuleSoft(Config::CMonitorRule&& pMonitorRule) {
  }
  
  bool CMonitor::applyMonitorRule(Config::CMonitorRule&& pMonitorRule) {
++    Anland::configureModeRule(m_output, pMonitorRule);
 +    Anland::configureColorRule(m_output, pMonitorRule);
  
      static auto PDISABLESCALECHECKS = CConfigValue<Config::INTEGER>("debug:disable_scale_checks");
@@ -583,7 +630,7 @@ index 3a4fb7f..bb32ab0 100644
  
      const auto RULE = &pMonitorRule;
  
-@@ -803,7 +831,10 @@ bool CMonitor::applyMonitorRule(Config::CMonitorRule&& pMonitorRule) {
+@@ -803,7 +839,10 @@ bool CMonitor::applyMonitorRule(Config::CMonitorRule&& pMonitorRule) {
      m_customDrmMode = {};
      m_currentMode   = nullptr;
  
@@ -595,7 +642,7 @@ index 3a4fb7f..bb32ab0 100644
      m_output->state->setFormat(initialFormat);
      m_prevDrmFormat = m_drmFormat;
      m_drmFormat     = initialFormat;
-@@ -927,8 +958,11 @@ bool CMonitor::applyMonitorRule(Config::CMonitorRule&& pMonitorRule) {
+@@ -927,8 +966,11 @@ bool CMonitor::applyMonitorRule(Config::CMonitorRule&& pMonitorRule) {
      static constexpr auto formats10bit = std::to_array<uint32_t>({DRM_FORMAT_XRGB2101010, DRM_FORMAT_XBGR2101010});
      static constexpr auto formats8bit  = std::to_array<uint32_t>({DRM_FORMAT_XRGB8888, DRM_FORMAT_XBGR8888});
  
@@ -609,7 +656,7 @@ index 3a4fb7f..bb32ab0 100644
          trySetFormat(formats8bit);
  
      m_enabled10bit = set10bit;
-@@ -2458,6 +2492,10 @@ static bool isCompatibleTF(eTransferFunction sourceTF, eTransferFunction targetT
+@@ -2458,6 +2500,10 @@ static bool isCompatibleTF(eTransferFunction sourceTF, eTransferFunction targetT
  
  // TODO support more drm properties
  bool CMonitor::canNoShaderCM(bool forDSmode) {
@@ -620,7 +667,7 @@ index 3a4fb7f..bb32ab0 100644
      static auto PNONSHADER = CConfigValue<Config::INTEGER>("render:non_shader_cm");
      if (*PNONSHADER == CM_NS_DISABLE)
          return false;
-@@ -2490,6 +2528,8 @@ bool CMonitor::canNoShaderCM(bool forDSmode) {
+@@ -2490,6 +2536,8 @@ bool CMonitor::canNoShaderCM(bool forDSmode) {
  }
  
  bool CMonitor::doesNoShaderCM() {
@@ -629,7 +676,7 @@ index 3a4fb7f..bb32ab0 100644
      return m_noShaderCTM;
  }
  
-@@ -2584,6 +2624,8 @@ CMonitorState::CMonitorState(CMonitor* owner) : m_owner(owner) {
+@@ -2584,6 +2632,8 @@ CMonitorState::CMonitorState(CMonitor* owner) : m_owner(owner) {
  }
  
  void CMonitorState::ensureBufferPresent() {
@@ -638,7 +685,7 @@ index 3a4fb7f..bb32ab0 100644
      const auto& STATE = m_owner->m_output->state->state();
      if (!STATE.enabled) {
          LOG(Log::TRACE, "CMonitorState::ensureBufferPresent: Ignoring, monitor is not enabled");
-@@ -2638,13 +2680,15 @@ bool CMonitorState::updateSwapchain() {
+@@ -2638,13 +2688,15 @@ bool CMonitorState::updateSwapchain() {
          return true;
      }
  
@@ -656,7 +703,7 @@ index 3a4fb7f..bb32ab0 100644
      options.size    = MODE->pixelSize;
      return m_owner->m_output->swapchain->reconfigure(options);
  }
-@@ -2681,6 +2725,10 @@ bool CMonitor::needsUnmodifiedCopy() {
+@@ -2681,6 +2733,10 @@ bool CMonitor::needsUnmodifiedCopy() {
  }
  
  bool CMonitor::useFP16() {

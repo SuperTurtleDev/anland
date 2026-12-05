@@ -535,8 +535,47 @@ index daaed90..750762f 100644
  	wl_list_remove(&relay->new_text_input.link);
  	wl_list_remove(&relay->new_input_method.link);
  	free(relay);
+diff --git a/src/input/pointer.c b/src/input/pointer.c
+--- a/src/input/pointer.c
++++ b/src/input/pointer.c
+@@ -1,4 +1,5 @@
+ #include "mango/input/pointer.h"
++#include "anland_backend/anland.h"
+ #include "mango/animation/client.h"
+ #include "mango/common/input-event-codes.h"
+ #include "mango/common/log.h"
+@@ -28,6 +29,7 @@
+ #include <wlr/types/wlr_idle_notify_v1.h>
+ #include <wlr/types/wlr_input_device.h>
+ #include <wlr/types/wlr_layer_shell_v1.h>
++#include <wlr/types/wlr_output_layout.h>
+ #include <wlr/types/wlr_pointer_constraints_v1.h>
+ #include <wlr/types/wlr_pointer_gestures_v1.h>
+ #include <wlr/types/wlr_relative_pointer_v1.h>
+@@ -850,8 +852,20 @@
+ 		wlr_cursor_warp_absolute(server.cursor, &event->pointer->base, event->x,
+ 								 event->y);
+ 
+-	wlr_cursor_absolute_to_layout_coords(server.cursor, &event->pointer->base,
+-										 event->x, event->y, &lx, &ly);
++	struct wlr_output *output = mango_anland_input_output(&event->pointer->base);
++	if (output) {
++		/* Only absolute events use the Android display's layout box. Relative
++		 * events from the same device must be free to cross monitors. */
++		struct wlr_box box;
++		wlr_output_layout_get_box(server.output_layout, output, &box);
++		if (wlr_box_empty(&box))
++			return;
++		lx = box.x + event->x * box.width;
++		ly = box.y + event->y * box.height;
++	} else {
++		wlr_cursor_absolute_to_layout_coords(server.cursor, &event->pointer->base,
++											 event->x, event->y, &lx, &ly);
++	}
+ 	dx = lx - server.cursor->x;
+ 	dy = ly - server.cursor->y;
+ 	pointer_process_motion(event->time_msec, &event->pointer->base, dx, dy, dx,
 diff --git a/src/input/tablet.c b/src/input/tablet.c
-index 6e318b8..de0d1dd 100644
 --- a/src/input/tablet.c
 +++ b/src/input/tablet.c
 @@ -1,4 +1,5 @@
@@ -545,7 +584,7 @@ index 6e318b8..de0d1dd 100644
  #include "mango/common/input-event-codes.h"
  #include "mango/common/log.h"
  #include "mango/common/server.h"
-@@ -24,8 +25,9 @@ void tablet_create(struct wlr_input_device *device) {
+@@ -24,8 +25,9 @@
  	}
  
  	struct libinput_device *device_handle = NULL;
@@ -557,27 +596,28 @@ index 6e318b8..de0d1dd 100644
  		free(tablet);
  		return;
  	}
-@@ -43,7 +45,9 @@ void tablet_create(struct wlr_input_device *device) {
+@@ -43,13 +45,20 @@
  	tablet->destroy.notify = handle_tablet_destroy;
  	wl_signal_add(&tablet->device->events.destroy, &tablet->destroy);
  
 -	if (libinput_device_config_send_events_get_modes(device_handle)) {
-+    if (anland) {
++	if (anland) {
 +		wlr_cursor_attach_input_device(server.cursor, device);
-+    } else if (libinput_device_config_send_events_get_modes(device_handle)) {
++		wlr_cursor_map_input_to_output(server.cursor, device,
++									  mango_anland_input_output(device));
++	} else if (libinput_device_config_send_events_get_modes(device_handle)) {
  		libinput_device_config_send_events_set_mode(device_handle,
  													config.send_events_mode);
  		wlr_cursor_attach_input_device(server.cursor, device);
-@@ -51,6 +55,9 @@ void tablet_create(struct wlr_input_device *device) {
+ 	}
  
  	wl_list_insert(&server.tablets, &tablet->link);
- 
++
 +    /* Android pens have no libinput group or companion pad. */
 +    if (anland) return;
-+
+ 
  	/* Search for a sibling tablet pad */
  	struct libinput_device_group *group = libinput_device_get_device_group(
- 		wlr_libinput_get_device_handle(device));
 diff --git a/src/input/touch.c b/src/input/touch.c
 index 6f4bbc1..d799cbe 100644
 --- a/src/input/touch.c
@@ -797,7 +837,6 @@ index 5f08dc7..bafc2a8 100644
  	/* Initialize the scene graph used to lay out windows */
  	server.scene = wlr_scene_create();
 diff --git a/src/manage/monitor.c b/src/manage/monitor.c
-index 20e0337..46ad396 100644
 --- a/src/manage/monitor.c
 +++ b/src/manage/monitor.c
 @@ -1,4 +1,5 @@
@@ -806,7 +845,18 @@ index 20e0337..46ad396 100644
  #include "mango/animation/client.h"
  #include "mango/animation/common.h"
  #include "mango/animation/layer.h"
-@@ -420,6 +421,15 @@ bool mango_scene_output_commit(struct wlr_scene_output *scene_output,
+@@ -368,6 +369,10 @@
+ }
+ 
+ Monitor *device_target_monitor(struct wlr_input_device *device) {
++	struct wlr_output *output = mango_anland_input_output(device);
++	if (output)
++		return output->data;
++
+ 	ConfigDeviceRule *rule = find_device_rule(device);
+ 	if (rule && rule->monitor[0]) {
+ 		Monitor *m = NULL;
+@@ -420,6 +425,15 @@
  	struct wlr_scene_output_state_options opts = {0};
  	if (m->icc_transform && !has_img_desc)
  		opts.color_transform = m->icc_transform;
@@ -822,7 +872,7 @@ index 20e0337..46ad396 100644
  	if (!wlr_scene_output_build_state(scene_output, state, &opts))
  		return false;
  
-@@ -809,7 +819,7 @@ void handle_new_output(struct wl_listener *listener, void *data) {
+@@ -809,7 +823,7 @@
  		(state.committed & WLR_OUTPUT_STATE_IMAGE_DESCRIPTION) ||
  		wlr_output->image_description != NULL;
  	struct wlr_scene_output_state_options opts = {

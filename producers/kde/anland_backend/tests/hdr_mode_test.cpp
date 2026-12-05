@@ -18,7 +18,7 @@ static_assert(PROJECT_VERSION_MAJOR == 6 && PROJECT_VERSION_MINOR == 8,
 namespace KWin {
 // No transport or GL layer is constructed in this test. Link the actual output
 // implementation while making any accidental use of those paths fail loudly.
-bool AnlandBackend::presentFrame(int) { std::abort(); }
+bool AnlandBackend::presentFrame(AnlandOutput *, int) { std::abort(); }
 int AnlandEglLayer::takePendingFence() { std::abort(); }
 }
 
@@ -95,6 +95,29 @@ static void testPolicy()
         std::snprintf(label, sizeof(label), "environment %s: actual constructor policy correct and output remains SDR",
             test.label);
         check(policyMatches && startsSdr, label);
+    }
+
+    qunsetenv("ANLAND_HDR");
+    {
+        AnlandOutput external(nullptr, QStringLiteral("anland-2"), false);
+        external.init(QSize(1280, 720), 60000, 1, QPoint(1920, 0));
+        AnlandOutput primary(nullptr, QStringLiteral("anland-1"));
+        primary.init(QSize(1920, 1080), 120000, 1);
+        check(external.hdrAllowed() && !external.hdrEnabled() && !external.isInternal()
+                  && external.position() == QPoint(1920, 0),
+              "external output starts SDR and retains its layout with HDR available");
+        external.setConsumerHdrMode(true, 203, 100);
+        check(external.hdrEnabled() && external.bitsPerColorRange().max == 10
+                  && external.wireColorDescription()->containerColorimetry() == Colorimetry::BT2020
+                  && !primary.hdrEnabled(),
+              "external HDR uses 10-bit BT.2020 while the primary output stays SDR");
+        external.setConsumerHdrMode(false, 203, 100);
+        check(!external.hdrEnabled() && external.bitsPerColorRange().max == 8,
+              "external output can return to SDR");
+        qputenv("ANLAND_HDR", "off");
+        AnlandOutput disabled(nullptr, QStringLiteral("anland-3"), false);
+        check(!disabled.hdrAllowed(), "ANLAND_HDR=off also disables HDR on external outputs");
+        qunsetenv("ANLAND_HDR");
     }
 
     struct FormatCase {

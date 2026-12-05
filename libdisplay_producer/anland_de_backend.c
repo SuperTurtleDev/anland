@@ -33,24 +33,39 @@ static void clear_display_cache(anland_de_backend *backend)
     memset(&backend->output, 0, sizeof(backend->output));
 }
 
-anland_de_backend *anland_de_backend_create(const anland_de_backend_config_t *config)
+static anland_de_backend *backend_create(anland_present *present, const char *name)
 {
-    if (!config)
+    if (!present)
         return NULL;
     anland_de_backend *backend = calloc(1, sizeof(*backend));
-    if (!backend)
+    if (!backend) {
+        anland_present_destroy(present);
         return NULL;
+    }
     backend->windows = anland_window_map_create();
-    backend->present = anland_present_create(&config->present);
-    if (!backend->windows || !backend->present) {
+    backend->present = present;
+    if (!backend->windows) {
         anland_present_destroy(backend->present);
         anland_window_map_destroy(backend->windows);
         free(backend);
         return NULL;
     }
-    if (config->name)
-        snprintf(backend->name, sizeof(backend->name), "%s", config->name);
+    if (name)
+        snprintf(backend->name, sizeof(backend->name), "%s", name);
     return backend;
+}
+
+anland_de_backend *anland_de_backend_create(const anland_de_backend_config_t *config)
+{
+    return config ? backend_create(anland_present_create(&config->present), config->name) : NULL;
+}
+
+anland_de_backend *anland_de_backend_create_from_fds(const int *fds,
+                                                     const struct screen_info *info,
+                                                     const char *name)
+{
+    anland_device *device = anland_device_open_from_fds(fds, info, name);
+    return backend_create(anland_present_create_for_device(device), name);
 }
 
 void anland_de_backend_destroy(anland_de_backend *backend)

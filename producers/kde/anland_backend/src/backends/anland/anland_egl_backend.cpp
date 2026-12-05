@@ -47,7 +47,7 @@ AnlandEglLayer::AnlandEglLayer(AnlandOutput *output, AnlandEglBackend *backend)
 #endif
     , m_backend(backend)
     , m_output(output)
-    , m_device(backend->device())
+    , m_device(backend->backend()->device(output))
 {
     connect(m_output, &AnlandOutput::hdrContentGainChanged, this, &AnlandEglLayer::onOutputColorDescriptionChanged);
     // React to runtime orientation changes through the output's transformChanged
@@ -167,7 +167,7 @@ bool AnlandEglLayer::importBuffers(int count)
         const auto mode = anlandConsumerHdrMode(fb.format, m_output->hdrAllowed());
         if (!mode) {
             qCWarning(KWIN_ANLAND) << "consumer output rejected: unsupported HAL pixel format" << fb.format
-                                   << (fb.format == 43 ? "(HDR is explicitly disabled by ANLAND_HDR; turn off HDR in the Android app or remove the environment restriction)"
+                                   << (fb.format == 43 ? "(HDR is disabled on this output; only SDR consumer buffers are accepted)"
                                                        : "(supported consumer formats: RGBA8888, RGBX8888, BGRA8888, RGBA_1010102)");
             close(fb.fd);
             releaseBuffers();
@@ -369,25 +369,8 @@ int AnlandEglLayer::targetBufferIndex() const
         return -1;
     }
 
-    AnlandBackend *backend = m_backend->backend();
-    if (!backend) {
-        return -1;
-    }
-
-    anland_de_target_t target{};
-    if (anland_de_backend_get_target(backend->presentBackend(), &target) != 0) {
-        return -1;
-    }
-
-    // A target from another session belongs to a buffer set this layer has not
-    // imported, so it must not be rendered into.
-    if (target.generation != backend->sessionGeneration() ||
-        target.index >= target.count ||
-        target.index >= static_cast<uint32_t>(m_bufCount)) {
-        return -1;
-    }
-
-    return static_cast<int>(target.index);
+    const int index = m_backend->backend()->targetBufferIndex(m_output);
+    return index >= 0 && index < m_bufCount ? index : -1;
 }
 
 void AnlandEglLayer::scheduleBufferCatchUp(int index)
@@ -541,11 +524,6 @@ AnlandEglBackend::~AnlandEglBackend()
     cleanup();
 }
 
-anland_device *AnlandEglBackend::device() const
-{
-    return m_backend->device();
-}
-
 #ifndef ANLAND_KWIN_68
 DrmDevice *AnlandEglBackend::drmDevice() const
 {
@@ -663,34 +641,25 @@ void AnlandEglBackend::addOutput(Output *output)
     // Let AnlandBackend reach this layer through its output (output->eglLayer()).
 #ifdef ANLAND_KWIN_66
     anlandOutput->setEglLayer(std::move(layer));
-    // If the session was ready before renderer initialization, import it now.
-    if (m_backend->consumerReadyForImport()) {
-        if (!anlandOutput->eglLayer()->importBuffers(anland_device_fb_count(m_backend->device()))) {
-            m_backend->handleBufferImportFailure();
-        }
-    }
 #else
     anlandOutput->setEglLayer(layer.get());
     m_outputs[output] = std::move(layer);
 #endif
+    if (m_backend->consumerReadyForImport(anlandOutput)) {
+        if (!anlandOutput->eglLayer()->importBuffers(anland_device_fb_count(m_backend->device(anlandOutput)))) {
+            m_backend->dropOutputSession(anlandOutput);
+        }
+    }
 }
 
-#ifdef ANLAND_KWIN_66
-void AnlandEglBackend::removeOutput(BackendOutput *output)
-#else
-void AnlandEglBackend::removeOutput(Output *output)
-#endif
-{
-#ifdef ANLAND_KWIN_66
-    openglContext()->makeCurrent();
-#else
-    makeCurrent();
-#endif
-    static_cast<AnlandOutput *>(output)->setEglLayer(nullptr);
 #ifndef ANLAND_KWIN_66
+void AnlandEglBackend::removeOutput(Output *output)
+{
+    makeCurrent();
+    static_cast<AnlandOutput *>(output)->setEglLayer(nullptr);
     m_outputs.erase(output);
-#endif
 }
+#endif
 
 #ifndef ANLAND_KWIN_66
 std::unique_ptr<SurfaceTexture> AnlandEglBackend::createSurfaceTextureWayland(SurfacePixmap *pixmap)

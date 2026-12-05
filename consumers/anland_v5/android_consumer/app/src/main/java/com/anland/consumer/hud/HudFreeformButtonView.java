@@ -36,6 +36,7 @@ public final class HudFreeformButtonView extends View {
     private final float[] mRadii = new float[8];
     private final HudButtonPress mPress = new HudButtonPress();
 
+    private boolean mActiveHighlight;
     private boolean mIsPressed;
     private float mDownX;
     private float mDownY;
@@ -90,6 +91,21 @@ public final class HudFreeformButtonView extends View {
         mTextPaint.setColor(Color.WHITE);
         mTextPaint.setTextAlign(Paint.Align.CENTER);
         mTextPaint.setFakeBoldText(true);
+        ProjectionAction action = ProjectionAction.fromBinding(model.action);
+        if (action != null) {
+            setContentDescription(context.getString(action.label));
+            setOnClickListener(v -> {
+                if (!mInEditMode) sendPrimaryTap();
+            });
+        }
+    }
+
+    public void setActiveHighlight(boolean active) {
+        if (mActiveHighlight != active) {
+            mActiveHighlight = active;
+            setActivated(active);
+            invalidate();
+        }
     }
 
     public void setInEditMode(boolean editMode) {
@@ -187,7 +203,8 @@ public final class HudFreeformButtonView extends View {
 
         // Fill
         mPaint.setStyle(Paint.Style.FILL);
-        int baseColor = mIsPressed ? mModel.activeColor : mModel.bgColor;
+        boolean highlighted = mIsPressed || mActiveHighlight;
+        int baseColor = highlighted ? mModel.activeColor : mModel.bgColor;
         int origAlpha = (baseColor >>> 24);
         int finalAlpha = Math.round(mModel.opacity * origAlpha);
         mPaint.setColor((baseColor & 0x00FFFFFF) | (finalAlpha << 24));
@@ -208,12 +225,12 @@ public final class HudFreeformButtonView extends View {
 
         // Text or Icon
         if (mModel.iconId != null && !HudVectorIcons.ICON_NONE.equals(mModel.iconId) && !mModel.iconId.isEmpty()) {
-            mPaint.setColor(mIsPressed ? 0xFF11111B : mModel.textColor);
+            mPaint.setColor(highlighted ? 0xFF11111B : mModel.textColor);
             float iconSize = Math.min(w, h) * 0.46f;
             HudVectorIcons.drawIcon(canvas, mModel.iconId, w * 0.5f, h * 0.5f, iconSize, mPaint);
         } else {
             // Text with auto font scaling and alignment
-            mTextPaint.setColor(mIsPressed ? 0xFF11111B : mModel.textColor);
+            mTextPaint.setColor(highlighted ? 0xFF11111B : mModel.textColor);
             String label = mModel.label != null ? mModel.label : "BTN";
             float maxTextWidth = w - 16 * density;
             float textSize = Math.min(w, h) * 0.35f;

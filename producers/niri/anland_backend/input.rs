@@ -1,7 +1,8 @@
 //! Anland input backend: feeds smithay input events from the anland consumer.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use smithay::backend::input::{
     AbsolutePositionEvent, Axis, AxisRelativeDirection, AxisSource, ButtonState, Device,
@@ -14,7 +15,7 @@ use smithay::backend::input::{
 };
 use smithay::output::Output;
 
-use super::ffi;
+use super::{ffi, OutputId};
 use crate::input::backend_ext::NiriInputDevice;
 use crate::niri::State;
 
@@ -22,24 +23,34 @@ use crate::niri::State;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AnlandDevice {
     tablet_id: Option<u32>,
+    output_id: Option<OutputId>,
 }
 
 impl AnlandDevice {
-    fn consumer() -> Self {
-        Self { tablet_id: None }
+    fn consumer(output_id: Option<OutputId>) -> Self {
+        Self {
+            tablet_id: None,
+            output_id,
+        }
     }
 
-    fn tablet(device_id: u32) -> Self {
+    fn tablet(device_id: u32, output_id: Option<OutputId>) -> Self {
         Self {
             tablet_id: Some(device_id),
+            output_id,
         }
     }
 }
 
 impl Device for AnlandDevice {
     fn id(&self) -> String {
-        self.tablet_id
-            .map_or_else(|| "anland".to_string(), |id| format!("anland-tablet-{id}"))
+        let device = self
+            .tablet_id
+            .map_or_else(|| "anland".to_string(), |id| format!("anland-tablet-{id}"));
+        match self.output_id {
+            Some(id) => format!("{device}-{}", id.get()),
+            None => device,
+        }
     }
 
     fn name(&self) -> String {
@@ -69,10 +80,14 @@ impl Device for AnlandDevice {
 }
 
 impl NiriInputDevice for AnlandDevice {
-    fn output(&self, _state: &State) -> Option<Output> {
-        // Single-output backend. Leave the cursor in *global* output coordinates,
-        // same as the winit backend.
-        None
+    fn output(&self, state: &State) -> Option<Output> {
+        let output_id = self.output_id?;
+        state
+            .niri
+            .global_space
+            .outputs()
+            .find(|output| output.user_data().get::<OutputId>() == Some(&output_id))
+            .cloned()
     }
 }
 
@@ -81,6 +96,7 @@ impl NiriInputDevice for AnlandDevice {
 /// into the target coordinate space from the consumer's native extent.
 #[derive(Debug, Clone, Copy)]
 pub struct AnlandEventBase {
+    output_id: Option<OutputId>,
     pub time_usec: u64,
     pub native_w: u32,
     pub native_h: u32,
@@ -110,7 +126,7 @@ impl Event<AnlandInputBackend> for AnlandEventBase {
     }
 
     fn device(&self) -> AnlandDevice {
-        AnlandDevice::consumer()
+        AnlandDevice::consumer(self.output_id)
     }
 }
 
@@ -145,7 +161,7 @@ impl Event<AnlandInputBackend> for AnlandKeyboardKeyEvent {
     }
 
     fn device(&self) -> AnlandDevice {
-        AnlandDevice::consumer()
+        self.base.device()
     }
 }
 
@@ -177,7 +193,7 @@ impl Event<AnlandInputBackend> for AnlandPointerMotionEvent {
     }
 
     fn device(&self) -> AnlandDevice {
-        AnlandDevice::consumer()
+        self.base.device()
     }
 }
 
@@ -208,7 +224,7 @@ impl Event<AnlandInputBackend> for AnlandPointerMotionAbsoluteEvent {
     }
 
     fn device(&self) -> AnlandDevice {
-        AnlandDevice::consumer()
+        self.0.device()
     }
 }
 
@@ -222,15 +238,81 @@ impl AbsolutePositionEvent<AnlandInputBackend> for AnlandPointerMotionAbsoluteEv
     }
 
     fn x_transformed(&self, width: i32) -> f64 {
-        self.0.x_transformed(width)
+        // Keep edge points inside the output after Niri applies its transform.
+        self.0
+            .x_transformed(width)
+            .clamp(0.5, f64::from(width.max(1)) - 0.5)
     }
 
     fn y_transformed(&self, height: i32) -> f64 {
-        self.0.y_transformed(height)
+        self.0
+            .y_transformed(height)
+            .clamp(0.5, f64::from(height.max(1)) - 0.5)
     }
 }
 
 impl PointerMotionAbsoluteEvent<AnlandInputBackend> for AnlandPointerMotionAbsoluteEvent {}
+
+/// Track the output channels holding each seat key and mouse button.
+#[derive(Default)]
+pub(super) struct SeatInput {
+    keys: BTreeMap<i32, HashSet<OutputId>>,
+    buttons: BTreeMap<i32, HashSet<OutputId>>,
+}
+
+impl SeatInput {
+    pub(super) fn track(&mut self, id: OutputId, raw: &ffi::InputEvent) -> bool {
+        let (pressed, code, down) = match raw.type_ {
+            ffi::INPUT_TYPE_KEY => (
+                &mut self.keys,
+                raw.code.max(0),
+                raw.action == ffi::INPUT_ACTION_DOWN,
+            ),
+            ffi::INPUT_TYPE_POINTER_BUTTON => (&mut self.buttons, raw.code, raw.action != 0),
+            _ => return true,
+        };
+        if down {
+            let owners = pressed.entry(code).or_default();
+            let first_press = owners.is_empty();
+            owners.insert(id);
+            return first_press;
+        }
+
+        let Entry::Occupied(mut entry) = pressed.entry(code) else {
+            return false;
+        };
+        let owners = entry.get_mut();
+        if owners.remove(&id) && !owners.is_empty() {
+            return false;
+        }
+        // An up from a different host can follow an Android focus change.
+        // The wire event carries no device identity to match any other owner.
+        entry.remove();
+        true
+    }
+
+    pub(super) fn take_releases(&mut self, id: OutputId) -> Vec<ffi::InputEvent> {
+        let mut releases = Vec::new();
+        for (pressed, type_, action) in [
+            (&mut self.keys, ffi::INPUT_TYPE_KEY, ffi::INPUT_ACTION_UP),
+            (&mut self.buttons, ffi::INPUT_TYPE_POINTER_BUTTON, 0),
+        ] {
+            pressed.retain(|&code, owners| {
+                if !owners.remove(&id) || !owners.is_empty() {
+                    return true;
+                }
+                releases.push(ffi::InputEvent {
+                    type_,
+                    code,
+                    action,
+                    ..Default::default()
+                });
+                false
+            });
+        }
+        releases
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct AnlandPointerButtonEvent {
@@ -245,7 +327,7 @@ impl Event<AnlandInputBackend> for AnlandPointerButtonEvent {
     }
 
     fn device(&self) -> AnlandDevice {
-        AnlandDevice::consumer()
+        self.base.device()
     }
 }
 
@@ -273,7 +355,7 @@ impl Event<AnlandInputBackend> for AnlandPointerAxisEvent {
     }
 
     fn device(&self) -> AnlandDevice {
-        AnlandDevice::consumer()
+        self.base.device()
     }
 }
 
@@ -313,7 +395,7 @@ impl Event<AnlandInputBackend> for AnlandTouchDownEvent {
     }
 
     fn device(&self) -> AnlandDevice {
-        AnlandDevice::consumer()
+        self.base.device()
     }
 }
 
@@ -355,7 +437,7 @@ impl Event<AnlandInputBackend> for AnlandTouchMotionEvent {
     }
 
     fn device(&self) -> AnlandDevice {
-        AnlandDevice::consumer()
+        self.base.device()
     }
 }
 
@@ -397,7 +479,7 @@ impl Event<AnlandInputBackend> for AnlandTouchUpEvent {
     }
 
     fn device(&self) -> AnlandDevice {
-        AnlandDevice::consumer()
+        self.base.device()
     }
 }
 
@@ -420,7 +502,7 @@ impl Event<AnlandInputBackend> for AnlandTouchFrameEvent {
     }
 
     fn device(&self) -> AnlandDevice {
-        AnlandDevice::consumer()
+        self.base.device()
     }
 }
 
@@ -444,6 +526,7 @@ struct AnlandTabletAxes {
 
 #[derive(Debug, Clone, Copy)]
 pub struct AnlandTabletEvent {
+    output_id: Option<OutputId>,
     previous: ffi::TabletSample,
     current: ffi::TabletSample,
     extent: (u32, u32),
@@ -458,7 +541,7 @@ impl Event<AnlandInputBackend> for AnlandTabletEvent {
     }
 
     fn device(&self) -> AnlandDevice {
-        AnlandDevice::tablet(self.current.device_id)
+        AnlandDevice::tablet(self.current.device_id, self.output_id)
     }
 }
 
@@ -507,7 +590,10 @@ impl TabletToolEvent<AnlandInputBackend> for AnlandTabletEvent {
         }
         TabletToolDescriptor {
             tool_type,
-            hardware_serial: u64::from(self.current.tool_id),
+            // Smithay identifies Wayland tablet tools by hardware serial.
+            // A direct consumer has its own tool_id namespace.
+            hardware_serial: (self.output_id.map_or(0, OutputId::get) << 32)
+                | u64::from(self.current.tool_id),
             hardware_id_wacom: 0,
             capabilities,
         }
@@ -621,6 +707,7 @@ impl TabletToolButtonEvent<AnlandInputBackend> for AnlandTabletEvent {
 /// polled from the consumer.
 #[derive(Debug)]
 pub struct AnlandInputBackend {
+    pub output_id: Option<OutputId>,
     pub native_w: u32,
     pub native_h: u32,
     /// Scale from the consumer's physical pixel deltas to niri's logical
@@ -630,9 +717,7 @@ pub struct AnlandInputBackend {
     pub scale: f64,
     pub time_offset: u64,
     consumer_device_announced: bool,
-    pressed_keys: BTreeSet<i32>,
-    pressed_buttons: BTreeSet<i32>,
-    touch_slots: BTreeSet<i32>,
+    touch_slots: BTreeMap<i32, u32>,
     tablet_devices: BTreeSet<u32>,
     tablet_tools: BTreeMap<u32, ffi::TabletSample>,
     pending_events: VecDeque<smithay::backend::input::InputEvent<AnlandInputBackend>>,
@@ -641,14 +726,13 @@ pub struct AnlandInputBackend {
 impl Default for AnlandInputBackend {
     fn default() -> Self {
         Self {
+            output_id: None,
             native_w: 0,
             native_h: 0,
             scale: 1.5,
             time_offset: 0,
             consumer_device_announced: false,
-            pressed_keys: BTreeSet::new(),
-            pressed_buttons: BTreeSet::new(),
-            touch_slots: BTreeSet::new(),
+            touch_slots: BTreeMap::new(),
             tablet_devices: BTreeSet::new(),
             tablet_tools: BTreeMap::new(),
             pending_events: VecDeque::new(),
@@ -665,10 +749,7 @@ impl AnlandInputBackend {
         }
     }
 
-    /// Announce the persistent consumer device once per backend lifetime.
-    ///
-    /// Niri discovers its touch capability through the standard DeviceAdded
-    /// event. Keep it registered across consumer reconnects.
+    /// Announce the primary consumer device once for the shared seat.
     pub(super) fn queue_consumer_device_added(&mut self) {
         if self.consumer_device_announced {
             return;
@@ -676,7 +757,7 @@ impl AnlandInputBackend {
 
         self.pending_events
             .push_back(smithay::backend::input::InputEvent::DeviceAdded {
-                device: AnlandDevice::consumer(),
+                device: AnlandDevice::consumer(self.output_id),
             });
         self.consumer_device_announced = true;
     }
@@ -705,7 +786,7 @@ impl AnlandInputBackend {
         for device_id in devices {
             self.pending_events
                 .push_back(smithay::backend::input::InputEvent::DeviceRemoved {
-                    device: AnlandDevice::tablet(device_id),
+                    device: AnlandDevice::tablet(device_id, self.output_id),
                 });
         }
     }
@@ -715,22 +796,22 @@ impl AnlandInputBackend {
         _assembler_previous: ffi::TabletSample,
         current: ffi::TabletSample,
     ) {
-        let previous = self
-            .tablet_tools
-            .get(&current.tool_id)
-            .copied()
-            .unwrap_or(ffi::TabletSample {
-                tool_id: current.tool_id,
-                tool_type: current.tool_type,
-                capabilities: current.capabilities,
-                device_id: current.device_id,
-                ..ffi::TabletSample::default()
-            });
+        let previous =
+            self.tablet_tools
+                .get(&current.tool_id)
+                .copied()
+                .unwrap_or(ffi::TabletSample {
+                    tool_id: current.tool_id,
+                    tool_type: current.tool_type,
+                    capabilities: current.capabilities,
+                    device_id: current.device_id,
+                    ..ffi::TabletSample::default()
+                });
         let device_id = current.device_id;
         if self.tablet_devices.insert(device_id) {
             self.pending_events
                 .push_back(smithay::backend::input::InputEvent::DeviceAdded {
-                    device: AnlandDevice::tablet(device_id),
+                    device: AnlandDevice::tablet(device_id, self.output_id),
                 });
         }
 
@@ -857,6 +938,7 @@ impl AnlandInputBackend {
         seat_button_count: u32,
     ) {
         let event = AnlandTabletEvent {
+            output_id: self.output_id,
             previous,
             current,
             extent: (self.native_w, self.native_h),
@@ -873,48 +955,32 @@ impl AnlandInputBackend {
         });
     }
 
-    /// Replay these through State::process_input_event before new-session input,
-    /// so Smithay grabs/modifiers and niri's shortcut state see real releases.
-    pub fn take_releases(&mut self) -> Vec<ffi::InputEvent> {
-        let mut events = Vec::new();
-        for code in std::mem::take(&mut self.pressed_keys) {
-            events.push(ffi::InputEvent {
-                type_: ffi::INPUT_TYPE_KEY,
-                code,
-                action: ffi::INPUT_ACTION_UP,
-                ..Default::default()
-            });
+    /// Replay touch releases before removing the output and its global.
+    pub fn touch_releases(&self) -> Vec<ffi::InputEvent> {
+        if self.touch_slots.is_empty() {
+            return Vec::new();
         }
-        for code in std::mem::take(&mut self.pressed_buttons) {
-            events.push(ffi::InputEvent {
-                type_: ffi::INPUT_TYPE_POINTER_BUTTON,
-                code,
-                action: 0,
-                ..Default::default()
-            });
-        }
-        let touches = std::mem::take(&mut self.touch_slots);
-        let had_touches = !touches.is_empty();
-        for pointer_id in touches {
-            events.push(ffi::InputEvent {
+        let mut events: Vec<_> = self
+            .touch_slots
+            .keys()
+            .map(|&pointer_id| ffi::InputEvent {
                 type_: ffi::INPUT_TYPE_TOUCH,
                 pointer_id,
                 action: ffi::INPUT_ACTION_UP,
                 ..Default::default()
-            });
-        }
-        if had_touches {
-            events.push(ffi::InputEvent {
-                type_: ffi::INPUT_TYPE_TOUCH_FRAME,
-                ..Default::default()
-            });
-        }
+            })
+            .collect();
+        events.push(ffi::InputEvent {
+            type_: ffi::INPUT_TYPE_TOUCH_FRAME,
+            ..Default::default()
+        });
         events
     }
 
     fn base(&self, x: f64, y: f64) -> AnlandEventBase {
         let now = crate::utils::get_monotonic_time().as_micros() as u64;
         AnlandEventBase {
+            output_id: self.output_id,
             time_usec: now.saturating_sub(self.time_offset),
             native_w: self.native_w,
             native_h: self.native_h,
@@ -956,6 +1022,7 @@ impl InputBackend for AnlandInputBackend {
 pub fn translate(
     backend: &mut AnlandInputBackend,
     raw: &ffi::InputEvent,
+    pointer_constrained: bool,
 ) -> Option<smithay::backend::input::InputEvent<AnlandInputBackend>> {
     use smithay::backend::input::{ButtonState, InputEvent as I, KeyState};
 
@@ -964,30 +1031,6 @@ pub fn translate(
         return backend.pop_pending();
     }
 
-    match raw.type_ {
-        ffi::INPUT_TYPE_KEY => {
-            if raw.action == ffi::INPUT_ACTION_DOWN {
-                backend.pressed_keys.insert(raw.code.max(0));
-            } else {
-                backend.pressed_keys.remove(&raw.code.max(0));
-            }
-        }
-        ffi::INPUT_TYPE_POINTER_BUTTON => {
-            if raw.action != 0 {
-                backend.pressed_buttons.insert(raw.code);
-            } else {
-                backend.pressed_buttons.remove(&raw.code);
-            }
-        }
-        ffi::INPUT_TYPE_TOUCH => {
-            if raw.action == ffi::INPUT_ACTION_DOWN {
-                backend.touch_slots.insert(raw.pointer_id.max(0));
-            } else if raw.action == ffi::INPUT_ACTION_UP {
-                backend.touch_slots.remove(&raw.pointer_id.max(0));
-            }
-        }
-        _ => {}
-    }
     let base = |x: f64, y: f64| backend.base(x, y);
 
     match raw.type_ {
@@ -1002,11 +1045,19 @@ pub fn translate(
                 },
             },
         }),
-        ffi::INPUT_TYPE_POINTER_MOTION => {
-            // The consumer also includes an absolute position, but using it
-            // here makes pointer-lock clients fight the compositor's warp.
-            // Feed the relative deltas instead so both the desktop pointer
-            // and zwp_relative_pointer follow the same path.
+        ffi::INPUT_TYPE_POINTER_MOTION if !pointer_constrained => {
+            if !raw.x.is_finite() || !raw.y.is_finite() {
+                return None;
+            }
+            Some(I::PointerMotionAbsolute {
+                event: AnlandPointerMotionAbsoluteEvent(base(f64::from(raw.x), f64::from(raw.y))),
+            })
+        }
+        ffi::INPUT_TYPE_POINTER_MOTION | ffi::INPUT_TYPE_POINTER_RELATIVE => {
+            // Niri's relative path applies active lock and confinement regions.
+            if !raw.dx.is_finite() || !raw.dy.is_finite() {
+                return None;
+            }
             let scale = if backend.scale.is_finite() && backend.scale > 0. {
                 backend.scale
             } else {
@@ -1040,7 +1091,25 @@ pub fn translate(
             },
         }),
         ffi::INPUT_TYPE_TOUCH => {
-            let slot = TouchSlot::from(Some(raw.pointer_id.max(0) as u32));
+            // Smithay touch slots are seat-wide. Android pointer IDs begin at
+            // zero independently on every consumer surface.
+            static NEXT_SLOT: AtomicU32 = AtomicU32::new(1);
+            let pointer_id = raw.pointer_id.max(0);
+            let slot = match raw.action {
+                ffi::INPUT_ACTION_DOWN => {
+                    if backend.touch_slots.contains_key(&pointer_id) {
+                        return None;
+                    }
+                    let slot = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
+                    backend.touch_slots.insert(pointer_id, slot);
+                    slot
+                }
+                ffi::INPUT_ACTION_MOVE => *backend.touch_slots.get(&pointer_id)?,
+                ffi::INPUT_ACTION_UP => backend.touch_slots.remove(&pointer_id)?,
+                _ => return None,
+            };
+            let slot = TouchSlot::from(Some(slot));
+            let base = |x: f64, y: f64| backend.base(x, y);
             match raw.action {
                 ffi::INPUT_ACTION_DOWN => Some(I::TouchDown {
                     event: AnlandTouchDownEvent {
@@ -1071,25 +1140,123 @@ pub fn translate(
 }
 
 #[cfg(test)]
-mod consumer_device_tests {
+mod seat_tests {
+    use super::*;
+    use smithay::backend::input::InputEvent;
+
+    #[test]
+    fn absolute_pointer_motion_uses_the_sending_outputs_extent() {
+        let output_id = OutputId::next();
+        let mut backend = AnlandInputBackend::new(1280, 720);
+        backend.output_id = Some(output_id);
+        let raw = ffi::InputEvent {
+            type_: ffi::INPUT_TYPE_POINTER_MOTION,
+            x: 640.0,
+            y: 180.0,
+            ..Default::default()
+        };
+
+        let Some(InputEvent::PointerMotionAbsolute { event }) =
+            translate(&mut backend, &raw, false)
+        else {
+            panic!("missing absolute pointer sample");
+        };
+        assert_eq!(event.device().output_id, Some(output_id));
+        assert_eq!(event.x_transformed(640), 320.0);
+        assert_eq!(event.y_transformed(360), 90.0);
+    }
+
+    #[test]
+    fn constrained_or_relative_pointer_motion_preserves_deltas() {
+        let mut backend = AnlandInputBackend::new(1280, 720);
+        backend.scale = 2.0;
+        for (type_, constrained) in [
+            (ffi::INPUT_TYPE_POINTER_MOTION, true),
+            (ffi::INPUT_TYPE_POINTER_RELATIVE, false),
+        ] {
+            let raw = ffi::InputEvent {
+                type_,
+                dx: 8.0,
+                dy: -4.0,
+                ..Default::default()
+            };
+            let Some(InputEvent::PointerMotion { event }) =
+                translate(&mut backend, &raw, constrained)
+            else {
+                panic!("missing relative pointer sample");
+            };
+            assert_eq!(event.delta_x(), 4.0);
+            assert_eq!(event.delta_y(), -2.0);
+        }
+    }
+
+    #[test]
+    fn key_and_button_transitions_are_shared_between_outputs() {
+        let primary = OutputId::next();
+        let secondary = OutputId::next();
+        let mut seat = SeatInput::default();
+        for (type_, down, up) in [
+            (
+                ffi::INPUT_TYPE_KEY,
+                ffi::INPUT_ACTION_DOWN,
+                ffi::INPUT_ACTION_UP,
+            ),
+            (ffi::INPUT_TYPE_POINTER_BUTTON, 1, 0),
+        ] {
+            let press = ffi::InputEvent {
+                type_,
+                action: down,
+                code: 42,
+                ..Default::default()
+            };
+            let release = ffi::InputEvent {
+                action: up,
+                ..press
+            };
+            assert!(seat.track(primary, &press));
+            assert!(!seat.track(primary, &press));
+            assert!(!seat.track(secondary, &press));
+            assert!(seat.take_releases(secondary).is_empty());
+            let releases = seat.take_releases(primary);
+            assert_eq!(releases.len(), 1);
+            assert_eq!(
+                (releases[0].type_, releases[0].code, releases[0].action),
+                (type_, 42, up),
+            );
+
+            assert!(seat.track(primary, &press));
+            assert!(!seat.track(secondary, &press));
+            assert!(!seat.track(secondary, &release));
+            assert!(seat.track(primary, &release));
+
+            assert!(seat.track(primary, &press));
+            assert!(seat.track(secondary, &release));
+            assert!(seat.take_releases(primary).is_empty());
+            assert!(!seat.track(primary, &release));
+        }
+    }
+}
+
+#[cfg(test)]
+mod touch_tests {
     use super::*;
     use smithay::backend::input::InputEvent;
 
     #[test]
     fn consumer_device_is_announced_once() {
+        let output_id = OutputId::next();
         let mut backend = AnlandInputBackend::new(1000, 500);
+        backend.output_id = Some(output_id);
         assert!(backend.pop_pending().is_none());
 
         backend.queue_consumer_device_added();
         backend.queue_consumer_device_added();
 
-        let device = match backend.pop_pending() {
-            Some(InputEvent::DeviceAdded { device }) => device,
-            _ => panic!("expected consumer DeviceAdded event"),
+        let Some(InputEvent::DeviceAdded { device }) = backend.pop_pending() else {
+            panic!("expected consumer DeviceAdded event");
         };
-
-        assert_eq!(device, AnlandDevice::consumer());
-        assert_eq!(device.id(), "anland");
+        assert_eq!(device, AnlandDevice::consumer(Some(output_id)));
+        assert_eq!(device.id(), format!("anland-{}", output_id.get()));
         assert!(device.has_capability(DeviceCapability::Keyboard));
         assert!(device.has_capability(DeviceCapability::Pointer));
         assert!(device.has_capability(DeviceCapability::Touch));
@@ -1103,13 +1270,12 @@ mod consumer_device_tests {
     #[test]
     fn consumer_device_survives_session_cleanup() {
         let mut backend = AnlandInputBackend::new(1000, 500);
+        backend.output_id = Some(OutputId::next());
         backend.queue_consumer_device_added();
-        let device = match backend.pop_pending() {
-            Some(InputEvent::DeviceAdded { device }) => device,
-            _ => panic!("expected consumer DeviceAdded event"),
+        let Some(InputEvent::DeviceAdded { device }) = backend.pop_pending() else {
+            panic!("expected consumer DeviceAdded event");
         };
 
-        // Simulate a disconnect with two active touch contacts.
         for pointer_id in [1, 2] {
             let raw = ffi::InputEvent {
                 type_: ffi::INPUT_TYPE_TOUCH,
@@ -1118,32 +1284,69 @@ mod consumer_device_tests {
                 ..Default::default()
             };
             assert!(matches!(
-                translate(&mut backend, &raw),
+                translate(&mut backend, &raw, false),
                 Some(InputEvent::TouchDown { event }) if event.device() == device
             ));
         }
 
         backend.queue_tablet_releases();
-        let releases = backend.take_releases();
+        let releases = backend.touch_releases();
         assert_eq!(releases.len(), 3);
         for (release, pointer_id) in releases[..2].iter().zip([1, 2]) {
             assert_eq!(release.type_, ffi::INPUT_TYPE_TOUCH);
             assert_eq!(release.pointer_id, pointer_id);
             assert_eq!(release.action, ffi::INPUT_ACTION_UP);
             assert!(matches!(
-                translate(&mut backend, release),
+                translate(&mut backend, release, false),
                 Some(InputEvent::TouchUp { event }) if event.device() == device
             ));
         }
         assert!(matches!(
-            translate(&mut backend, &releases[2]),
-            Some(InputEvent::TouchFrame { .. })
+            translate(&mut backend, &releases[2], false),
+            Some(InputEvent::TouchFrame { event }) if event.device() == device
         ));
-        assert!(backend.take_releases().is_empty());
+        assert!(backend.touch_releases().is_empty());
 
-        // A new consumer session must reuse the same registered device.
         backend.queue_consumer_device_added();
         assert!(backend.pop_pending().is_none());
+    }
+
+    #[test]
+    fn matching_android_ids_use_different_seat_slots() {
+        let mut primary = AnlandInputBackend::new(1920, 1080);
+        primary.output_id = Some(OutputId::next());
+        let mut external = AnlandInputBackend::new(1280, 720);
+        external.output_id = Some(OutputId::next());
+        let raw = ffi::InputEvent {
+            type_: ffi::INPUT_TYPE_TOUCH,
+            action: ffi::INPUT_ACTION_DOWN,
+            pointer_id: 0,
+            x: 640.0,
+            y: 360.0,
+            ..Default::default()
+        };
+
+        let Some(InputEvent::TouchDown { event: first }) = translate(&mut primary, &raw, false)
+        else {
+            panic!("missing primary touch");
+        };
+        let Some(InputEvent::TouchDown { event: second }) = translate(&mut external, &raw, false)
+        else {
+            panic!("missing external touch");
+        };
+        assert_ne!(first.slot(), second.slot());
+        assert_ne!(first.device(), second.device());
+        assert_eq!(second.device().output_id, external.output_id);
+        assert_eq!(second.x_transformed(1280), 640.0);
+
+        let releases = external.touch_releases();
+        let Some(InputEvent::TouchUp { event }) = translate(&mut external, &releases[0], false)
+        else {
+            panic!("missing external touch release");
+        };
+        assert_eq!(event.slot(), second.slot());
+        assert!(external.touch_releases().is_empty());
+        assert_eq!(primary.touch_releases().len(), 2);
     }
 }
 
@@ -1228,11 +1431,18 @@ mod tablet_tests {
         backend.enqueue_tablet_frame(sample, sample);
         let events = std::iter::from_fn(|| backend.pop_pending()).collect::<Vec<_>>();
 
-        assert!(matches!(events.first(), Some(InputEvent::DeviceAdded { .. })));
-        assert!(matches!(events.get(1), Some(InputEvent::TabletToolProximity { event })
-            if event.state() == ProximityState::In));
-        assert!(matches!(events.get(2), Some(InputEvent::TabletToolTip { event })
-            if event.tip_state() == TabletToolTipState::Down));
+        assert!(matches!(
+            events.first(),
+            Some(InputEvent::DeviceAdded { .. })
+        ));
+        assert!(
+            matches!(events.get(1), Some(InputEvent::TabletToolProximity { event })
+            if event.state() == ProximityState::In)
+        );
+        assert!(
+            matches!(events.get(2), Some(InputEvent::TabletToolTip { event })
+            if event.tip_state() == TabletToolTipState::Down)
+        );
         assert_eq!(events.len(), 5);
     }
 

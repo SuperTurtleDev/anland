@@ -17,20 +17,16 @@ static anland_device *device(anland_niri_bridge *b)
     return b ? anland_de_backend_device(b->backend) : NULL;
 }
 
-anland_niri_bridge *anland_niri_open(const char *endpoint)
+static anland_niri_bridge *open_backend(anland_de_backend *backend)
 {
-    /* Use the shared scene/device lifecycle. No global backend selector or
-     * separate presentation service can redirect this producer. */
-    const anland_present_config_t present = { .endpoint = endpoint };
-    anland_de_backend_config_t cfg = { .present = present, .name = "niri" };
-    anland_niri_bridge *b = calloc(1, sizeof(*b));
-    if (!b)
+    if (!backend)
         return NULL;
-    b->backend = anland_de_backend_create(&cfg);
-    if (!b->backend) {
-        free(b);
+    anland_niri_bridge *b = calloc(1, sizeof(*b));
+    if (!b) {
+        anland_de_backend_destroy(backend);
         return NULL;
     }
+    b->backend = backend;
     anland_layer_desc_t layer = {
         .kind = ANLAND_LAYER_NORMAL, .name = "niri composite",
         .opacity = 1.0f, .visible = true
@@ -40,6 +36,29 @@ anland_niri_bridge *anland_niri_open(const char *endpoint)
         return NULL;
     }
     return b;
+}
+anland_niri_bridge *anland_niri_open(const char *endpoint)
+{
+    const anland_de_backend_config_t cfg = {
+        .present = { .endpoint = endpoint }, .name = "niri"
+    };
+    return open_backend(anland_de_backend_create(&cfg));
+}
+anland_niri_bridge *anland_niri_open_direct(const int *fds, const anland_niri_output *mode,
+                                            const char *name)
+{
+    if (!fds || !mode) {
+        if (fds) {
+            for (size_t i = 0; i < ANLAND_DEVICE_DISPLAY_DIRECT_FDS; ++i) {
+                if (fds[i] >= 0)
+                    close(fds[i]);
+            }
+        }
+        errno = EINVAL;
+        return NULL;
+    }
+    const struct screen_info info = {mode->width, mode->height, mode->format, mode->refresh_mhz};
+    return open_backend(anland_de_backend_create_from_fds(fds, &info, name));
 }
 void anland_niri_close(anland_niri_bridge *b)
 {
@@ -66,6 +85,10 @@ int anland_niri_connected(anland_niri_bridge *b)
 int anland_niri_daemon_alive(anland_niri_bridge *b)
 {
     return device(b) && anland_device_is_daemon_alive(device(b));
+}
+int anland_niri_data_fd(anland_niri_bridge *b)
+{
+    return device(b) ? anland_device_data_fd(device(b)) : -1;
 }
 uint64_t anland_niri_generation(anland_niri_bridge *b)
 {
@@ -206,6 +229,7 @@ int anland_niri_poll_input(anland_niri_bridge *b, anland_niri_input *out)
             out->action = ev.touch.action; out->x = ev.touch.x;
             out->y = ev.touch.y; out->pointer_id = ev.touch.pointer_id; break;
         case ANLAND_DEVICE_IN_PTR_MOTION:
+        case ANLAND_DEVICE_IN_POINTER_RELATIVE:
             out->x = ev.pointer_motion.x; out->y = ev.pointer_motion.y;
             out->dx = ev.pointer_motion.dx; out->dy = ev.pointer_motion.dy; break;
         case ANLAND_DEVICE_IN_PTR_BUTTON:
@@ -220,7 +244,22 @@ int anland_niri_poll_input(anland_niri_bridge *b, anland_niri_input *out)
         case ANLAND_DEVICE_IN_TEXT_INPUT: out->payload_size = ev.text_input.size; break;
         case ANLAND_DEVICE_IN_RESOURCE:
         case ANLAND_DEVICE_IN_RESOURCE_INVALID:
-            out->resource_type = ev.resource.type; out->fd_count = ev.resource.fdnum; break;
+            out->resource_type = ev.resource.type;
+            out->fd_count = ev.resource.fdnum;
+            out->resource_id = ev.resource.id;
+            out->resource_serial = ev.resource.serial;
+            break;
+        case ANLAND_DEVICE_IN_DISPLAY_EVENT:
+            out->display = (anland_niri_display_event) {
+                .id = ev.display_event.id,
+                .refresh_mhz = ev.display_event.refresh_mhz,
+                .width = ev.display_event.width,
+                .height = ev.display_event.height,
+                .action = ev.display_event.action,
+                .format = ev.display_event.format,
+                .announcement = ev.display_event.announcement
+            };
+            break;
         default: break;
         }
         return rc;
@@ -252,9 +291,9 @@ int anland_niri_send_clipboard(anland_niri_bridge *b, const void *buf, size_t si
 {
     return device(b) ? anland_device_set_clipboard(device(b), buf, size) : -1;
 }
-int anland_niri_request_resources(anland_niri_bridge *b, uint32_t service)
+int anland_niri_request_resources(anland_niri_bridge *b, uint32_t service, const uint32_t *args)
 {
-    return device(b) ? anland_device_request_resources(device(b), service, NULL) : -1;
+    return device(b) ? anland_device_request_resources(device(b), service, args) : -1;
 }
 int anland_niri_set_consumer_var(anland_niri_bridge *b, uint32_t var, uint32_t value)
 {

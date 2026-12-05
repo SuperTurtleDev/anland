@@ -8,8 +8,9 @@
 namespace Aquamarine {
     class CAnlandAllocator : public IAllocator {
       public:
-        explicit CAnlandAllocator(Hyprutils::Memory::CWeakPointer<CAnlandBackend> owner) : m_owner(owner) { ; }
-        bool import(const anland_de_target_t& target);
+        CAnlandAllocator(Hyprutils::Memory::CWeakPointer<CAnlandBackend> owner,
+                        Hyprutils::Memory::CWeakPointer<CAnlandOutput> output) : m_owner(owner), m_output(output) {}
+        bool import(anland_de_backend* transport, const anland_de_target_t& target);
         Hyprutils::Memory::CSharedPointer<IBuffer> acquire(const SAllocatorBufferParams&, Hyprutils::Memory::CSharedPointer<CSwapchain>) override;
         Hyprutils::Memory::CSharedPointer<IBuffer> nextBuffer(int* age) override;
         Hyprutils::Memory::CSharedPointer<CBackend> getBackend() override;
@@ -21,6 +22,7 @@ namespace Aquamarine {
         std::vector<Hyprutils::Memory::CSharedPointer<CAnlandBuffer>> buffers;
       private:
         Hyprutils::Memory::CWeakPointer<CAnlandBackend> m_owner;
+        Hyprutils::Memory::CWeakPointer<CAnlandOutput> m_output;
         size_t m_cursor = 0;
     };
 }

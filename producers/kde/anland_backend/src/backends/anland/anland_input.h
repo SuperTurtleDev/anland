@@ -45,6 +45,7 @@ public:
     bool isLidSwitch() const override;
 
     // Event injection helpers (called by AnlandBackend from the data-fd reader).
+    void pointerMotionRelative(const QPointF &delta);
     void pointerMotion(const QPointF &position, const QPointF &delta, const QPointF &deltaNonAccelerated);
     void pointerButton(quint32 button, bool pressed);
     void pointerAxis(PointerAxis axis, qreal delta, qint32 deltaV120);
@@ -56,14 +57,14 @@ public:
     void touchCancel();
     void tabletFrame(const anland_tablet_sample &previous,
                      const anland_tablet_sample &sample,
-                     const QPointF &position);
+                     const QPointF &position, uint32_t connector);
 
 private:
     class TabletTool;
-    TabletTool *tabletTool(const anland_tablet_sample &sample);
+    TabletTool *tabletTool(const anland_tablet_sample &sample, uint32_t connector);
 
     bool m_enabled = true;
-    QHash<quint32, TabletTool *> m_tabletTools;
+    QHash<quint64, TabletTool *> m_tabletTools;
 };
 
 class AnlandInputBackend : public InputBackend

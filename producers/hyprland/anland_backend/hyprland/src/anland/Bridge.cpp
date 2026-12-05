@@ -34,7 +34,7 @@ void Anland::renderImportFailed(SP<Aquamarine::IOutput> output, SP<Aquamarine::I
     const auto implementation = output->getBackend();
     if (!implementation || implementation->type() != Aquamarine::AQ_BACKEND_ANLAND) return;
     if (auto owner = Hyprutils::Memory::dynamicPointerCast<Aquamarine::CAnlandBackend>(implementation))
-        owner->notifyRenderImportFailure(buffer);
+        owner->notifyRenderImportFailure(output.get(), buffer);
 }
 
 size_t Anland::swapchainLength(SP<Aquamarine::IOutput> output, size_t nativeLength) {
@@ -42,7 +42,7 @@ size_t Anland::swapchainLength(SP<Aquamarine::IOutput> output, size_t nativeLeng
     const auto implementation = output->getBackend();
     if (!implementation || implementation->type() != Aquamarine::AQ_BACKEND_ANLAND) return nativeLength;
     const auto owner = Hyprutils::Memory::dynamicPointerCast<Aquamarine::CAnlandBackend>(implementation);
-    return owner ? owner->renderBufferCount() : 0;
+    return owner ? owner->renderBufferCount(output.get()) : 0;
 }
 
 uint32_t Anland::renderTargetFormat(SP<Aquamarine::IOutput> output) {
@@ -52,7 +52,7 @@ uint32_t Anland::renderTargetFormat(SP<Aquamarine::IOutput> output) {
     if (!implementation || implementation->type() != Aquamarine::AQ_BACKEND_ANLAND)
         return DRM_FORMAT_INVALID;
     const auto owner = Hyprutils::Memory::dynamicPointerCast<Aquamarine::CAnlandBackend>(implementation);
-    if (!owner || !owner->renderBufferCount())
+    if (!owner || !owner->renderBufferCount(output.get()))
         return DRM_FORMAT_INVALID;
     const auto formats = output->getRenderFormats();
     if (formats.size() != 1)
@@ -72,7 +72,15 @@ std::optional<bool> Anland::outputHdrMode(SP<Aquamarine::IOutput> output) {
     const auto implementation = output->getBackend();
     if (!implementation || implementation->type() != Aquamarine::AQ_BACKEND_ANLAND) return std::nullopt;
     const auto owner = Hyprutils::Memory::dynamicPointerCast<Aquamarine::CAnlandBackend>(implementation);
-    return owner ? std::optional<bool>{owner->hdrEnabled()} : std::nullopt;
+    return owner ? std::optional<bool>{owner->hdrEnabled(output.get())} : std::nullopt;
+}
+
+void Anland::configureModeRule(SP<Aquamarine::IOutput> output, Config::CMonitorRule& rule) {
+    if (!outputHdrMode(output).has_value()) return;
+    if (const auto mode = output->preferredMode()) {
+        rule.m_resolution = mode->pixelSize;
+        rule.m_refreshRate = mode->refreshRate / 1000.f;
+    }
 }
 
 void Anland::configureColorRule(SP<Aquamarine::IOutput> output, Config::CMonitorRule& rule) {
@@ -83,7 +91,7 @@ void Anland::configureColorRule(SP<Aquamarine::IOutput> output, Config::CMonitor
     // Fixed consumer buffers determine both precision and encoding. Monitor
     // rules/ICC/auto-HDR must not silently put sRGB pixels into a PQ surface.
     fixedOutputColorRule(rule, *hdr, NCMType::CM_HDR, NCMType::CM_SRGB, NTransferFunction::TF_SRGB,
-                         owner->hdrSdrWhiteNits(), Aquamarine::CAnlandBackend::hdrPeakNits());
+                         owner->hdrSdrWhiteNits(output.get()), Aquamarine::CAnlandBackend::hdrPeakNits());
 }
 
 float Anland::hdrContentGain(SP<Aquamarine::IOutput> output) {
@@ -91,5 +99,5 @@ float Anland::hdrContentGain(SP<Aquamarine::IOutput> output) {
     const auto implementation = output->getBackend();
     if (!implementation || implementation->type() != Aquamarine::AQ_BACKEND_ANLAND) return 1.0f;
     const auto owner = Hyprutils::Memory::dynamicPointerCast<Aquamarine::CAnlandBackend>(implementation);
-    return owner ? owner->hdrContentGain() : 1.0f;
+    return owner ? owner->hdrContentGain(output.get()) : 1.0f;
 }

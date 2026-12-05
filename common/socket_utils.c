@@ -4,21 +4,29 @@
 #include "socket_utils.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
 
-int send_fds(int sock, const void *data, size_t data_len,
-             const int *fds, int fd_count)
+ssize_t send_fds_once(int sock, const void *data, size_t data_len,
+                     const int *fds, int fd_count, int flags)
 {
+    flags |= MSG_NOSIGNAL;
+    if (fd_count == 0)
+        return send(sock, data, data_len, flags);
+    if (fd_count < 0) {
+        errno = EINVAL;
+        return -1;
+    }
     struct iovec iov = {
         .iov_base = (void *)data,
         .iov_len  = data_len,
     };
 
-    char cmsg_buf[CMSG_SPACE(sizeof(int) * fd_count)];
+    _Alignas(struct cmsghdr) char cmsg_buf[CMSG_SPACE(sizeof(int) * fd_count)];
     memset(cmsg_buf, 0, sizeof(cmsg_buf));
 
     struct msghdr msg = {
@@ -34,19 +42,35 @@ int send_fds(int sock, const void *data, size_t data_len,
     cmsg->cmsg_len   = CMSG_LEN(sizeof(int) * fd_count);
     memcpy(CMSG_DATA(cmsg), fds, sizeof(int) * fd_count);
 
-    ssize_t n = sendmsg(sock, &msg, MSG_NOSIGNAL);
+    return sendmsg(sock, &msg, flags);
+}
+
+int send_fds(int sock, const void *data, size_t data_len,
+             const int *fds, int fd_count)
+{
+    if (fd_count == 0)
+        return send_all(sock, data, data_len);
+    ssize_t n;
+    do {
+        n = send_fds_once(sock, data, data_len, fds, fd_count, 0);
+    } while (n < 0 && errno == EINTR);
     return (n == (ssize_t)data_len) ? 0 : -1;
 }
 
 int recv_fds(int sock, void *data, size_t data_len,
              int *fds, int fd_count, int *fds_received)
 {
+    *fds_received = 0;
+    if (fd_count < 0) {
+        errno = EINVAL;
+        return -1;
+    }
     struct iovec iov = {
         .iov_base = data,
         .iov_len  = data_len,
     };
 
-    char cmsg_buf[CMSG_SPACE(sizeof(int) * fd_count)];
+    _Alignas(struct cmsghdr) char cmsg_buf[CMSG_SPACE(sizeof(int) * fd_count)];
     memset(cmsg_buf, 0, sizeof(cmsg_buf));
 
     struct msghdr msg = {
@@ -56,36 +80,69 @@ int recv_fds(int sock, void *data, size_t data_len,
         .msg_controllen = sizeof(cmsg_buf),
     };
 
-    ssize_t n = recvmsg(sock, &msg, MSG_CMSG_CLOEXEC);
-    if (n <= 0)
+    ssize_t n;
+    do {
+        n = recvmsg(sock, &msg, MSG_CMSG_CLOEXEC);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0)
         return -1;
 
-    *fds_received = 0;
-    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
-    if (cmsg && cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS) {
-        int count = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
-        if (count > fd_count)
-            count = fd_count;
-        memcpy(fds, CMSG_DATA(cmsg), sizeof(int) * count);
-        *fds_received = count;
+    for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg); cmsg;
+         cmsg = CMSG_NXTHDR(&msg, cmsg)) {
+        if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS ||
+            cmsg->cmsg_len < CMSG_LEN(0))
+            continue;
+        size_t count = (cmsg->cmsg_len - CMSG_LEN(0)) / sizeof(int);
+        const int *received = (const int *)CMSG_DATA(cmsg);
+        for (size_t i = 0; i < count; i++) {
+            if (n > 0 && *fds_received < fd_count)
+                fds[(*fds_received)++] = received[i];
+            else
+                close(received[i]);
+        }
     }
 
-    return (int)n;
+    return n > 0 ? (int)n : -1;
+}
+
+static int connect_unix_with_flags(const char *path, int flags)
+{
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    size_t length = strlen(path);
+    if (length >= sizeof(addr.sun_path)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    memcpy(addr.sun_path, path, length + 1);
+
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | flags, 0);
+    if (fd < 0)
+        return -1;
+
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        int error = errno;
+        close(fd);
+        errno = error;
+        return -1;
+    }
+    return fd;
 }
 
 int connect_unix(const char *path)
 {
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    return connect_unix_with_flags(path, 0);
+}
+
+int try_connect_unix(const char *path)
+{
+    int fd = connect_unix_with_flags(path, SOCK_NONBLOCK);
     if (fd < 0)
         return -1;
-
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
-
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+    int flags = fcntl(fd, F_GETFL);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) < 0) {
+        int error = errno;
         close(fd);
+        errno = error;
         return -1;
     }
     return fd;

@@ -42,7 +42,7 @@ class AnlandOutput : public Output
     Q_OBJECT
 
 public:
-    AnlandOutput(AnlandBackend *parent, const QString &name);
+    AnlandOutput(AnlandBackend *parent, const QString &name, bool primary = true);
     ~AnlandOutput() override;
 
 #ifdef ANLAND_KWIN_68
@@ -72,7 +72,7 @@ public:
     const AnlandColorDescription &wireColorDescription() const;
 
     /** @p pixelSize and @p refresh (in mHz) come from the display daemon. */
-    void init(const QSize &pixelSize, int refresh, qreal scale);
+    void init(const QSize &pixelSize, int refresh, qreal scale, const QPoint &position = {});
     void updateEnabled(bool enabled);
 
     /** Retune the render cycle when the consumer reports a new display refresh

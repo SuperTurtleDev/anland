@@ -9,8 +9,10 @@
 #include "anland_audio.h"
 #include "anland_camera.h"
 #include "anland_egl_backend.h"
+#include "anland_format.h"
 #include "anland_input.h"
 #include "libdisplay_producer/anland_hdr.h"
+#include "protocol.h"
 #include "anland_logging.h"
 #include "anland_output.h"
 #include "anland_text_input.h"
@@ -40,7 +42,9 @@
 
 #include <xf86drm.h>
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -109,42 +113,64 @@ static std::unique_ptr<AnlandRenderDevice> openRenderDevice()
 }
 #endif
 
-static void detachAudioBeforeConsumerRelease(void *)
-{
-    anland_audio_set_fd(-1);
-}
-
 AnlandBackend::AnlandBackend(const QString &socketPath, QObject *parent)
     : OutputBackend(parent)
     , m_socketPath(resolveSocketPath(socketPath))
 {
 }
 
+AnlandBackend::OutputSession::~OutputSession()
+{
+    anland_de_backend_destroy(present);
+}
+
 AnlandBackend::~AnlandBackend()
 {
-    teardownNotifiers();
-    // Stop the audio engine before disconnect() closes the audio fd it borrows.
-    anland_audio_stop();
-    // Stop the camera engine (it owns its own resource fds; closes them itself).
-    anland_camera_stop();
     if (m_reconnectTimer) {
         m_reconnectTimer->stop();
     }
-    releaseTabletTools();
-    m_textInput.reset();
-    m_inputDevice.reset();
-    // m_outputs are QObject children of this backend; ~QObject deletes them.
-    m_outputs.clear();
-    // The presentation facade owns the scene/device. DE code only borrows them.
-    if (m_presentBackend) {
-        anland_de_backend_destroy(m_presentBackend);
-        m_presentBackend = nullptr;
-        m_scene = nullptr;
-        m_device = nullptr;
-        m_outputLayer = 0;
+    while (!m_secondary.empty()) {
+        // Workspace and the OpenGL backend may already have been destroyed.
+        auto &session = *m_secondary.begin()->second;
+        teardownNotifiers(session);
+        // Same contract as the primary output below: never leave keys, buttons,
+        // touches or tablet tips pressed on an input device we are tearing down.
+        releaseInput(session);
+        if (session.output) {
+            m_outputs.removeOne(session.output);
+            session.output->unref();
+            session.output = nullptr;
+        }
+        m_secondary.erase(m_secondary.begin());
     }
-    // The EGL display is released by its owner (RenderDevice on 6.7, or
-    // m_eglDisplay on older versions); no manual eglTerminate is needed.
+    teardownNotifiers(m_primary);
+    anland_audio_stop();
+    anland_camera_stop();
+    releaseInput(m_primary);
+    if (m_primary.output) {
+        m_outputs.removeOne(m_primary.output);
+        m_primary.output->unref();
+        m_primary.output = nullptr;
+    }
+}
+
+bool AnlandBackend::bindPresentation(OutputSession &session)
+{
+    if (!session.present) {
+        return false;
+    }
+    session.backend = this;
+    session.scene = anland_de_backend_scene(session.present);
+    session.device = anland_de_backend_device(session.present);
+    anland_device_set_pre_release_cb(session.device, &AnlandBackend::preReleaseTrampoline, &session);
+    const anland_layer_desc_t desc{
+        .parent_id = 0,
+        .kind = ANLAND_LAYER_NORMAL,
+        .name = "kwin-output",
+        .opacity = 1.0f,
+        .visible = true,
+    };
+    return anland_de_backend_add_window_desc(session.present, 1, &desc, &session.layer) == 0;
 }
 
 bool AnlandBackend::initialize()
@@ -160,9 +186,9 @@ bool AnlandBackend::initialize()
     backendConfig.name = "kwin";
     QElapsedTimer retryLogTimer;
     bool waitingForDaemon = false;
-    while (!m_presentBackend) {
-        m_presentBackend = anland_de_backend_create(&backendConfig);
-        if (m_presentBackend) {
+    while (!m_primary.present) {
+        m_primary.present = anland_de_backend_create(&backendConfig);
+        if (m_primary.present) {
             break;
         }
 
@@ -181,34 +207,17 @@ bool AnlandBackend::initialize()
         }
         QThread::msleep(s_reconnectIntervalMs);
     }
-    m_scene = anland_de_backend_scene(m_presentBackend);
-    m_device = anland_de_backend_device(m_presentBackend);
-    // One layer represents this output. The legacy presentation flattens the
-    // scene, so KWin keeps compositing all windows into the output buffer.
-    const anland_layer_desc_t layerDesc{
-        .parent_id = 0,
-        .kind = ANLAND_LAYER_NORMAL,
-        .name = "kwin-output",
-        .opacity = 1.0f,
-        .visible = true,
-    };
-    if (anland_de_backend_add_window_desc(m_presentBackend, 1, &layerDesc,
-                                          &m_outputLayer) != 0) {
+    if (!bindPresentation(m_primary)) {
         qCWarning(KWIN_ANLAND) << "failed to create the output layer";
-        anland_de_backend_destroy(m_presentBackend);
-        m_presentBackend = nullptr;
-        m_scene = nullptr;
-        m_device = nullptr;
         return false;
     }
 
-    anland_device_set_pre_release_cb(m_device, detachAudioBeforeConsumerRelease, nullptr);
-    anland_device_set_fallback_cb(m_device, &AnlandBackend::fallbackTrampoline, this);
+    anland_device_set_fallback_cb(m_primary.device, &AnlandBackend::fallbackTrampoline, this);
 
     anland_device_output_t out{};
-    const int nout = anland_device_get_outputs(m_device, &out, 1);
+    const int nout = anland_device_get_outputs(m_primary.device, &out, 1);
     qCInfo(KWIN_ANLAND) << "connected to daemon at"
-                        << QString::fromLocal8Bit(anland_device_socket_path(m_device))
+                        << QString::fromLocal8Bit(anland_device_socket_path(m_primary.device))
                         << "outputs" << nout << "screen" << out.width << "x" << out.height
                         << "refresh" << out.refresh_mhz << "mHz";
 
@@ -236,6 +245,7 @@ bool AnlandBackend::initialize()
 
     auto *output = new AnlandOutput(this, QStringLiteral("anland-1"));
     output->init(QSize(out.width, out.height), static_cast<int>(out.refresh_mhz), 1.0);
+    m_primary.output = output;
     m_outputs.append(output);
     Q_EMIT outputAdded(output);
     output->updateEnabled(true);
@@ -366,9 +376,50 @@ void AnlandBackend::setEglDisplay(std::unique_ptr<EglDisplay> &&display)
 #endif
 #endif
 
-bool AnlandBackend::presentFrame(int fenceFd)
+const AnlandBackend::OutputSession *AnlandBackend::sessionFor(const AnlandOutput *output) const
 {
-    if (m_inFallback || !m_scene || m_outputLayer == 0) {
+    if (!output) {
+        return nullptr;
+    }
+    if (output == m_primary.output) {
+        return &m_primary;
+    }
+    for (const auto &[id, session] : m_secondary) {
+        if (session->output == output) {
+            return session.get();
+        }
+    }
+    return nullptr;
+}
+
+anland_device *AnlandBackend::device(const AnlandOutput *output) const
+{
+    const auto *session = sessionFor(output);
+    return session ? session->device : nullptr;
+}
+
+bool AnlandBackend::consumerReadyForImport(const AnlandOutput *output) const
+{
+    const auto *session = sessionFor(output);
+    return session && !session->closing && anland_device_is_connected(session->device);
+}
+
+int AnlandBackend::targetBufferIndex(const AnlandOutput *output) const
+{
+    const auto *session = sessionFor(output);
+    anland_de_target_t target{};
+    if (!session || session->closing ||
+        anland_de_backend_get_writable_target(session->present, &target) != 0 ||
+        target.generation != session->generation) {
+        return -1;
+    }
+    return int(target.index);
+}
+
+bool AnlandBackend::presentFrame(AnlandOutput *output, int fenceFd)
+{
+    const auto *session = sessionFor(output);
+    if (!session || session->closing || !anland_device_is_connected(session->device)) {
         if (fenceFd >= 0) {
             close(fenceFd);
         }
@@ -379,7 +430,7 @@ bool AnlandBackend::presentFrame(int fenceFd)
     // scene, so the commit describes one full-output layer regardless of how many
     // windows KWin composited into it.
     anland_device_output_t out{};
-    if (anland_device_get_outputs(m_device, &out, 1) != 1 ||
+    if (anland_device_get_outputs(session->device, &out, 1) != 1 ||
         out.width == 0 || out.height == 0) {
         if (fenceFd >= 0) {
             close(fenceFd);
@@ -389,13 +440,13 @@ bool AnlandBackend::presentFrame(int fenceFd)
 
     anland_layer_state_t state;
     memset(&state, 0, sizeof(state));
-    state.layer_id = m_outputLayer;
+    state.layer_id = session->layer;
     // The render target comes from the shared layer, which validated the slot and
     // stamped it with the session it belongs to. Reading the legacy consumer slot
     // here would let a stale selection from a dead session be presented.
     anland_de_target_t target{};
-    if (anland_de_backend_get_target(m_presentBackend, &target) != 0 ||
-        target.generation != m_sessionGeneration ||
+    if (anland_de_backend_get_target(session->present, &target) != 0 ||
+        target.generation != session->generation ||
         target.index >= target.count) {
         qCWarning(KWIN_ANLAND) << "no usable render target for this session";
         if (fenceFd >= 0) {
@@ -418,7 +469,7 @@ bool AnlandBackend::presentFrame(int fenceFd)
     // SUBMITTED is not PRESENTED: this only accepts the transaction. Completion
     // arrives later through the scene's event queue (see dispatchSceneEvents),
     // which is what AnlandOutput::onConsumerReady() reacts to.
-    if (anland_de_backend_commit(m_presentBackend, &state, 1, nullptr) != 0) {
+    if (anland_de_backend_commit(session->present, &state, 1, nullptr) != 0) {
         if (fenceFd >= 0) {
             close(fenceFd); // rejected: the commit did not take the fence
         }
@@ -432,45 +483,45 @@ bool AnlandBackend::presentFrame(int fenceFd)
         close(fenceFd);
     }
 
-    return anland_de_backend_present(m_presentBackend) == 0;
+    const bool presented = anland_de_backend_present(session->present) == 0;
+    if (!presented && !anland_device_is_connected(session->device)) {
+        dropOutputSession(output);
+    }
+    return presented;
 }
 
-void AnlandBackend::handleBufferImportFailure()
+void AnlandBackend::dropOutputSession(AnlandOutput *output)
 {
-    // A ready consumer without imported buffers cannot ever begin a frame.
-    // Drop its session so the reconnect timer can retry the import.
-    anland_de_backend_drop_session(m_presentBackend);
-    enterFallback();
-}
-
-void AnlandBackend::dispatchSceneEvents()
-{
-    if (!m_scene) {
+    if (output == m_primary.output) {
+        anland_de_backend_drop_session(m_primary.present);
+        enterFallback();
         return;
     }
+    for (const auto &[id, session] : m_secondary) {
+        if (session->output == output) {
+            retireSecondary(*session);
+            return;
+        }
+    }
+}
 
+void AnlandBackend::dispatchSceneEvents(OutputSession &session)
+{
     anland_scene_event_t events[ANLAND_SCENE_EVENT_QUEUE];
     size_t count = 0;
-    if (anland_de_backend_dispatch(m_presentBackend,
-                                   events,
-                                   ANLAND_SCENE_EVENT_QUEUE,
-                                   &count) != 0) {
+    if (anland_de_backend_dispatch(session.present, events, ANLAND_SCENE_EVENT_QUEUE, &count) != 0) {
         return;
     }
 
+    AnlandOutput *output = session.output;
     for (size_t i = 0; i < count; i++) {
         switch (events[i].type) {
         case ANLAND_SCENE_EVENT_PRESENTED:
-            // The frame reached the consumer: the RenderLoop frame may complete.
-            if (!m_outputs.isEmpty()) {
-                m_outputs[0]->onFramePresented();
-            }
+            output->onFramePresented();
             break;
         case ANLAND_SCENE_EVENT_COMMIT_DROPPED:
             qCWarning(KWIN_ANLAND) << "frame commit dropped, reason" << int(events[i].u.dropped.reason);
-            if (!m_outputs.isEmpty()) {
-                m_outputs[0]->onFrameDropped();
-            }
+            output->onFrameDropped();
             break;
         case ANLAND_SCENE_EVENT_BUFFER_RELEASED:
             if (events[i].u.released.release_fence_fd >= 0) {
@@ -478,36 +529,13 @@ void AnlandBackend::dispatchSceneEvents()
             }
             break;
         case ANLAND_SCENE_EVENT_OUTPUT_CHANGED:
-            if (!m_outputs.isEmpty()) {
-                m_outputs[0]->onOutputGeometryChanged(QSize(events[i].u.output.width,
-                                                            events[i].u.output.height),
-                                                      static_cast<int>(events[i].u.output.refresh_mhz));
-            }
+            output->onOutputGeometryChanged(QSize(events[i].u.output.width, events[i].u.output.height),
+                                            int(session.id ? session.refresh : events[i].u.output.refresh_mhz));
             break;
         case ANLAND_SCENE_EVENT_RENDER_TARGET_READY:
-            // The shared layer published the buffer slot to draw into next, and
-            // anland_de_backend_get_target() reports it from here on. Track it so
-            // presentFrame() commits the same slot, and reject a target that
-            // belongs to a session this backend is not serving.
-            if (events[i].u.target_ready.generation != m_sessionGeneration) {
-                qCWarning(KWIN_ANLAND) << "ignoring render target from stale session"
-                                       << events[i].u.target_ready.generation;
-                break;
-            }
-            if (events[i].u.target_ready.index >= events[i].u.target_ready.count) {
-                qCWarning(KWIN_ANLAND) << "invalid render target index"
-                                       << events[i].u.target_ready.index;
-                enterFallback();
-                break;
-            }
-            m_currentBuffer = int(events[i].u.target_ready.index);
-            m_bufferCount = events[i].u.target_ready.count;
-            // Wake only if this slot owes content from earlier frames. The
-            // layer supplies its accumulated repaint in beginFrame(); do not
-            // turn buffer catch-up into new full-screen scene damage.
-            if (!m_outputs.isEmpty()) {
-                if (AnlandEglLayer *layer = m_outputs[0]->eglLayer()) {
-                    layer->scheduleBufferCatchUp(m_currentBuffer);
+            if (events[i].u.target_ready.generation == session.generation) {
+                if (AnlandEglLayer *layer = output->eglLayer()) {
+                    layer->scheduleBufferCatchUp(int(events[i].u.target_ready.index));
                 }
             }
             break;
@@ -515,92 +543,128 @@ void AnlandBackend::dispatchSceneEvents()
     }
 }
 
-void AnlandBackend::setupNotifiers()
+void AnlandBackend::setupNotifiers(OutputSession &session)
 {
-    teardownNotifiers();
-
-    const int dataFd = anland_device_data_fd(m_device);
-    if (dataFd >= 0) {
-        m_inputNotifier = new QSocketNotifier(dataFd, QSocketNotifier::Read, this);
-        connect(m_inputNotifier, &QSocketNotifier::activated, this, [this]() {
-            onInputReadable();
+    teardownNotifiers(session);
+    auto watch = [this](int fd, auto callback) -> QSocketNotifier * {
+        if (fd < 0) {
+            return nullptr;
+        }
+        auto *notifier = new QSocketNotifier(fd, QSocketNotifier::Read, this);
+        connect(notifier, &QSocketNotifier::activated, this, callback);
+        return notifier;
+    };
+    session.inputNotifier = watch(anland_device_data_fd(session.device), [this, &session]() {
+        if (session.output) {
+            onInputReadable(session);
+        } else {
+            activateSecondary(session);
+        }
+    });
+    if (session.output) {
+        session.bufferNotifier = watch(anland_device_buffer_ready_fd(session.device), [this, &session]() {
+            onBufferReady(session);
+        });
+        session.sceneNotifier = watch(anland_scene_event_fd(session.scene), [this, &session]() {
+            dispatchSceneEvents(session);
         });
     }
+    session.fenceNotifier = watch(anland_device_direct_fence_fd(session.device), [this, &session]() {
+        // The consumer never writes fence messages. Read readiness means EOF.
+        retireSecondary(session);
+    });
+}
 
-    const int bufReadyFd = anland_device_buffer_ready_fd(m_device);
-    if (bufReadyFd >= 0) {
-        m_bufReadyNotifier = new QSocketNotifier(bufReadyFd, QSocketNotifier::Read, this);
-        connect(m_bufReadyNotifier, &QSocketNotifier::activated, this, [this]() {
-            onBufferReady();
-        });
+void AnlandBackend::teardownNotifiers(OutputSession &session)
+{
+    for (QSocketNotifier **notifier : {&session.inputNotifier, &session.bufferNotifier,
+                                      &session.fenceNotifier, &session.sceneNotifier}) {
+        if (*notifier) {
+            (*notifier)->setEnabled(false);
+            (*notifier)->disconnect(this);
+            (*notifier)->deleteLater();
+            *notifier = nullptr;
+        }
     }
 }
 
-void AnlandBackend::teardownNotifiers()
+void AnlandBackend::onInputReadable(OutputSession &session)
 {
-    if (m_inputNotifier) {
-        m_inputNotifier->setEnabled(false);
-        m_inputNotifier->deleteLater();
-        m_inputNotifier = nullptr;
+    const bool primary = &session == &m_primary;
+    if (session.closing || (primary && m_inFallback)) {
+        return;
     }
-    if (m_bufReadyNotifier) {
-        m_bufReadyNotifier->setEnabled(false);
-        m_bufReadyNotifier->deleteLater();
-        m_bufReadyNotifier = nullptr;
+
+    if (primary && m_displayResponse && !readDisplayResources()) {
+        return;
+    }
+    for (int count = 0; count < 64; ++count) {
+        anland_device_input_t ev;
+        const int result = anland_device_poll_input(session.device, &ev, 0);
+        if (result <= 0) {
+            if (result < 0 && !primary) {
+                retireSecondary(session);
+            }
+            return;
+        }
+        processInputEvent(session, ev);
+        if (session.closing || (primary && m_inFallback)) {
+            return;
+        }
+        if (primary && m_displayResponse && !readDisplayResources()) {
+            return;
+        }
     }
 }
 
-void AnlandBackend::onInputReadable()
+static QPoint outputOrigin(const AnlandOutput *output)
 {
-    if (m_inFallback) return;
-
-    anland_device_input_t ev;
-    while (anland_device_poll_input(m_device, &ev, 0) > 0) {
-        processInputEvent(ev);
-        if (m_inFallback) break; // poll_input_event may have triggered fallback
-    }
+#ifdef ANLAND_KWIN_66
+    return output->position();
+#else
+    return output->geometry().topLeft();
+#endif
 }
 
-QPointF AnlandBackend::mapInputToLogical(const QPointF &devicePoint) const
+QPointF AnlandBackend::mapInputToLogical(const AnlandOutput *output, const QPointF &devicePoint) const
 {
-    AnlandOutput *output = m_outputs[0];
-    // The compositor maps logical -> device with transform().map(p, pixelSize()),
-    // so the inverse maps device -> logical with the inverted transform bounded by
-    // the device-space size (modeSize, the buffer's native landscape extent).
-    // Then divide out the output scale to land in global logical coordinates.
     const QPointF logical = output->transform().inverted().map(devicePoint, QSizeF(output->modeSize()));
-    return logical / output->scale();
+    return QPointF(outputOrigin(output)) + logical / output->scale();
 }
 
-QPointF AnlandBackend::mapInputDeltaToLogical(const QPointF &deviceDelta) const
+QPointF AnlandBackend::mapInputDeltaToLogical(const AnlandOutput *output, const QPointF &deviceDelta) const
 {
-    AnlandOutput *output = m_outputs[0];
     const OutputTransform transform = output->transform().inverted();
     const QSizeF bounds = QSizeF(output->modeSize());
-    const QPointF mappedDelta = transform.map(deviceDelta, bounds) - transform.map(QPointF(0, 0), bounds);
-    return mappedDelta / output->scale();
+    return (transform.map(deviceDelta, bounds) - transform.map(QPointF(), bounds)) / output->scale();
 }
 
-void AnlandBackend::processInputEvent(const anland_device_input_t &ev)
+void AnlandBackend::processInputEvent(OutputSession &session, const anland_device_input_t &ev)
 {
     if (!m_inputDevice) {
+        return;
+    }
+
+    AnlandOutput *output = session.output;
+    const bool primary = &session == &m_primary;
+    if (!primary && (ev.type == ANLAND_DEVICE_IN_CLIPBOARD || ev.type == ANLAND_DEVICE_IN_TEXT_INPUT ||
+                     ev.type == ANLAND_DEVICE_IN_RESOURCE || ev.type == ANLAND_DEVICE_IN_RESOURCE_INVALID ||
+                     ev.type == INPUT_TYPE_DISPLAY_EVENT)) {
+        retireSecondary(session);
         return;
     }
 
     if (anland_tablet_is_event(ev.type)) {
         anland_tablet_sample previous{};
         anland_tablet_sample sample{};
-        const int result = anland_tablet_feed(&m_tabletAssembler, &ev, &previous, &sample);
+        const int result = anland_tablet_feed(&session.tablet, &ev, &previous, &sample);
         if (result < 0) {
-            releaseTabletTools();
+            releaseInput(session);
             qCWarning(KWIN_ANLAND) << "invalid native tablet event, dropping consumer session";
-            anland_de_backend_drop_session(m_presentBackend);
-            enterFallback();
-        } else if (result == 1) {
-            const QPointF position = m_outputs.isEmpty()
-                ? QPointF(sample.x, sample.y)
-                : mapInputToLogical(QPointF(sample.x, sample.y));
-            m_inputDevice->tabletFrame(previous, sample, position);
+            dropOutputSession(output);
+        } else if (result == 1 && (output->isEnabled() || (previous.flags & TABLET_FLAG_PROXIMITY))) {
+            const QPointF position = mapInputToLogical(output, QPointF(sample.x, sample.y));
+            m_inputDevice->tabletFrame(previous, sample, position, session.connector);
         }
         return;
     }
@@ -611,7 +675,7 @@ void AnlandBackend::processInputEvent(const anland_device_input_t &ev)
             // Reject before allocating or narrowing to QByteArray's length type.
             // The unread payload belongs to this session; never parse it as input.
             qCWarning(KWIN_ANLAND) << "oversized input payload, dropping session:" << size;
-            anland_de_backend_drop_session(m_presentBackend);
+            anland_de_backend_drop_session(m_primary.present);
             enterFallback();
             return;
         }
@@ -619,49 +683,73 @@ void AnlandBackend::processInputEvent(const anland_device_input_t &ev)
 
     switch (ev.type) {
     case ANLAND_DEVICE_IN_PTR_MOTION: {
-        if (m_outputs.isEmpty()) {
-            break;
-        }
-        if (!std::isfinite(ev.pointer_motion.x) || !std::isfinite(ev.pointer_motion.y)
+        if (!output->isEnabled()
+            || !std::isfinite(ev.pointer_motion.x) || !std::isfinite(ev.pointer_motion.y)
             || !std::isfinite(ev.pointer_motion.dx) || !std::isfinite(ev.pointer_motion.dy)) {
             break;
         }
-        const QPointF pos = mapInputToLogical(QPointF(ev.pointer_motion.x, ev.pointer_motion.y));
-        const QPointF delta = mapInputDeltaToLogical(QPointF(ev.pointer_motion.dx, ev.pointer_motion.dy));
+        const QPointF pos = mapInputToLogical(output, QPointF(ev.pointer_motion.x, ev.pointer_motion.y));
+        const QPointF delta = mapInputDeltaToLogical(output, QPointF(ev.pointer_motion.dx, ev.pointer_motion.dy));
         m_inputDevice->pointerMotion(pos, delta, delta);
         break;
     }
-    case ANLAND_DEVICE_IN_PTR_BUTTON:
-        m_inputDevice->pointerButton(ev.pointer_button.button, ev.pointer_button.pressed != 0);
+    case INPUT_TYPE_POINTER_RELATIVE:
+        if (output->isEnabled()
+            && std::isfinite(ev.pointer_motion.dx) && std::isfinite(ev.pointer_motion.dy)) {
+            m_inputDevice->pointerMotionRelative(mapInputDeltaToLogical(output,
+                QPointF(ev.pointer_motion.dx, ev.pointer_motion.dy)));
+        }
         break;
+    case ANLAND_DEVICE_IN_PTR_BUTTON: {
+        const bool pressed = ev.pointer_button.pressed != 0;
+        if (pressed) {
+            if (!output->isEnabled()) {
+                break;
+            }
+            session.buttons.insert(ev.pointer_button.button);
+        } else {
+            clearButtonAcrossSessions(ev.pointer_button.button);
+        }
+        m_inputDevice->pointerButton(ev.pointer_button.button, pressed);
+        break;
+    }
     case ANLAND_DEVICE_IN_PTR_AXIS: {
+        if (!output->isEnabled()) {
+            break;
+        }
         // protocol axis: 0 = vertical scroll, 1 = horizontal scroll (wayland order)
         const PointerAxis axis =
             ev.pointer_axis.axis == 0 ? PointerAxis::Vertical : PointerAxis::Horizontal;
         m_inputDevice->pointerAxis(axis, ev.pointer_axis.value, ev.pointer_axis.discrete * 120);
         break;
     }
-    case ANLAND_DEVICE_IN_KEY:
-        if (m_textInput) {
-            m_textInput->key(ev.key.keycode, ev.key.action == ANLAND_DEVICE_ACTION_DOWN);
+    case ANLAND_DEVICE_IN_KEY: {
+        const bool pressed = ev.key.action == ANLAND_DEVICE_ACTION_DOWN;
+        if (pressed) {
+            session.keys.insert(ev.key.keycode);
         } else {
-            m_inputDevice->keyboardKey(ev.key.keycode, ev.key.action == ANLAND_DEVICE_ACTION_DOWN);
+            clearKeyAcrossSessions(ev.key.keycode);
         }
+        emitKey(ev.key.keycode, pressed);
         break;
+    }
     case ANLAND_DEVICE_IN_TOUCH: {
-        const QPointF pos = mapInputToLogical(QPointF(ev.touch.x, ev.touch.y));
-        switch (ev.touch.action) {
-        case ANLAND_DEVICE_ACTION_DOWN:
-            m_inputDevice->touchDown(ev.touch.pointer_id, pos);
+        if (!std::isfinite(ev.touch.x) || !std::isfinite(ev.touch.y)) {
             break;
-        case ANLAND_DEVICE_ACTION_UP:
-            m_inputDevice->touchUp(ev.touch.pointer_id);
-            break;
-        case ANLAND_DEVICE_ACTION_MOVE:
-            m_inputDevice->touchMotion(ev.touch.pointer_id, pos);
-            break;
-        default:
-            break;
+        }
+        const QPointF pos = mapInputToLogical(output, QPointF(ev.touch.x, ev.touch.y));
+        auto touch = session.touches.find(ev.touch.pointer_id);
+        if (ev.touch.action == ANLAND_DEVICE_ACTION_DOWN && touch == session.touches.end() &&
+            output->isEnabled() && m_nextTouchId < std::numeric_limits<int>::max()) {
+            session.touches.emplace(ev.touch.pointer_id, ++m_nextTouchId);
+            m_inputDevice->touchDown(m_nextTouchId, pos);
+        } else if (touch != session.touches.end()) {
+            if (ev.touch.action == ANLAND_DEVICE_ACTION_UP) {
+                m_inputDevice->touchUp(touch->second);
+                session.touches.erase(touch);
+            } else if (ev.touch.action == ANLAND_DEVICE_ACTION_MOVE && output->isEnabled()) {
+                m_inputDevice->touchMotion(touch->second, pos);
+            }
         }
         break;
     }
@@ -672,24 +760,23 @@ void AnlandBackend::processInputEvent(const anland_device_input_t &ev)
         if (ev.input_action.action == ANLAND_HDR_ACTION_SDR_WHITE) {
             // libdisplay_producer validates and stores the current session's
             // value before returning this existing ACTION event.
-            for (AnlandOutput *output : m_outputs) {
-                output->setHdrSdrWhiteNits(anland_device_hdr_sdr_white_nits(m_device));
-            }
+            output->setHdrSdrWhiteNits(anland_device_hdr_sdr_white_nits(session.device));
         } else if (ev.input_action.action == ANLAND_HDR_ACTION_CONTENT_GAIN) {
-            for (AnlandOutput *output : m_outputs) {
-                output->setHdrContentGainPercent(anland_device_hdr_content_gain_percent(m_device));
-            }
+            output->setHdrContentGainPercent(anland_device_hdr_content_gain_percent(session.device));
         }
         break;
     case ANLAND_DEVICE_IN_DISPLAY_REFRESH:
         // Not an input event: the consumer reports its live display refresh rate
         // (mHz) so we can repace the RenderLoop.
-        m_outputs[0]->setRefreshRate(static_cast<int>(ev.display.refresh_mhz));
+        if (ev.display.refresh_mhz > 0 && ev.display.refresh_mhz <= INT32_MAX) {
+            session.refresh = ev.display.refresh_mhz;
+            output->setRefreshRate(int(session.refresh));
+        }
         break;
     case ANLAND_DEVICE_IN_CLIPBOARD: {
         const uint32_t size = ev.clipboard.size;
         QByteArray text(static_cast<int>(size), Qt::Uninitialized);
-        if (size == 0 || anland_device_read_input(m_device, text.data(), size, 5000) == 1) {
+        if (size == 0 || anland_device_read_input(m_primary.device, text.data(), size, 5000) == 1) {
             sendClipboardToKWin(text);
         }
         break;
@@ -700,11 +787,14 @@ void AnlandBackend::processInputEvent(const anland_device_input_t &ev)
             break;
         }
         QByteArray text(static_cast<int>(size), Qt::Uninitialized);
-        if (anland_device_read_input(m_device, text.data(), size, 5000) == 1) {
+        if (anland_device_read_input(m_primary.device, text.data(), size, 5000) == 1) {
             sendTextInputToKWin(text);
         }
         break;
     }
+    case INPUT_TYPE_DISPLAY_EVENT:
+        handleDisplayEvent(ev);
+        break;
     case ANLAND_DEVICE_IN_RESOURCE:
     case ANLAND_DEVICE_IN_RESOURCE_INVALID: {
         // The consumer is handing back the fds for a service we requested. The fdnum
@@ -712,6 +802,19 @@ void AnlandBackend::processInputEvent(const anland_device_input_t &ev)
         // before the next poll_input_event() and route them to the owning engine.
         const uint32_t service = ev.resource.type;
         const uint32_t fdnum = ev.resource.fdnum;
+        if (service == SERVICE_TYPE_DISPLAY) {
+            m_displayResponse = ev;
+            if (fdnum) {
+                // SCM_RIGHTS can arrive separately from the header.
+                QTimer::singleShot(5000, this, [this, generation = m_primary.generation, serial = ev.resource.serial]() {
+                    if (generation == m_primary.generation && m_displayResponse &&
+                        m_displayResponse->resource.serial == serial) {
+                        dropOutputSession(m_primary.output);
+                    }
+                });
+            }
+            break;
+        }
         constexpr int kMaxFds = 1 + 8; // ctrl + up to MAX_CAMERAS streams
         if (fdnum == 0) {
             if (service == ANLAND_DEVICE_SERVICE_CAMERA) {
@@ -721,13 +824,13 @@ void AnlandBackend::processInputEvent(const anland_device_input_t &ev)
         }
         if (fdnum > kMaxFds) {
             qCWarning(KWIN_ANLAND) << "oversized resource response, dropping session:" << fdnum;
-            anland_de_backend_drop_session(m_presentBackend);
+            anland_de_backend_drop_session(m_primary.present);
             enterFallback();
             break;
         }
         int fds[kMaxFds];
         int got = 0;
-        if (anland_device_read_fds(m_device, fds, static_cast<int>(fdnum), &got, 5000) != 1
+        if (anland_device_read_fds(m_primary.device, fds, static_cast<int>(fdnum), &got, 5000) != 1
             || got != static_cast<int>(fdnum)) {
             for (int i = 0; i < got; i++) {
                 ::close(fds[i]);
@@ -736,7 +839,7 @@ void AnlandBackend::processInputEvent(const anland_device_input_t &ev)
                 anland_camera_clear();
             }
             qCWarning(KWIN_ANLAND) << "resource fd count mismatch, dropping session";
-            anland_de_backend_drop_session(m_presentBackend);
+            anland_de_backend_drop_session(m_primary.present);
             enterFallback();
             break;
         }
@@ -760,24 +863,34 @@ void AnlandBackend::processInputEvent(const anland_device_input_t &ev)
     }
 }
 
-void AnlandBackend::onBufferReady()
+void AnlandBackend::onBufferReady(OutputSession &session)
 {
-    if (m_inFallback) {
+    if (session.closing || (&session == &m_primary && m_inFallback)) {
         return;
     }
 
-    // The consumer consumed the frame we handed over and selected the next buffer.
-    // pump() turns that acknowledgement into a PRESENTED event and publishes the
-    // next render target; the QSocketNotifier fired for this same fd, so a zero
-    // timeout is enough.
-    if (anland_de_backend_pump(m_presentBackend, 0) != 0) {
-        // The session proved unusable (corrupt buffer selection): the shared layer
-        // already dropped it, so stop rendering until the reconnect timer brings a
-        // fresh session up and the buffers are re-imported.
-        enterFallback();
+    if (anland_de_backend_pump(session.present, 0) != 0 ||
+        !anland_device_is_connected(session.device)) {
+        dropOutputSession(session.output);
         return;
     }
-    dispatchSceneEvents();
+    dispatchSceneEvents(session);
+}
+
+void AnlandBackend::preReleaseTrampoline(void *data)
+{
+    auto *session = static_cast<OutputSession *>(data);
+    if (session && session->backend) {
+        session->backend->onPreRelease(*session);
+    }
+}
+
+void AnlandBackend::onPreRelease(OutputSession &session)
+{
+    teardownNotifiers(session);
+    if (&session == &m_primary) {
+        anland_audio_set_fd(-1);
+    }
 }
 
 void AnlandBackend::fallbackTrampoline(void *data)
@@ -790,47 +903,24 @@ void AnlandBackend::enterFallback()
     if (m_inFallback) {
         return;
     }
+    m_inFallback = true;
     qCWarning(KWIN_ANLAND) << "consumer disconnected, entering fallback";
 
     if (m_textInput) {
         m_textInput->reset();
     }
-    if (m_inputDevice) {
-        m_inputDevice->touchCancel();
+    releaseInput(m_primary);
+    m_displayResponse.reset();
+    for (auto &[id, session] : m_secondary) {
+        retireSecondary(*session);
     }
-    releaseTabletTools();
 
-    // A frame may be in flight awaiting a buffer-ready that will never come now;
-    // fail it so the RenderLoop's frame accounting does not stall.
-    m_outputs[0]->stopRendering();
-
-    teardownNotifiers();
-
-    // Renderer is stopped: drop the imported dmabuf set now that the producer's fds
-    // are gone. The layer is null at startup (no GL backend attached yet).
-    if (AnlandEglLayer *layer = m_outputs[0]->eglLayer()) {
+    m_primary.output->stopRendering();
+    teardownNotifiers(m_primary);
+    if (AnlandEglLayer *layer = m_primary.output->eglLayer()) {
         layer->releaseBuffers();
     }
-
-    m_inFallback = true;
-
-    // No target is usable until a fresh session publishes one: the slot index
-    // belongs to the consumer that just went away.
-    m_currentBuffer = -1;
-    m_bufferCount = 0;
-
-    // Any commit still in flight belongs to the consumer we just lost; drop it so
-    // the DE gets COMMIT_DROPPED + BUFFER_RELEASED instead of waiting forever.
-    // (The device-level fallback has already fired at this point.)
-    if (m_scene) {
-        dispatchSceneEvents();
-    }
-
-    // Audio is already detached: startup has no consumer socket, and a consumer
-    // loss detaches the source before display_producer closes its borrowed fd.
-
-    // The consumer's camera fds are now dead: stop recording, detach from the
-    // resource fds and let the virtual camera nodes emit blank frames.
+    dispatchSceneEvents(m_primary);
     anland_camera_clear();
 
     if (m_reconnectTimer) {
@@ -838,20 +928,288 @@ void AnlandBackend::enterFallback()
     }
 }
 
-void AnlandBackend::releaseTabletTools()
+bool AnlandBackend::isKeyHeldElsewhere(const OutputSession &except, uint32_t key) const
 {
+    if (&m_primary != &except && m_primary.keys.count(key)) {
+        return true;
+    }
+    for (const auto &[id, other] : m_secondary) {
+        if (other.get() != &except && other->keys.count(key)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool AnlandBackend::isButtonHeldElsewhere(const OutputSession &except, uint32_t button) const
+{
+    if (&m_primary != &except && m_primary.buttons.count(button)) {
+        return true;
+    }
+    for (const auto &[id, other] : m_secondary) {
+        if (other.get() != &except && other->buttons.count(button)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void AnlandBackend::clearKeyAcrossSessions(uint32_t key)
+{
+    m_primary.keys.erase(key);
+    for (auto &[id, other] : m_secondary) {
+        other->keys.erase(key);
+    }
+}
+
+void AnlandBackend::clearButtonAcrossSessions(uint32_t button)
+{
+    m_primary.buttons.erase(button);
+    for (auto &[id, other] : m_secondary) {
+        other->buttons.erase(button);
+    }
+}
+
+void AnlandBackend::emitKey(uint32_t keycode, bool pressed)
+{
+    if (m_textInput) {
+        m_textInput->key(keycode, pressed);
+    } else if (m_inputDevice) {
+        m_inputDevice->keyboardKey(keycode, pressed);
+    }
+}
+
+void AnlandBackend::releaseInput(OutputSession &session)
+{
+    if (!m_inputDevice || !session.output) {
+        return;
+    }
+    const auto keys = std::move(session.keys);
+    session.keys.clear();
+    for (uint32_t key : keys) {
+        if (!isKeyHeldElsewhere(session, key)) {
+            emitKey(key, false);
+        }
+    }
+    const auto buttons = std::move(session.buttons);
+    session.buttons.clear();
+    for (uint32_t button : buttons) {
+        if (!isButtonHeldElsewhere(session, button)) {
+            m_inputDevice->pointerButton(button, false);
+        }
+    }
+    for (const auto &[unused, id] : session.touches) {
+        m_inputDevice->touchUp(id);
+    }
+    if (!session.touches.empty()) {
+        m_inputDevice->touchFrame();
+        session.touches.clear();
+    }
+
     unsigned cursor = 0;
     anland_tablet_sample previous{};
     anland_tablet_sample sample{};
+    while (anland_tablet_release_next(&session.tablet, &cursor, &previous, &sample)) {
+        const QPointF position = mapInputToLogical(session.output, QPointF(sample.x, sample.y));
+        m_inputDevice->tabletFrame(previous, sample, position, session.connector);
+    }
+}
 
-    while (anland_tablet_release_next(&m_tabletAssembler, &cursor, &previous, &sample)) {
-        if (!m_inputDevice) {
-            continue;
+void AnlandBackend::handleDisplayEvent(const anland_device_input_t &ev)
+{
+    const auto &display = ev.display_event;
+    if (!display.id) {
+        return;
+    }
+    if (display.action == DISPLAY_EVENT_REMOVE) {
+        removeSecondary(display.id);
+        return;
+    }
+    if (display.action == DISPLAY_EVENT_UPDATE) {
+        const auto it = m_secondary.find(display.id);
+        // Skip outputs that are already retiring: their notifiers and fds are gone.
+        if (it != m_secondary.end() && !it->second->closing && display.refresh_mhz > 0
+            && display.refresh_mhz <= INT32_MAX) {
+            it->second->refresh = display.refresh_mhz;
+            if (it->second->output) {
+                it->second->output->setRefreshRate(int(display.refresh_mhz));
+            }
         }
-        const QPointF position = m_outputs.isEmpty()
-            ? QPointF(sample.x, sample.y)
-            : mapInputToLogical(QPointF(sample.x, sample.y));
-        m_inputDevice->tabletFrame(previous, sample, position);
+        return;
+    }
+    if (display.action != DISPLAY_EVENT_ADD || !display.width || !display.height ||
+        !anlandConsumerHdrMode(display.format, m_primary.output->hdrAllowed()).has_value() ||
+        display.refresh_mhz > INT32_MAX) {
+        return;
+    }
+    removeSecondary(display.id);
+    // Each announcement costs one output plus a direct transport, so cap the number of
+    // concurrently live secondary outputs; ignore anything beyond it instead of letting
+    // a misbehaving consumer allocate without bound.
+    static constexpr size_t kMaxSecondaryOutputs = 8;
+    if (m_secondary.size() >= kMaxSecondaryOutputs) {
+        qCWarning(KWIN_ANLAND) << "too many secondary outputs, ignoring display" << display.id;
+        return;
+    }
+    auto session = std::make_unique<OutputSession>();
+    session->id = display.id;
+    session->serial = ++m_displaySerial;
+    session->width = display.width;
+    session->height = display.height;
+    session->format = display.format;
+    session->refresh = display.refresh_mhz;
+    session->connector = 2;
+    while (std::any_of(m_secondary.begin(), m_secondary.end(), [&](const auto &entry) {
+        return entry.second->connector == session->connector;
+    })) {
+        ++session->connector;
+    }
+    const uint32_t args[] = {session->id, session->serial, display.announcement};
+    m_secondary.emplace(display.id, std::move(session));
+    QTimer::singleShot(5000, this, [this, id = args[0], serial = args[1]]() {
+        const auto it = m_secondary.find(id);
+        if (it != m_secondary.end() && it->second->serial == serial && !it->second->output) {
+            removeSecondary(id);
+        }
+    });
+    if (anland_device_request_resources(m_primary.device, SERVICE_TYPE_DISPLAY, args) < 0) {
+        enterFallback();
+    }
+}
+
+bool AnlandBackend::readDisplayResources()
+{
+    const auto response = *m_displayResponse;
+    const uint32_t count = response.resource.fdnum;
+    int fds[DISPLAY_DIRECT_FDS];
+    if (count > DISPLAY_DIRECT_FDS) {
+        dropOutputSession(m_primary.output);
+        return false;
+    }
+    if (count) {
+        int received = 0;
+        const int result = anland_device_read_fds(m_primary.device, fds, DISPLAY_DIRECT_FDS, &received, 0);
+        if (result == 0) {
+            return false;
+        }
+        if (result < 0 || received != int(count)) {
+            for (int i = 0; i < received; ++i) {
+                close(fds[i]);
+            }
+            dropOutputSession(m_primary.output);
+            return false;
+        }
+    }
+    m_displayResponse.reset();
+
+    const auto it = m_secondary.find(response.resource.id);
+    if (it == m_secondary.end() || it->second->serial != response.resource.serial ||
+        it->second->closing || it->second->present) {
+        for (uint32_t i = 0; i < count; ++i) {
+            close(fds[i]);
+        }
+        return true;
+    }
+    auto &session = *it->second;
+    if (count != DISPLAY_DIRECT_FDS || response.type != ANLAND_DEVICE_IN_RESOURCE) {
+        for (uint32_t i = 0; i < count; ++i) {
+            close(fds[i]);
+        }
+        removeSecondary(session.id);
+        return true;
+    }
+
+    const screen_info mode{session.width, session.height, session.format, session.refresh};
+    const QByteArray name = QByteArrayLiteral("anland-") + QByteArray::number(session.connector);
+    session.present = anland_de_backend_create_from_fds(fds, &mode, name.constData());
+    if (!bindPresentation(session)) {
+        removeSecondary(session.id);
+        return true;
+    }
+    setupNotifiers(session);
+    activateSecondary(session);
+    return true;
+}
+
+void AnlandBackend::activateSecondary(OutputSession &session)
+{
+    if (anland_de_backend_reconnect(session.present) != 0) {
+        if (anland_device_data_fd(session.device) < 0) {
+            retireSecondary(session);
+        }
+        return;
+    }
+    anland_device_output_t mode{};
+    if (anland_device_get_outputs(session.device, &mode, 1) != 1 || !mode.connected ||
+        mode.width != session.width || mode.height != session.height) {
+        retireSecondary(session);
+        return;
+    }
+
+    session.generation = anland_scene_generation(session.scene);
+    QPoint position = outputOrigin(m_primary.output);
+    for (const auto *other : m_outputs) {
+        if (other->isEnabled()) {
+            const int right = outputOrigin(other).x() + qRound(other->pixelSize().width() / other->scale());
+            position.setX(std::max(position.x(), right));
+        }
+    }
+    auto *output = new AnlandOutput(this, QString::fromLatin1(mode.name), false);
+    session.output = output;
+    output->init(QSize(mode.width, mode.height), int(session.refresh), 1.0, position);
+    output->stopRendering();
+    m_outputs.append(output);
+    Q_EMIT outputAdded(output);
+    if (session.closing) {
+        return;
+    }
+    output->updateEnabled(true);
+    Q_EMIT outputsQueried();
+    setupNotifiers(session);
+    output->resumeRendering();
+    onBufferReady(session);
+    if (!session.closing) {
+        qCInfo(KWIN_ANLAND) << "external output connected" << output->name();
+    }
+}
+
+void AnlandBackend::retireSecondary(OutputSession &session)
+{
+    if (session.closing) {
+        return;
+    }
+    session.closing = true;
+    teardownNotifiers(session);
+    // A fence send can fail from inside presentFrame(). Destroy the output once
+    // the current render or input stack has unwound.
+    QTimer::singleShot(0, this, [this, id = session.id, serial = session.serial]() {
+        const auto it = m_secondary.find(id);
+        if (it != m_secondary.end() && it->second->serial == serial) {
+            removeSecondary(id);
+        }
+    });
+}
+
+void AnlandBackend::removeSecondary(uint32_t id)
+{
+    const auto it = m_secondary.find(id);
+    if (it == m_secondary.end()) {
+        return;
+    }
+    auto session = std::move(it->second);
+    m_secondary.erase(it);
+    teardownNotifiers(*session);
+    if (auto *output = session->output) {
+        releaseInput(*session);
+        output->stopRendering();
+        output->updateEnabled(false);
+        m_outputs.removeOne(output);
+        Q_EMIT outputRemoved(output);
+        Q_EMIT outputsQueried();
+#ifdef ANLAND_KWIN_66
+        output->setEglLayer(nullptr);
+#endif
+        output->unref();
     }
 }
 
@@ -865,27 +1223,27 @@ void AnlandBackend::onReconnectTimer()
     // A dead daemon invalidates the transport context, but not the public
     // device/scene/layer objects. Reopen the device in place so every owner keeps
     // the same stable identity and callbacks remain registered.
-    if (m_scene && !anland_device_is_daemon_alive(m_device)) {
+    if (m_primary.scene && !anland_device_is_daemon_alive(m_primary.device)) {
         qCWarning(KWIN_ANLAND) << "display daemon lost; reopening transport";
 
-        teardownNotifiers();
-        if (AnlandEglLayer *layer = m_outputs[0]->eglLayer()) {
+        teardownNotifiers(m_primary);
+        if (AnlandEglLayer *layer = m_primary.output->eglLayer()) {
             layer->releaseBuffers();
         }
         anland_audio_set_fd(-1);
         anland_camera_clear();
-        anland_de_backend_drop_session(m_presentBackend);
+        anland_de_backend_drop_session(m_primary.present);
 
-        if (anland_de_backend_reopen(m_presentBackend,
+        if (anland_de_backend_reopen(m_primary.present,
                                       m_socketPath.toLocal8Bit().constData()) != 0) {
             qCWarning(KWIN_ANLAND) << "failed to reopen anland transport; will retry";
             return;
         }
         qCInfo(KWIN_ANLAND) << "transport reopened at"
-                            << QString::fromLocal8Bit(anland_device_socket_path(m_device));
+                            << QString::fromLocal8Bit(anland_device_socket_path(m_primary.device));
     }
 
-    if (!m_presentBackend || !m_scene || !m_device || m_outputLayer == 0) {
+    if (!m_primary.present || !m_primary.scene || !m_primary.device || m_primary.layer == 0) {
         qCWarning(KWIN_ANLAND) << "presentation backend is unavailable; will retry";
         return;
     }
@@ -893,18 +1251,18 @@ void AnlandBackend::onReconnectTimer()
     // Old-session retirement can exceed one dispatch batch or need a retry.
     // Keep delivering those events while rendering is inhibited; reconnect
     // deliberately refuses to reuse buffer identities before they are drained.
-    dispatchSceneEvents();
-    if (anland_de_backend_reconnect(m_presentBackend) != 0) {
+    dispatchSceneEvents(m_primary);
+    if (anland_de_backend_reconnect(m_primary.present) != 0) {
         return; // still down; the next tick drains any remaining retirement debt
     }
 
     // try_exit_fallback() received a fresh dmabuf set. Do not leave fallback
     // until that set is usable: otherwise KWin resumes without a render target
     // and has no later path that retries the import.
-    AnlandEglLayer *layer = m_outputs[0]->eglLayer();
-    if (layer && !layer->importBuffers(anland_device_fb_count(m_device))) {
+    AnlandEglLayer *layer = m_primary.output->eglLayer();
+    if (layer && !layer->importBuffers(anland_device_fb_count(m_primary.device))) {
         qCWarning(KWIN_ANLAND) << "failed to import consumer buffers; retrying session";
-        anland_de_backend_drop_session(m_presentBackend);
+        anland_de_backend_drop_session(m_primary.present);
         return;
     }
 
@@ -914,22 +1272,25 @@ void AnlandBackend::onReconnectTimer()
 
     // This backend now serves a NEW consumer session. Capture its generation so
     // targets published for it are accepted and stale ones are refused.
-    m_sessionGeneration = anland_scene_generation(m_scene);
+    m_primary.generation = anland_scene_generation(m_primary.scene);
 
     // The adapter dropped any commit that belonged to the previous consumer and
     // reported the new output geometry; surface those events now.
-    dispatchSceneEvents();
+    dispatchSceneEvents(m_primary);
 
-    setupNotifiers();
+    setupNotifiers(m_primary);
     // Attach the fresh audio socket (a new socketpair was installed by pickup_fds).
-    anland_audio_set_fd(anland_device_audio_fd(m_device));
+    anland_audio_set_fd(anland_device_audio_fd(m_primary.device));
     // Render loop is resuming and the data channel is live: immediately request the
     // camera service. The consumer replies asynchronously with an ANLAND_DEVICE_IN_RESOURCE
     // event whose fds onInputReadable() hands to the camera engine. If the consumer
     // has the camera disabled it simply never registers the service and never replies,
     // so this is a harmless no-op in that case.
-    anland_device_request_resources(m_device, ANLAND_DEVICE_SERVICE_CAMERA, nullptr);
-    m_outputs[0]->resumeRendering();
+    anland_device_request_resources(m_primary.device, ANLAND_DEVICE_SERVICE_CAMERA, nullptr);
+    if (m_inFallback) {
+        return;
+    }
+    m_primary.output->resumeRendering();
     if (layer) {
         #ifdef ANLAND_KWIN_66
                     layer->addDeviceRepaint(Region::infinite());
@@ -947,6 +1308,11 @@ void AnlandBackend::onReconnectTimer()
     // client's (the consumer regresses every boost on its own fallback).
     sendSchedulingEvent(getpid(), ANLAND_DEVICE_SCHED_FLAG_SETTREE | ANLAND_DEVICE_SCHED_FLAG_ON);
     updateActiveScheduling(true);
+    uint32_t capabilities = ANLAND_DEVICE_EXTENDED_DISPLAY_AVAILABLE;
+    if (m_primary.output->hdrAllowed()) {
+        capabilities |= ANLAND_DEVICE_EXTENDED_DISPLAY_HDR10;
+    }
+    sendConsumerVar(ANLAND_DEVICE_VAR_EXTENDED_DISPLAY, capabilities);
 }
 
 void AnlandBackend::setupMouseCaptureTracking()
@@ -1047,7 +1413,7 @@ void AnlandBackend::sendConsumerVar(uint32_t var, uint32_t value)
         return;
     }
 
-    anland_device_set_consumer_var(m_device, var, value);
+    anland_device_set_consumer_var(m_primary.device, var, value);
 }
 
 // ---------------------------------------------------------------------------
@@ -1097,7 +1463,7 @@ void AnlandBackend::sendSchedulingEvent(pid_t pid, uint8_t flags)
         return;
     }
 
-    anland_device_scheduling(m_device, pid, flags);
+    anland_device_scheduling(m_primary.device, pid, flags);
 }
 
 static QByteArray readDataFromFd(FileDescriptor fd)
@@ -1215,7 +1581,7 @@ void AnlandBackend::sendClipboardToConsumer(const QByteArray &text)
         return;
     }
 
-    anland_device_set_clipboard(m_device, text.constData(),
+    anland_device_set_clipboard(m_primary.device, text.constData(),
                                 static_cast<size_t>(text.size()));
 }
 

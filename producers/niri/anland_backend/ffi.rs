@@ -20,6 +20,12 @@ pub const INPUT_TYPE_TEXT_INPUT: u32 = 9;
 pub const INPUT_TYPE_RESOURCE: u32 = 11;
 pub const INPUT_TYPE_RESOURCE_INVALID: u32 = 12;
 pub const INPUT_TYPE_TABLET_FRAME: u32 = 16;
+pub const INPUT_TYPE_DISPLAY_EVENT: u32 = 17;
+pub const INPUT_TYPE_POINTER_RELATIVE: u32 = 18;
+pub const DISPLAY_EVENT_ADD: u8 = 1;
+pub const DISPLAY_EVENT_UPDATE: u8 = 2;
+pub const DISPLAY_EVENT_REMOVE: u8 = 3;
+pub const DISPLAY_DIRECT_FDS: usize = 4;
 pub const INPUT_ACTION_DOWN: i32 = 0;
 pub const INPUT_ACTION_UP: i32 = 1;
 pub const INPUT_ACTION_MOVE: i32 = 2;
@@ -34,7 +40,10 @@ pub const TABLET_FLAG_CANCELED: u32 = 4;
 pub const TABLET_BUTTON_PRIMARY: u32 = 1;
 pub const TABLET_BUTTON_SECONDARY: u32 = 2;
 pub const SERVICE_TYPE_CAMERA: u32 = 1;
+pub const SERVICE_TYPE_DISPLAY: u32 = 2;
 pub const DEVICE_VAR_CAPTURE_MOUSE: u32 = 1;
+pub const DEVICE_VAR_EXTENDED_DISPLAY: u32 = 2;
+pub const EXTENDED_DISPLAY_AVAILABLE: u32 = 1;
 pub const SCHED_FLAG_SETTREE: u8 = 1;
 pub const SCHED_FLAG_ON: u8 = 2;
 
@@ -81,6 +90,17 @@ pub struct SceneEvent {
 }
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
+pub struct DisplayEvent {
+    pub id: u32,
+    pub refresh_mhz: u32,
+    pub width: u16,
+    pub height: u16,
+    pub action: u8,
+    pub format: u8,
+    pub announcement: u16,
+}
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
 pub struct InputEvent {
     pub type_: u32,
     pub action: i32,
@@ -96,6 +116,9 @@ pub struct InputEvent {
     pub resource_type: u32,
     pub fd_count: u32,
     pub refresh_mhz: u32,
+    pub resource_id: u32,
+    pub resource_serial: u32,
+    pub display: DisplayEvent,
     pub tablet_previous: TabletSample,
     pub tablet_current: TabletSample,
 }
@@ -118,12 +141,18 @@ pub struct TabletSample {
 }
 extern "C" {
     pub fn anland_niri_open(endpoint: *const c_char) -> *mut Bridge;
+    pub fn anland_niri_open_direct(
+        fds: *const c_int,
+        mode: *const Output,
+        name: *const c_char,
+    ) -> *mut Bridge;
     pub fn anland_niri_close(bridge: *mut Bridge);
     pub fn anland_niri_pump(bridge: *mut Bridge, timeout_ms: c_int) -> c_int;
     pub fn anland_niri_reconnect(bridge: *mut Bridge) -> c_int;
     pub fn anland_niri_reopen(bridge: *mut Bridge, endpoint: *const c_char) -> c_int;
     pub fn anland_niri_connected(bridge: *mut Bridge) -> c_int;
     pub fn anland_niri_daemon_alive(bridge: *mut Bridge) -> c_int;
+    pub fn anland_niri_data_fd(bridge: *mut Bridge) -> c_int;
     pub fn anland_niri_generation(bridge: *mut Bridge) -> u64;
     pub fn anland_niri_drop_session(bridge: *mut Bridge);
     pub fn anland_niri_output_info(bridge: *mut Bridge, out: *mut Output) -> c_int;
@@ -161,7 +190,11 @@ extern "C" {
         buf: *const c_void,
         size: usize,
     ) -> c_int;
-    pub fn anland_niri_request_resources(bridge: *mut Bridge, service: u32) -> c_int;
+    pub fn anland_niri_request_resources(
+        bridge: *mut Bridge,
+        service: u32,
+        args: *const u32,
+    ) -> c_int;
     pub fn anland_niri_set_consumer_var(bridge: *mut Bridge, var: u32, value: u32) -> c_int;
     pub fn anland_niri_scheduling(bridge: *mut Bridge, pid: i32, flags: u8) -> c_int;
     pub fn anland_niri_audio_fd(bridge: *mut Bridge) -> c_int;

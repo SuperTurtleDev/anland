@@ -6,14 +6,10 @@
  * released accounting on top of the transport that actually exists.
  *
  * ============================ SCOPE / LIMITS ============================
- * This adapter FLATTENS the scene. The legacy transport has exactly one output
- * fed by a rotating set of consumer-owned dmabufs; it has no notion of a window.
- * The DE composites its own layers into the output framebuffer (it already does)
- * and this adapter performs the flip.
- *
- * This is the INTENDED shape for the product, not a stopgap: one container hosts
- * one DE on one Android Surface, so the consumer needs exactly one output and
- * there is no per-window Surface to hand it.
+ * Each adapter instance serves one Android Surface with its own consumer-owned
+ * dmabuf pool. The DE composites its windows into that output's framebuffer
+ * and this adapter performs the flip. Additional outputs have their own adapter
+ * instances and present independently.
  *
  * Therefore:
  *   - layer placement, z-order, opacity and damage are NOT transmitted to the
@@ -66,6 +62,8 @@ typedef struct anland_scene_legacy anland_scene_legacy;
  * well-known locations) and create the bound scene. Returns NULL on failure. */
 anland_scene_legacy *anland_scene_legacy_create(const char *socket_path);
 anland_scene_legacy *anland_scene_legacy_create_deferred(const char *socket_path);
+/* Takes ownership of device, including on failure. */
+anland_scene_legacy *anland_scene_legacy_create_for_device(anland_device *device);
 
 void anland_scene_legacy_destroy(anland_scene_legacy *b);
 
