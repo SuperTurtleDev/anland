@@ -5,6 +5,20 @@
     <description summary="root-bound native presentation queue">See docs/awl_anw_protcol_v1.md. No EGL composition or pixel copies in the producer.</description>
     <request name="destroy" type="destructor"/>
     <request name="create_anw"><arg name="anw" type="new_id" interface="awl_anw_v1"/><arg name="root" type="object" interface="wl_surface"/></request>
+    <request name="get_capabilities"><arg name="caps" type="new_id" interface="awl_anw_capabilities_v1"/><arg name="root" type="object" interface="wl_surface"/></request>
+    <request name="create_anw_with_format"><arg name="anw" type="new_id" interface="awl_anw_v1"/><arg name="root" type="object" interface="wl_surface"/><arg name="format" type="uint"/><arg name="color_space" type="uint" enum="color_space"/></request>
+    <enum name="color_space">
+      <entry name="srgb" value="0"/>
+      <entry name="display_p3" value="1"/>
+      <entry name="bt2020_pq" value="2"/>
+      <entry name="bt2020_hlg" value="3"/>
+    </enum>
+  </interface>
+  <interface name="awl_anw_capabilities_v1" version="1">
+    <description summary="one-shot root display capability snapshot">Each supported event is one valid DRM FourCC and color space pair. Destroy after done. See docs/awl_anw_protcol_v1.md.</description>
+    <request name="destroy" type="destructor"/>
+    <event name="supported"><arg name="format" type="uint"/><arg name="color_space" type="uint" enum="awl_anw_protcol_v1.color_space"/></event>
+    <event name="done"><arg name="status" type="uint"/></event>
   </interface>
   <interface name="awl_anw_v1" version="1">
     <request name="destroy" type="destructor"/>
@@ -20,5 +34,9 @@
     <event name="popped_fenced"><arg name="serial" type="uint"/><arg name="handle" type="uint"/><arg name="fence" type="fd"/></event>
     <event name="done"><arg name="serial" type="uint"/><arg name="status" type="uint"/></event>
     <event name="ended"><arg name="reason" type="uint"/></event>
+    <event name="format">
+      <description summary="creation format result">Only emitted for create_anw_with_format, once before ready or ended. Arguments echo the request; status zero means accepted.</description>
+      <arg name="format" type="uint"/><arg name="color_space" type="uint" enum="awl_anw_protcol_v1.color_space"/><arg name="status" type="uint"/>
+    </event>
   </interface>
 </protocol>

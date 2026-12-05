@@ -33,6 +33,8 @@ Android BQ → SurfaceFlinger → 同一存储未来再次 dequeue
 awl_anw_protcol_v1:
   destroy()
   create_anw(new_id<awl_anw_v1> anw, wl_surface root)
+  get_capabilities(new_id<awl_anw_capabilities_v1> caps, wl_surface root)
+  create_anw_with_format(new_id<awl_anw_v1> anw, wl_surface root, uint format, uint color_space)
 
 awl_anw_v1:
   destroy()
@@ -77,6 +79,52 @@ manager destroy 不销毁已创建的 ANW。
 根内容区变化时，自动铺满模式跟随新大小；自定义矩形超出边界时裁剪位置/尺寸到非空可见范围，
 发送 configured(serial=0, actual geometry,ok)。serial=0 保留给宿主变化，app 的几何请求 serial 使用非零值。
 configured 描述目标布局，实际存储尺寸以每个 buffer 的描述为准；二者不能混为同一个同步点。
+
+## 像素格式与色彩空间（v1 未定稿扩展）
+
+`get_capabilities(caps, root)` 异步查询该根窗口 Activity 当前所在 Android display，
+不创建 Surface、不占用该根窗口的 ANW。caps 对象只有 destroy 请求；查询依次发送零个或多个
+`supported(format, color_space)`，最后 `done(status)`。客户端必须 destroy caps。
+每个 supported 是一个有效组合，不得对格式与色彩空间自行取笛卡尔积。
+结果为当次快照，无热插拔订阅；窗口换屏后重新查询。Activity 不可用返回 unavailable。
+
+format 使用 DRM FourCC，精确表示位布局（不是 Android PixelFormat 编号）：
+
+| 候选格式 | FourCC | Android 格式 |
+| --- | --- | --- |
+| ARGB8888 | AR24 | BGRA_8888 (5) |
+| ABGR8888 | AB24 | RGBA_8888 (1) |
+| XBGR8888 | XB24 | RGBX_8888 (2) |
+| ABGR2101010 | AB30 | RGBA_1010102 (43) |
+
+只发布 Android 对当前尺寸及 GPU_RENDER_TARGET/GPU_SAMPLED_IMAGE usage 确认可分配的组合。
+不伪造 Android 没有原生映射的 ARGB2101010 / XRGB8888；本路径不交换通道、不转换像素。
+将来可按真实映射扩展候选集合。实际 stride、modifier、planes 始终来自 awl_dmabuf 元数据；
+能力支持不保证客户端能导入厂商布局，也不保证硬件直接扫描输出。
+
+color_space 枚举：srgb=0、display_p3=1、bt2020_pq=2、bt2020_hlg=3。
+sRGB 是 SDR；Display P3 采用 sRGB 传递函数，仍是 SDR。
+PQ/HLG 只在当前 Android display 公布对应 HDR 能力且格式为 ABGR2101010 时发布；
+Display P3 要求 display 支持宽色域。10bit+sRGB 与 10bit+PQ 是两个独立组合。
+
+`create_anw_with_format` 在创建 Surface 前确定组合。仅该构造方法产生一次
+`format(format, color_space, status)` 事件：成功先 format(ok) 后 ready；失败先 format(status)
+后 ended（无 ready）。format 事件中的参数回显请求，只有 status=ok 才表示接受。
+客户端应在 ready 后 pop，创建失败仍须 destroy ANW。未知格式/色彩空间或不支持组合返回
+unsupported；不降级为 8bit 或静默改变通道顺序。创建时重新验证能力，查询成功不保证
+稍后创建成功（设备、显示或资源可能变化）。
+
+原 create_anw 保持默认 ABGR8888+sRGB，不增加 format 事件。两种构造方法的对象互斥，
+仍然每根窗口一个 ANW。格式/色彩空间在对象存活期间固定，改变时归还 lease、destroy，
+再创建新对象；避免热路径重配或旧 handle 指代新布局。
+
+Activity 使用指定 PixelFormat 创建独立 SurfaceView，daemon 将对应 format 和 dataspace
+直接设置到 ANativeWindow，Android 接收原始像素和色彩标记。ANW 不处理 HDRW/HDRG，
+因为 AWL 不参与它的像素渲染；嵌套合成器/app 负责 SDR 参考白和 HDR 内容增益。
+后续普通 surface 输出的 HDRW（203 nit，80–500）/HDRG（100%，50–200）属于另一项工作。
+
+验收包含能力查询与销毁、ARGB/ABGR 通道、10bit SDR/PQ、非法组合拒绝、失败后重新创建、
+按真实布局绘图、带 fence 循环及每个 handle 的关闭。保留原帧循环性能与资源所有权。
 
 ## pop、queue、cancel 与 fence
 

@@ -1,5 +1,7 @@
 #include "awl_anw_bridge.h"
 #include "awl_anw_native.h"
+#include "awl_anw_format.h"
+#include <android/data_space.h>
 #include <android/binder_ibinder.h>
 #include <android/binder_parcel.h>
 #include <memory>
@@ -89,6 +91,7 @@ struct Worker {
     awl_anw_result result{};
     ANativeWindow *window=nullptr;
     bool connected=false;
+    int selected_hal=1;
     ANativeWindowBuffer *leased=nullptr;
     uint32_t leasedHandle=0;
     std::vector<ANativeWindowBuffer*> buffers;
@@ -117,17 +120,39 @@ struct Worker {
         if(connected){auto *w=reinterpret_cast<anw_window*>(window);w->perform(w,ANW_API_DISCONNECT,ANW_API_CPU);}
         if(window)ANativeWindow_release(window);
         for(auto *b:buffers)b->common.decRef(&b->common);
-        int32_t g[4];awl_anw_host_call(host,ANW_CLOSE,instance,nullptr,g,nullptr,nullptr);
+        int32_t g[4];if(instance)awl_anw_host_call(host,ANW_CLOSE,instance,nullptr,g,nullptr,nullptr);
         if(death)AIBinder_DeathRecipient_delete(death);
         if(callback)AIBinder_decStrong(callback);
         AIBinder_decStrong(host);
     }
+    int capabilities(int32_t masks[4]) {
+        int32_t display[4]{};
+        int status=awl_anw_host_call(host,ANW_CAPS,0,nullptr,display,nullptr,nullptr);
+        if(status)return status;
+        if(display[2]<=0 || display[3]<=0)return 1;
+        for(int i=0;i<AWL_ANW_FORMAT_COUNT;++i) {
+            AHardwareBuffer_Desc d{};
+            d.width=display[2];d.height=display[3];d.layers=1;d.format=awl_anw_formats[i].hal;
+            d.usage=AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER|AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
+            masks[i]=AHardwareBuffer_isSupported(&d)?(display[0] & (d.format==43?15:3)):0;
+        }
+        return 0;
+    }
     void execute(int command,uint32_t h,int f,const int32_t *g,awl_anw_result &r) {
         r={};r.op=command;r.fence=-1;
+        if(command==ANW_CAPS){r.status=capabilities(r.geometry);return;}
         if(command==ANW_OPEN) {
+            int index=-1;
+            for(int i=0;i<AWL_ANW_FORMAT_COUNT;++i)if(awl_anw_formats[i].fourcc==(uint32_t)g[0])index=i;
+            if(index<0 || g[1]<0 || g[1]>3){r.status=4;return;}
+            int32_t masks[4]{};r.status=capabilities(masks);
+            if(r.status)return;
+            if(!(masks[index] & (1<<g[1]))){r.status=4;return;}
+            selected_hal=awl_anw_formats[index].hal;
+            const int32_t host_args[4]={selected_hal,g[1],0,0};
             if(!api.valid()){r.status=4;return;}
             if(!listen()){r.status=1;return;}
-            r.status=awl_anw_host_call(host,ANW_OPEN,instance,nullptr,r.geometry,reinterpret_cast<void**>(&window),callback);
+            r.status=awl_anw_host_call(host,ANW_OPEN,instance,host_args,r.geometry,reinterpret_cast<void**>(&window),callback);
             if(r.status)return;
             auto *w=reinterpret_cast<anw_window*>(window);
             if(w->common.version!=sizeof(anw_window) || !w->perform){r.status=4;return;}
@@ -135,7 +160,9 @@ struct Worker {
             connected=true;
             uint64_t usage=AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER|AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
             if(api.usage(window,usage) || api.timeout(window,250000000LL) ||
-                ANativeWindow_setBuffersGeometry(window,0,0,AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM))r.status=4;
+                ANativeWindow_setBuffersGeometry(window,0,0,selected_hal))r.status=4;
+            const int dataspaces[]={ADATASPACE_SRGB,ADATASPACE_DISPLAY_P3,ADATASPACE_BT2020_PQ,ADATASPACE_BT2020_HLG};
+            if(!r.status && ANativeWindow_setBuffersDataSpace(window,dataspaces[g[1]]))r.status=4;
             return;
         }
         if(command==ANW_GEOMETRY) {
@@ -149,6 +176,7 @@ struct Worker {
             ANativeWindowBuffer *b=nullptr;int acquire=-1;
             int status=api.dequeue(window,&b,&acquire);
             if(status){if(acquire>=0)close(acquire);r.status=status==-ETIMEDOUT||status==-EAGAIN?3:5;return;}
+            if(b->format!=selected_hal){api.cancel(window,b,acquire);r.status=4;return;}
             auto found=indices.find(b);
             uint32_t index;
             if(found==indices.end()) {
@@ -191,7 +219,7 @@ struct Worker {
 };
 }
 extern "C" void *awl_anw_worker_create(void *host,uint32_t instance,int *completion) {
-    if(!host || !instance)return nullptr;
+    if(!host)return nullptr;
     int fd=eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK);if(fd<0)return nullptr;
     EventRef events;
     try{events=std::make_shared<Events>(fd);}catch(...){close(fd);return nullptr;}

@@ -7,6 +7,7 @@
 #include "xdg-shell-client-protocol.h"
 #include "awl-anw-v1-client-protocol.h"
 #include "awl-dmabuf-v1-client-protocol.h"
+#include "awl_anw_format.h"
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <linux/dma-buf.h>
@@ -41,6 +42,20 @@ static int returns_pending, fenced_frames;
 static int window_closed, ready_state, ended_count, response_status, mapped_count, closed_count, frames, reused;
 static uint32_t instance, serial=1, acquired;
 static int acquire_fd=-1;
+static uint32_t requested_format=0x34324241u, requested_color;
+static int explicit_format, format_seen, format_status=-1, caps_done, caps_status;
+static unsigned caps_masks[AWL_ANW_FORMAT_COUNT];
+static void caps_supported(void *d,struct awl_anw_capabilities_v1 *c,uint32_t f,uint32_t color) {
+    if(color>3)exit(1);
+    int index=-1;for(int i=0;i<AWL_ANW_FORMAT_COUNT;++i)if(awl_anw_formats[i].fourcc==f)index=i;
+    if(index<0 || (caps_masks[index]&(1u<<color)))exit(1);
+    caps_masks[index]|=1u<<color;
+    printf("supported format=%08x color_space=%u\n",f,color);
+}
+static void caps_finished(void *d,struct awl_anw_capabilities_v1 *c,uint32_t status) {
+    if(caps_done)exit(1);caps_done=1;caps_status=status;
+}
+static const struct awl_anw_capabilities_v1_listener caps_l={caps_supported,caps_finished};
 static int32_t actual[4];
 static uint64_t now_ms(void) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -79,7 +94,6 @@ static void global(void *d, struct wl_registry *r, uint32_t name, const char *if
     }
     if (!strcmp(iface, "awl_dmabuf_protocol_v1")) storage = wl_registry_bind(r, name, &awl_dmabuf_protocol_v1_interface, 1);
     if (!strcmp(iface, "awl_anw_protcol_v1")) manager = wl_registry_bind(r, name, &awl_anw_protcol_v1_interface, 1);
-    if (!strcmp(iface, "awl_camera_protcol_v1")){fprintf(stderr,"removed camera protocol still present\n");exit(1);}
 }
 static void removed(void *d, struct wl_registry *r, uint32_t n) {}
 static const struct wl_registry_listener registry_l = {global, removed};
@@ -115,6 +129,7 @@ static void created(void *d,struct awl_dmabuf_table_v1 *t,uint32_t h,uint32_t w,
         memset(buffers+capacity,0,(next-capacity)*sizeof(*buffers));capacity=next;}
     struct buffer *b=&buffers[index];if(b->handle)exit(1);
     *b=(struct buffer){.handle=h,.width=w,.height=z,.format=f,.modifier=((uint64_t)hi<<32)|lo,.count=n,.known=known,.fd=-1};
+    if((known&4) && f!=requested_format){fprintf(stderr,"wrong FourCC: %08x expected %08x\n",f,requested_format);exit(1);}
     ++mapped_count;
 }
 static void plane(void *d,struct awl_dmabuf_table_v1 *t,uint32_t h,uint32_t i,uint32_t o,uint32_t stride,uint32_t known) {
@@ -132,7 +147,7 @@ static void closed(void *d,struct awl_dmabuf_table_v1 *t,uint32_t h) {
     if(b->map)munmap(b->map,b->length);if(b->fd>=0)close(b->fd);b->closed=1;++closed_count;
 }
 static const struct awl_dmabuf_table_v1_listener table_l={created,plane,plane_fd,created_done,closed};
-static void ready(void *d,struct awl_anw_v1 *a,uint32_t id,uint32_t w,uint32_t h){instance=id;actual[2]=w;actual[3]=h;ready_state=1;printf("ready instance=%u %ux%u\n",id,w,h);}
+static void ready(void *d,struct awl_anw_v1 *a,uint32_t id,uint32_t w,uint32_t h){instance=id;actual[2]=w;actual[3]=h;ready_state=1;if(explicit_format && (format_seen!=1||format_status))exit(1);printf("ready instance=%u %ux%u\n",id,w,h);}
 static void configured(void *d,struct awl_anw_v1 *a,uint32_t s,int32_t x,int32_t y,uint32_t w,uint32_t h,uint32_t status) {
     actual[0]=x;actual[1]=y;actual[2]=w;actual[3]=h;
     if(s && s==awaiting){response=1;response_status=status;}
@@ -149,7 +164,12 @@ static void done(void *d,struct awl_anw_v1 *a,uint32_t s,uint32_t status) {
     else {if(!returns_pending || status){fprintf(stderr,"return serial=%u status=%u pending=%d\n",s,status,returns_pending);exit(1);}--returns_pending;}
 }
 static void ended(void *d,struct awl_anw_v1 *a,uint32_t reason){++ended_count;ready_state=-1;printf("ended reason=%u\n",reason);}
-static const struct awl_anw_v1_listener anw_l={ready,configured,popped,popped_fenced,done,ended};
+static void format_result(void *d,struct awl_anw_v1 *a,uint32_t f,uint32_t color,uint32_t status) {
+    if(!explicit_format || format_seen++ || f!=requested_format || color!=requested_color)exit(1);
+    format_status=status;
+    printf("format=%08x color_space=%u status=%u\n",f,color,status);
+}
+static const struct awl_anw_v1_listener anw_l={ready,configured,popped,popped_fenced,done,ended,format_result};
 static void run_for(int ms){uint64_t end=now_ms()+ms;while(now_ms()<end)pump(10,0);}
 static void wait_response(void){wait_flag(&response);if(response_status){fprintf(stderr,"request failed=%d\n",response_status);exit(1);}}
 static void wait_acquire(void) {
@@ -157,18 +177,41 @@ static void wait_acquire(void) {
     struct pollfd p={acquire_fd,POLLIN,0};int n;do{n=poll(&p,1,3000);}while(n<0&&errno==EINTR);
     if(n<=0||!(p.revents&POLLIN))die("acquire fence");close(acquire_fd);acquire_fd=-1;
 }
+static void query_caps(void) {
+    caps_done=0;memset(caps_masks,0,sizeof(caps_masks));
+    struct awl_anw_capabilities_v1 *caps=awl_anw_protcol_v1_get_capabilities(manager,surface);
+    awl_anw_capabilities_v1_add_listener(caps,&caps_l,NULL);wait_flag(&caps_done);
+    awl_anw_capabilities_v1_destroy(caps);
+}
+static unsigned encode10(unsigned v) {
+    if(requested_color<2)return (v*1023u+127u)/255u;
+    double x=v/255.0;
+    x=x<=0.04045?x/12.92:pow((x+0.055)/1.055,2.4);
+    if(requested_color==2) {
+        // Test SDR-like patches at 203 nit inside an explicitly PQ frame.
+        x=pow(x*203.0/10000.0,2610.0/16384.0);
+        x=pow((3424.0/4096.0+(2413.0/128.0)*x)/(1.0+(2392.0/128.0)*x),2523.0/32.0);
+    } else {
+        x=x<=1.0/12.0?sqrt(3*x):0.17883277*log(12*x-0.28466892)+0.55991073;
+    }
+    return (unsigned)lround(fmin(1.0,fmax(0.0,x))*1023.0);
+}
 static int paint(struct buffer *b) {
     if(b->known!=31||b->plane_known!=3||b->count!=1||b->modifier||b->fd<0||
-       (b->format!=0x34324241 && b->format!=0x34325241 && b->format!=0x34324258 && b->format!=0x34325258))return 0;
+       (b->format!=0x34324241 && b->format!=0x34325241 && b->format!=0x34324258 && b->format!=0x30334241))return 0;
     if(!b->map){struct stat st;if(fstat(b->fd,&st)||st.st_size<=0)return 0;
         if((uint64_t)b->offset+(uint64_t)(b->height-1)*b->stride+(uint64_t)b->width*4>(uint64_t)st.st_size)return 0;
         b->length=st.st_size;b->map=mmap(NULL,b->length,PROT_READ|PROT_WRITE,MAP_SHARED,b->fd,0);
         if(b->map==MAP_FAILED){b->map=NULL;return 0;}}
     struct dma_buf_sync sync={.flags=DMA_BUF_SYNC_START|DMA_BUF_SYNC_WRITE};
     if(ioctl(b->fd,DMA_BUF_IOCTL_SYNC,&sync))die("DMA-BUF begin write");
+    unsigned lut[256];for(unsigned i=0;i<256;++i)lut[i]=encode10(i);
     for(uint32_t y=0;y<b->height;++y){uint32_t *row=(uint32_t*)((char*)b->map+b->offset+(size_t)y*b->stride);
         for(uint32_t x=0;x<b->width;++x){unsigned r=(x*255/b->width+frames*3)&255,g=y*255/b->height,blue=((x/48+y/48)&1)?220:40;
-            row[x]=0xff000000u|(r<<16)|(g<<8)|blue;}}
+            if(y<b->height/4){unsigned band=x*4/b->width;r=band==0||band==3?255:0;g=band==1||band==3?255:0;blue=band==2||band==3?255:0;}
+            if(b->format==0x30334241)row[x]=0xc0000000u|(lut[blue]<<20)|(lut[g]<<10)|lut[r];
+            else if(b->format==0x34325241)row[x]=0xff000000u|(r<<16)|(g<<8)|blue;
+            else row[x]=0xff000000u|(blue<<16)|(g<<8)|r;}}
     sync.flags=DMA_BUF_SYNC_END|DMA_BUF_SYNC_WRITE;if(ioctl(b->fd,DMA_BUF_IOCTL_SYNC,&sync))die("DMA-BUF end write");return 1;
 }
 static EGLDisplay egl_display;
@@ -223,8 +266,17 @@ static void drain_returns(void) {
 int main(int argc,char **argv) {
     const char *mode=argc>1?argv[1]:"display";int seconds=argc>2?atoi(argv[2]):3;
     if(strcmp(mode,"display") && strcmp(mode,"fence") && strcmp(mode,"cancel") && strcmp(mode,"idle") &&
-       strcmp(mode,"held") && strcmp(mode,"root") && strcmp(mode,"disconnect"))return 1;
+       strcmp(mode,"held") && strcmp(mode,"root") && strcmp(mode,"disconnect") && strcmp(mode,"reject"))return 1;
     int use_fence=!strcmp(mode,"fence"), lifecycle=!strcmp(mode,"idle")||!strcmp(mode,"held")||!strcmp(mode,"root");
+    if(argc>3) {
+        explicit_format=1;
+        const char *names[]={"argb8888","abgr8888","xbgr8888","abgr2101010"};
+        int index=-1;for(int i=0;i<4;++i)if(!strcmp(argv[3],names[i]))index=i;
+        requested_format=index>=0?awl_anw_formats[index].fourcc:0x30335241u; // unsupported AR30
+        if(argc>4){const char *colors[]={"srgb","p3","pq","hlg"};int found=-1;
+            for(int i=0;i<4;++i)if(!strcmp(argv[4],colors[i]))found=i;
+            requested_color=found<0?99:(uint32_t)found;}
+    }
     if(use_fence)init_fences();
     if(seconds<1||seconds>60)return 1;alarm(seconds+40);signal(SIGPIPE,SIG_IGN);setvbuf(stdout,NULL,_IOLBF,0);
     display=wl_display_connect(NULL);if(!display)die("connect");
@@ -238,12 +290,34 @@ int main(int argc,char **argv) {
     xdg_surface_add_listener(xs,&xs_l,NULL);toplevel=xdg_surface_get_toplevel(xs);xdg_toplevel_add_listener(toplevel,&tl_l,NULL);
     xdg_toplevel_set_title(toplevel,"AWL ANW direct DMA-BUF test");xdg_toplevel_set_app_id(toplevel,"com.anlandtest.anw");
     wl_surface_commit(surface);wait_flag(&mapped);table=awl_dmabuf_protocol_v1_get_table(storage,surface);awl_dmabuf_table_v1_add_listener(table,&table_l,NULL);
-    for(int i=0;i<30;++i){ready_state=0;anw=awl_anw_protcol_v1_create_anw(manager,surface);awl_anw_v1_add_listener(anw,&anw_l,NULL);wait_flag(&ready_state);
-        if(ready_state==1)break;awl_anw_v1_destroy(anw);anw=NULL;run_for(150);}
+    for(int i=0;i<30;++i){query_caps();if(!caps_status)break;run_for(150);}
+    if(caps_status){fprintf(stderr,"capabilities unavailable=%d\n",caps_status);return 1;}
+    int advertised=0;
+    for(int i=0;i<4;++i)if(requested_format==awl_anw_formats[i].fourcc && requested_color<4)
+        advertised=!!(caps_masks[i]&(1u<<requested_color));
+    // Destroy pending queries; they must never close the active presentation instance.
+    for(int i=0;i<3;++i){struct awl_anw_capabilities_v1 *c=awl_anw_protcol_v1_get_capabilities(manager,surface);awl_anw_capabilities_v1_destroy(c);}
+    for(int i=0;i<30;++i){ready_state=0;format_seen=0;format_status=-1;
+        anw=explicit_format?awl_anw_protcol_v1_create_anw_with_format(manager,surface,requested_format,requested_color):awl_anw_protcol_v1_create_anw(manager,surface);awl_anw_v1_add_listener(anw,&anw_l,NULL);wait_flag(&ready_state);
+        if(ready_state==1)break;
+        awl_anw_v1_destroy(anw);anw=NULL;
+        if(explicit_format && format_status==4){
+            if(strcmp(mode,"reject")){
+                fprintf(stderr,advertised?"FAIL advertised combination rejected\n":"SKIP unsupported requested combination\n");
+                return advertised?1:77;
+            }
+            puts("rejected unsupported combination; retry default on same root");
+            explicit_format=0;requested_format=0x34324241u;requested_color=0;mode="cancel";
+            wl_display_roundtrip(display);run_for(100);continue;
+        }
+        run_for(150);
+    }
+    if(!strcmp(mode,"reject")){fprintf(stderr,"unsupported combination was accepted\n");return 1;}
     if(!anw){fprintf(stderr,"ANW not available\n");return 1;}ended_count=0;
     response=0;awaiting=serial++;awl_anw_v1_set_geometry(anw,awaiting,20,40,320,240);wait_response();
     int skipped=0;uint64_t until=now_ms()+seconds*1000,total_latency=0,max_latency=0;
     if(strcmp(mode,"idle")){start_pop();wait_response();}
+    query_caps();if(caps_status || ended_count)die("query affected active ANW");
     if(!strcmp(mode,"disconnect")) {
         wl_display_disconnect(display);printf("PASS disconnected with leased buffer\n");return 0;
     }

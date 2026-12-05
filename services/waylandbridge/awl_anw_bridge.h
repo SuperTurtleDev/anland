@@ -3,7 +3,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-enum {ANW_OPEN=1, ANW_GEOMETRY=2, ANW_CLOSE=4, ANW_POP, ANW_QUEUE, ANW_CANCEL, ANW_EVENT};
+enum {ANW_OPEN=1, ANW_GEOMETRY=2, ANW_CLOSE=4, ANW_POP, ANW_QUEUE, ANW_CANCEL, ANW_EVENT, ANW_CAPS};
 struct awl_anw_result {
     int op, status, fence;
     uint32_t handle;

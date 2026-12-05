@@ -507,7 +507,7 @@ add_executable(awl_anw_test awl_anw_test.c
   ${AWL_GENERATED}/awl-dmabuf-v1-client-protocol.h
   ${AWL_GENERATED}/awl-anw-v1-protocol.c
   ${AWL_GENERATED}/awl-anw-v1-client-protocol.h)
-target_link_libraries(awl_anw_test PRIVATE wayland-client-static EGL GLESv2)
+target_link_libraries(awl_anw_test PRIVATE wayland-client-static EGL GLESv2 m)
 set_target_properties(awl_anw_test PROPERTIES OUTPUT_NAME libawlanwtest.so
   RUNTIME_OUTPUT_DIRECTORY ${AWL_OUT} COMPILE_OPTIONS "-Wno-unused-parameter")
 

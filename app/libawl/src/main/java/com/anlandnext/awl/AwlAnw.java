@@ -1,6 +1,5 @@
 package com.anlandnext.awl;
 
-import android.graphics.PixelFormat;
 import android.os.Parcel;
 import android.os.IBinder;
 import android.os.RemoteException;
@@ -64,6 +63,26 @@ final class AwlAnw {
         int op = in.readInt(), id = in.readInt();
         int a = in.readInt(), b = in.readInt(), c = in.readInt(), d = in.readInt();
         try {
+            if (op == 9) { // Display capabilities, independent of any ANW instance.
+                FutureTask<int[]> task = new FutureTask<>(() -> {
+                    FrameLayout root = activity.anwRoot();
+                    android.view.Display display = root == null ? null : root.getDisplay();
+                    if (!active || display == null || root.getWidth() <= 0 || root.getHeight() <= 0)
+                        return null;
+                    int colors = 1; // sRGB
+                    if (display.isWideColorGamut()) colors |= 2;
+                    for (int type : display.getHdrCapabilities().getSupportedHdrTypes()) {
+                        if (type == android.view.Display.HdrCapabilities.HDR_TYPE_HDR10) colors |= 4;
+                        if (type == android.view.Display.HdrCapabilities.HDR_TYPE_HLG) colors |= 8;
+                    }
+                    return new int[]{colors, 0, root.getWidth(), root.getHeight()};
+                });
+                activity.runOnUiThread(task);
+                int[] caps = task.get(3, TimeUnit.SECONDS);
+                out.writeInt(caps == null ? 1 : 0);
+                if (caps != null) for (int value : caps) out.writeInt(value);
+                return;
+            }
             if (op == 1) {
                 IBinder sink = in.readStrongBinder();
                 if (sink == null) { out.writeInt(5); return; }
@@ -77,7 +96,7 @@ final class AwlAnw {
                     SurfaceView v = new SurfaceView(activity); view = v;
                     v.setZOrderMediaOverlay(true);
                     v.setClickable(false); v.setFocusable(false);
-                    v.getHolder().setFormat(PixelFormat.RGBA_8888);
+                    v.getHolder().setFormat(a); // Exact HAL format validated by daemon before creation.
                     v.getHolder().addCallback(new SurfaceHolder.Callback() {
                         public void surfaceCreated(SurfaceHolder h) { }
                         public void surfaceChanged(SurfaceHolder h, int f, int w, int z) { signal.countDown(); }
@@ -122,6 +141,6 @@ final class AwlAnw {
                 if(status!=0){out.writeInt(status);return;}
             }
             out.writeInt(0);out.writeInt(x);out.writeInt(y);out.writeInt(width);out.writeInt(height);
-        } catch (Exception e) { close(); out.setDataPosition(0);out.writeInt(5); }
+        } catch (Exception e) { if (op != 9) close(); out.setDataPosition(0);out.writeInt(5); }
     }
 }
