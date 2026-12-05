@@ -76,6 +76,21 @@ struct buf_info {
 #define INPUT_TYPE_TABLET_POSITION 14
 #define INPUT_TYPE_TABLET_TILT     15
 #define INPUT_TYPE_TABLET_FRAME    16
+#define INPUT_TYPE_DISPLAY_EVENT   17
+#define INPUT_TYPE_POINTER_RELATIVE 18 /* pointer_motion.dx/dy only */
+
+#define DISPLAY_EVENT_ADD    1
+#define DISPLAY_EVENT_UPDATE 2
+#define DISPLAY_EVENT_REMOVE 3
+
+/* Kept within the existing InputEvent union. Dimensions are buffer pixels. */
+struct __attribute__((packed)) display_event {
+    uint32_t id;
+    uint32_t refresh_mhz;
+    uint16_t width, height;
+    uint8_t action, format;
+    uint16_t announcement; /* consumer sequence echoed in request args[2] */
+};
 
 #define TABLET_TOOL_PEN    1
 #define TABLET_TOOL_ERASER 2
@@ -90,6 +105,8 @@ struct buf_info {
 
 /* Service identifiers used by OUTPUT_TYPE_RESOURCES_REQUEST / INPUT_TYPE_RESOURCE. */
 #define SERVICE_TYPE_CAMERA 1
+#define SERVICE_TYPE_DISPLAY 2
+#define DISPLAY_DIRECT_FDS 4 /* ready eventfd, fence peer, data peer, index memfd */
 
 #define INPUT_ACTION_DOWN    0
 #define INPUT_ACTION_UP      1
@@ -139,7 +156,9 @@ struct InputEvent {
         struct {
             uint32_t type;
             uint32_t fdnum; // number of fds following in DATA_MSG_INPUT_EXTEND_FDS
+            uint32_t id, serial; /* display service: echoes request args[0..1] */
         } resource;
+        struct display_event display_event;
         struct {
             uint32_t tool_id, tool_type, capabilities, device_id;
         } tablet_tool;
@@ -212,6 +231,7 @@ struct OutputEvent{
 /* 1 = force-enable Android pointer capture (Wayland zwp_locked_pointer_v1 active,
  *   a game grabbed the mouse for relative motion); 0 = release. */
 #define CONSUMER_VAR_CAPTURE_MOUSE 1
+#define CONSUMER_VAR_EXTENDED_DISPLAY 2
 
 /*
  * Audio runs on its own dedicated bidirectional socketpair (hello fd slot 4),

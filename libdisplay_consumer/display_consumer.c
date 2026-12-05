@@ -175,18 +175,24 @@ static int send_control(display_ctx *ctx, const void *data, size_t size,
     return -1;
 }
 
-static int open_channel(display_ctx *ctx)
+static int open_data_channel(display_ctx *ctx, int *fence_peer, int *data_peer)
 {
     struct timeval timeout = { ctx->send_timeout_ms / 1000,
                                (ctx->send_timeout_ms % 1000) * 1000 };
-    int data_peer = -1, fence_peer = -1, audio_peer = -1;
-    int result = -1, error;
     ctx->buf_ready_efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     if (ctx->buf_ready_efd < 0 || create_shm(ctx) < 0 ||
-        socket_pair(SOCK_STREAM, &ctx->data_fd, &data_peer) < 0 ||
-        socket_pair(SOCK_STREAM, &ctx->fence_fd, &fence_peer) < 0 ||
-        socket_pair(SOCK_SEQPACKET, &ctx->audio_fd, &audio_peer) < 0 ||
-        setsockopt(ctx->data_fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) < 0)
+        socket_pair(SOCK_STREAM, &ctx->data_fd, data_peer) < 0 ||
+        socket_pair(SOCK_STREAM, &ctx->fence_fd, fence_peer) < 0)
+        return -1;
+    return setsockopt(ctx->data_fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+}
+
+static int open_channel(display_ctx *ctx)
+{
+    int data_peer = -1, fence_peer = -1, audio_peer = -1;
+    int result = -1, error;
+    if (open_data_channel(ctx, &fence_peer, &data_peer) < 0 ||
+        socket_pair(SOCK_SEQPACKET, &ctx->audio_fd, &audio_peer) < 0)
         goto out;
 
     struct ctrl_msg hdr = { .type = CTRL_MSG_CONSUMER_HELLO };
@@ -206,16 +212,13 @@ out:
     return result;
 }
 
-int connect_to_deamon_with_fd_timeout(display_ctx **out, int ctrl_fd, int timeout_ms)
+static display_ctx *allocate_ctx(int ctrl_fd, int timeout_ms)
 {
-    *out = NULL;
-    if (ctrl_fd < 0)
-        return -1;
-
     display_ctx *ctx = calloc(1, sizeof(*ctx));
     if (!ctx) {
-        close(ctrl_fd);
-        return -1;
+        if (ctrl_fd >= 0)
+            close(ctrl_fd);
+        return NULL;
     }
 
     pthread_mutex_init(&ctx->state_lock, NULL);
@@ -226,6 +229,50 @@ int connect_to_deamon_with_fd_timeout(display_ctx **out, int ctrl_fd, int timeou
     ctx->ctrl_fd = ctrl_fd;
     ctx->data_fd = ctx->fence_fd = ctx->audio_fd = ctx->buf_ready_efd = ctx->shm_fd = -1;
     ctx->send_timeout_ms = timeout_ms > 0 ? timeout_ms : 250;
+    return ctx;
+}
+
+int create_display_ctx_direct(display_ctx **out, int peer_fds[DISPLAY_DIRECT_FDS])
+{
+    if (out)
+        *out = NULL;
+    if (peer_fds) {
+        for (int i = 0; i < DISPLAY_DIRECT_FDS; ++i)
+            peer_fds[i] = -1;
+    }
+    if (!out || !peer_fds) {
+        errno = EINVAL;
+        return -1;
+    }
+    display_ctx *ctx = allocate_ctx(-1, 0);
+    if (!ctx)
+        return -1;
+    if (open_data_channel(ctx, &peer_fds[1], &peer_fds[2]) == 0 &&
+        (peer_fds[0] = fcntl(ctx->buf_ready_efd, F_DUPFD_CLOEXEC, 0)) >= 0 &&
+        (peer_fds[3] = fcntl(ctx->shm_fd, F_DUPFD_CLOEXEC, 0)) >= 0) {
+        ctx->state = ACTIVE;
+        *out = ctx;
+        return 0;
+    }
+    int error = errno;
+    for (int i = 0; i < DISPLAY_DIRECT_FDS; ++i) {
+        if (peer_fds[i] >= 0)
+            close(peer_fds[i]);
+        peer_fds[i] = -1;
+    }
+    disconnect(ctx);
+    errno = error;
+    return -1;
+}
+
+int connect_to_deamon_with_fd_timeout(display_ctx **out, int ctrl_fd, int timeout_ms)
+{
+    *out = NULL;
+    if (ctrl_fd < 0)
+        return -1;
+    display_ctx *ctx = allocate_ctx(ctrl_fd, timeout_ms);
+    if (!ctx)
+        return -1;
     if (open_channel(ctx) < 0) {
         int error = errno;
         disconnect(ctx);
@@ -251,7 +298,8 @@ void interrupt_display(display_ctx *ctx)
 {
     /* The control fd stays open until disconnect, and shutdown can wake a
      * hello send even while the render caller holds state_lock. */
-    shutdown(ctx->ctrl_fd, SHUT_RDWR);
+    if (ctx->ctrl_fd >= 0)
+        shutdown(ctx->ctrl_fd, SHUT_RDWR);
     pthread_mutex_lock(&ctx->state_lock);
     ctx->state = STOPPED;
     shutdown_channel(ctx);
@@ -262,7 +310,8 @@ void disconnect(display_ctx *ctx)
 {
     if (!ctx)
         return;
-    close(ctx->ctrl_fd);
+    if (ctx->ctrl_fd >= 0)
+        close(ctx->ctrl_fd);
     close_channel(ctx);
     free_resources(ctx);
     free(ctx->resources);
@@ -275,6 +324,10 @@ void disconnect(display_ctx *ctx)
 int set_screen_info(display_ctx *ctx, uint32_t width, uint32_t height,
                     uint32_t format, uint32_t refresh)
 {
+    if (!ctx || ctx->ctrl_fd < 0) {
+        errno = ctx ? ENOTSUP : EINVAL;
+        return -1;
+    }
     struct screen_info info = { .width = width, .height = height, .format = format,
                                 .refresh = refresh };
     struct ctrl_msg header = { .type = CTRL_MSG_SCREEN_INFO, .size = sizeof(info) };
@@ -297,8 +350,10 @@ static int send_buffers(display_ctx *ctx)
 
 int push_dmabufs(display_ctx *ctx, const int *fds, const struct buf_info *infos, int count)
 {
-    if (count < 0 || ctx->state == STOPPED)
+    if (!ctx || count < 0 || ctx->state == STOPPED) {
+        errno = ctx ? (ctx->state == STOPPED ? ENOTCONN : EINVAL) : EINVAL;
         return -1;
+    }
     if (count > MAX_BUFS)
         count = MAX_BUFS;
     if (count > 0) {
@@ -306,8 +361,13 @@ int push_dmabufs(display_ctx *ctx, const int *fds, const struct buf_info *infos,
         memcpy(ctx->stored_infos, infos, count * sizeof(*infos));
     }
     ctx->stored_count = count;
-    if (ctx->state != ACTIVE)
+    if (ctx->state != ACTIVE) {
+        if (ctx->ctrl_fd < 0) {
+            errno = ENOTCONN;
+            return -1;
+        }
         return 0;
+    }
 
     pthread_mutex_lock(&ctx->data_lock);
     int result = ctx->state == ACTIVE ? send_buffers(ctx) : -1;
@@ -321,6 +381,8 @@ int push_dmabufs(display_ctx *ctx, const int *fds, const struct buf_info *infos,
  * cannot re-enter each other from a failing input or output operation. */
 static int prepare_channel(display_ctx *ctx)
 {
+    if (ctx->ctrl_fd < 0)
+        return ctx->state == ACTIVE ? 1 : -1;
     if (ctx->state == LOST) {
         if (ctx->fallback_cb)
             ctx->fallback_cb(ctx->fallback_userdata);
@@ -391,14 +453,22 @@ int select_dmabuf(display_ctx *ctx, int idx)
 
     pthread_mutex_lock(&ctx->state_lock);
     int result = 0;
+    int saved_errno = 0;
     if (ctx->state == ACTIVE) {
         *ctx->shm_ptr = (uint32_t)idx;
         do {
             result = eventfd_write(ctx->buf_ready_efd, 1);
         } while (result < 0 && errno == EINTR);
+        if (result < 0)
+            saved_errno = errno;
         ctx->buffer_pending = result == 0;
+    } else if (ctx->ctrl_fd < 0) {
+        result = -1;
+        saved_errno = ENOTCONN;
     }
     pthread_mutex_unlock(&ctx->state_lock);
+    if (result < 0)
+        errno = saved_errno;
     return result;
 }
 
@@ -416,15 +486,19 @@ int wait_render_done(display_ctx *ctx, int stop_fd, int *fence_fd)
         { .fd = ctx->fence_fd, .events = POLLIN },
         { .fd = stop_fd, .events = POLLIN },
         { .fd = ctx->ctrl_fd },
+        { .fd = ctx->ctrl_fd < 0 ? ctx->data_fd : -1, .events = POLLRDHUP },
     };
-    int result = poll_until(fds, 3, now_ms() + 5000);
+    /* An idle extended output can hold a target until the next repaint.
+     * Its data/fence sockets and the stop fd report teardown explicitly. */
+    int64_t deadline = ctx->ctrl_fd < 0 ? -1 : now_ms() + 5000;
+    int result = poll_until(fds, sizeof(fds) / sizeof(fds[0]), deadline);
     if (ctx->state == STOPPED || fds[1].revents)
         return -1;
 
     ctx->buffer_pending = false;
     int received;
     char byte;
-    if (result <= 0 || fds[2].revents || !(fds[0].revents & POLLIN) ||
+    if (result <= 0 || fds[2].revents || fds[3].revents || !(fds[0].revents & POLLIN) ||
         recv_fds(ctx->fence_fd, &byte, sizeof(byte), fence_fd, 1, &received) < 0) {
         mark_lost(ctx, ctx->generation);
         return -1;
@@ -447,8 +521,12 @@ int refresh_done(display_ctx *ctx)
 
 static int send_input(display_ctx *ctx, const struct InputEvent *event,
                       const void *payload, size_t size, const int *fds, int count,
-                      uint64_t output_generation)
+                      uint64_t output_generation, bool require_active)
 {
+    if (!ctx) {
+        errno = EINVAL;
+        return -1;
+    }
     struct data_msg hdr = { .type = DATA_MSG_INPUT_EVENT, .size = sizeof(*event) };
     struct iovec iov[] = {
         { &hdr, sizeof(hdr) },
@@ -461,6 +539,10 @@ static int send_input(display_ctx *ctx, const struct InputEvent *event,
     uint64_t generation = ctx->generation;
     if (ctx->state != ACTIVE || (output_generation && output_generation != generation)) {
         pthread_mutex_unlock(&ctx->data_lock);
+        if (require_active) {
+            errno = ENOTCONN;
+            return -1;
+        }
         return 0;
     }
     ssize_t n;
@@ -469,27 +551,50 @@ static int send_input(display_ctx *ctx, const struct InputEvent *event,
     } while (n < 0 && errno == EINTR && ctx->state == ACTIVE);
     /* A short timed write leaves a partial frame. Retire this stream. */
     int result = n == (ssize_t)(sizeof(hdr) + sizeof(*event) + size) ? 0 : -1;
+    int saved_errno = result < 0 ? (n < 0 ? errno : EIO) : 0;
     if (result == 0 && count > 0) {
         struct data_msg ext = { .type = DATA_MSG_INPUT_EXTEND_FDS };
         result = send_fds(ctx->data_fd, &ext, sizeof(ext), fds, count);
+        if (result < 0)
+            saved_errno = errno;
     }
     if (result < 0)
         shutdown(ctx->data_fd, SHUT_RDWR);
     pthread_mutex_unlock(&ctx->data_lock);
-    if (result < 0)
+    if (result < 0) {
         mark_lost(ctx, generation);
+        errno = saved_errno;
+    }
     return result;
 }
 
 int push_input_event(display_ctx *ctx, const struct InputEvent *event)
 {
-    return send_input(ctx, event, NULL, 0, NULL, 0, 0);
+    return send_input(ctx, event, NULL, 0, NULL, 0, 0, false);
+}
+
+int send_display_resources(display_ctx *ctx, uint32_t id, uint32_t serial,
+                           const int peer_fds[DISPLAY_DIRECT_FDS])
+{
+    if (peer_fds) {
+        for (int i = 0; i < DISPLAY_DIRECT_FDS; ++i) {
+            if (peer_fds[i] < 0) {
+                errno = EBADF;
+                return -1;
+            }
+        }
+    }
+    const struct InputEvent event = {
+        .type = peer_fds ? INPUT_TYPE_RESOURCE : INPUT_TYPE_RESOURCE_INVALID,
+        .resource = { SERVICE_TYPE_DISPLAY, peer_fds ? DISPLAY_DIRECT_FDS : 0, id, serial },
+    };
+    return send_input(ctx, &event, NULL, 0, peer_fds, event.resource.fdnum, 0, true);
 }
 
 int push_input_event_with_length(display_ctx *ctx, const struct InputEvent *event,
                                  void *payload, size_t size)
 {
-    return send_input(ctx, event, payload, size, NULL, 0, 0);
+    return send_input(ctx, event, payload, size, NULL, 0, 0, false);
 }
 
 static int read_output(display_ctx *ctx, void *destination, size_t size,
@@ -611,7 +716,7 @@ void handle_resource_request(display_ctx *ctx, struct OutputEvent *event)
                 .type = INPUT_TYPE_RESOURCE,
                 .resource = { .type = service->type, .fdnum = res->num },
             };
-            send_input(ctx, &input, NULL, 0, res->fds, res->num, ctx->output_generation);
+            send_input(ctx, &input, NULL, 0, res->fds, res->num, ctx->output_generation, false);
         }
         pthread_mutex_unlock(&ctx->resources_lock);
         break;

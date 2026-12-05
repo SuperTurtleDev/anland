@@ -9,6 +9,11 @@ typedef struct display_ctx display_ctx;
 int connect_to_deamon_with_fd(display_ctx **out, int ctrl_fd);
 int connect_to_deamon_with_fd_timeout(display_ctx **out, int ctrl_fd, int timeout_ms);
 int  connect_to_deamon(display_ctx **ctx, const char *socket_path);
+/* The caller owns all four returned peer fds. Send them once, then close them. */
+int create_display_ctx_direct(display_ctx **out, int peer_fds[DISPLAY_DIRECT_FDS]);
+/* Complete a display service request on the primary channel. The fds are borrowed. */
+int send_display_resources(display_ctx *ctx, uint32_t id, uint32_t serial,
+                           const int peer_fds[DISPLAY_DIRECT_FDS]);
 /* Wake socket users, then join them before calling disconnect. */
 void interrupt_display(display_ctx *ctx);
 void disconnect(display_ctx *ctx);
