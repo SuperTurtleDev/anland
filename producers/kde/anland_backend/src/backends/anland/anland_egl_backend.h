@@ -200,7 +200,6 @@ public:
     {
         return m_backend;
     }
-    anland_device *device() const;
 
 private:
     bool initializeEgl();
@@ -208,7 +207,6 @@ private:
 
 #ifdef ANLAND_KWIN_66
     void addOutput(BackendOutput *output);
-    void removeOutput(BackendOutput *output);
 #else
     void addOutput(Output *output);
     void removeOutput(Output *output);

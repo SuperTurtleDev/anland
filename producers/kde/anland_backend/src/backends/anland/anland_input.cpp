@@ -18,10 +18,10 @@ namespace KWin
 class AnlandInputDevice::TabletTool final : public InputDeviceTabletTool
 {
 public:
-    TabletTool(const anland_tablet_sample &sample, QObject *parent)
+    TabletTool(const anland_tablet_sample &sample, uint32_t connector, QObject *parent)
         : InputDeviceTabletTool(parent)
-        , m_serialId(sample.tool_id)
-        , m_uniqueId(sample.device_id)
+        , m_serialId((quint64(connector) << 32) | sample.tool_id)
+        , m_uniqueId((quint64(connector) << 32) | sample.device_id)
         , m_type(sample.tool_type == TABLET_TOOL_ERASER ? Eraser : Pen)
         , m_protocolCapabilities(sample.capabilities)
     {
@@ -42,7 +42,7 @@ public:
     QList<Capability> capabilities() const override { return m_capabilities; }
     bool matches(const anland_tablet_sample &sample) const
     {
-        return m_serialId == sample.tool_id && m_uniqueId == sample.device_id &&
+        return uint32_t(m_serialId) == sample.tool_id && uint32_t(m_uniqueId) == sample.device_id &&
             m_protocolCapabilities == sample.capabilities &&
             m_type == (sample.tool_type == TABLET_TOOL_ERASER ? Eraser : Pen);
     }
@@ -149,6 +149,19 @@ void AnlandInputDevice::pointerMotion(const QPointF &position, const QPointF &de
     }
 }
 
+void AnlandInputDevice::pointerMotionRelative(const QPointF &delta)
+{
+    if (!isEnabled()) {
+        return;
+    }
+    if (auto *redirection = input()) {
+        if (auto *pointer = redirection->pointer()) {
+            pointer->processMotion(delta, delta, now(), this);
+            Q_EMIT InputDevice::pointerFrame(this);
+        }
+    }
+}
+
 void AnlandInputDevice::pointerButton(quint32 button, bool pressed)
 {
     Q_EMIT pointerButtonChanged(button,
@@ -203,9 +216,12 @@ void AnlandInputDevice::touchCancel()
     Q_EMIT touchCanceled(this);
 }
 
-AnlandInputDevice::TabletTool *AnlandInputDevice::tabletTool(const anland_tablet_sample &sample)
+AnlandInputDevice::TabletTool *AnlandInputDevice::tabletTool(const anland_tablet_sample &sample, uint32_t connector)
 {
-    TabletTool *tool = m_tabletTools.value(sample.tool_id, nullptr);
+    // Preserve primary tool serials and keep parallel Android tool IDs distinct.
+    const uint32_t source = connector - 1;
+    const quint64 id = (quint64(source) << 32) | sample.tool_id;
+    TabletTool *tool = m_tabletTools.value(id, nullptr);
     if (tool && !tool->matches(sample)) {
         // KWin's tablet seat keys tools by object identity and keeps a Wayland
         // tool around after proximity-out. Keep the old object alive and give a
@@ -213,17 +229,17 @@ AnlandInputDevice::TabletTool *AnlandInputDevice::tabletTool(const anland_tablet
         tool = nullptr;
     }
     if (!tool) {
-        tool = new TabletTool(sample, this);
-        m_tabletTools.insert(sample.tool_id, tool);
+        tool = new TabletTool(sample, source, this);
+        m_tabletTools.insert(id, tool);
     }
     return tool;
 }
 
 void AnlandInputDevice::tabletFrame(const anland_tablet_sample &previous,
                                    const anland_tablet_sample &sample,
-                                   const QPointF &position)
+                                   const QPointF &position, uint32_t connector)
 {
-    TabletTool *tool = tabletTool(sample);
+    TabletTool *tool = tabletTool(sample, connector);
     const bool wasNear = previous.flags & TABLET_FLAG_PROXIMITY;
     const bool isNear = (sample.flags & TABLET_FLAG_PROXIMITY) && !(sample.flags & TABLET_FLAG_CANCELED);
     const bool wasDown = previous.flags & TABLET_FLAG_TIP_DOWN;

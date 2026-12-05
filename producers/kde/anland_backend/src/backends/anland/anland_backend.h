@@ -18,7 +18,10 @@
 #include <QPointF>
 #include <QVector>
 #include <cstdint>
+#include <map>
 #include <memory>
+#include <optional>
+#include <set>
 #include <sys/types.h>
 
 extern "C" {
@@ -91,28 +94,9 @@ public:
 #endif
 #endif
 
-    anland_device *device() const
-    {
-        return m_device;
-    }
-    bool consumerReadyForImport() const
-    {
-        return m_device && !m_inFallback && anland_device_fb_count(m_device) > 0;
-    }
-    /**
-     * The shared presentation facade (owns the scene, device and presentation
-     * backend). DE code uses it for frame transactions and target queries instead
-     * of reaching into the transport.
-     */
-    anland_de_backend *presentBackend() const
-    {
-        return m_presentBackend;
-    }
-    /** Generation of the consumer session this backend is currently serving. */
-    uint64_t sessionGeneration() const
-    {
-        return m_sessionGeneration;
-    }
+    anland_device *device(const AnlandOutput *output) const;
+    bool consumerReadyForImport(const AnlandOutput *output) const;
+    int targetBufferIndex(const AnlandOutput *output) const;
     /**
      * DRM render device backing GL/EGL. KWin dereferences this during OpenGL
      * compositor setup (syncobj-timeline / dmabuf-feedback probing), so it must
@@ -146,32 +130,61 @@ public:
      * window into the one output buffer, so the commit describes one layer covering
      * the output. See anland_scene_legacy.h for what that does and does not carry.
      */
-    bool presentFrame(int fenceFd);
+    bool presentFrame(AnlandOutput *output, int fenceFd);
 
-    /** Re-run the Workspace output layout after an output changed its mode at
-     *  runtime (AnlandOutput::resize). The backend mutates the mode directly via
-     *  setState() instead of going through OutputConfiguration, so it must emit
-     *  outputsQueried() itself; the mode-changed signal alone does not trigger a
-     *  relayout. */
-    void handleBufferImportFailure();
+    void dropOutputSession(AnlandOutput *output);
 
+    /** Re-run Workspace layout after AnlandOutput::resize changes the mode. */
     void notifyOutputsChanged()
     {
         Q_EMIT outputsQueried();
     }
 
 private:
-    void setupNotifiers();
-    void teardownNotifiers();
-    void onInputReadable();
-    void onBufferReady();
-    /** Drain the scene's event queue and act on each event (frame completion,
-     *  drops). Called after servicing the transport in onBufferReady(). */
-    void dispatchSceneEvents();
-    void processInputEvent(const anland_device_input_t &ev);
-    void releaseTabletTools();
-    QPointF mapInputToLogical(const QPointF &devicePoint) const;
-    QPointF mapInputDeltaToLogical(const QPointF &deviceDelta) const;
+    struct OutputSession {
+        ~OutputSession();
+
+        AnlandBackend *backend = nullptr;
+        anland_de_backend *present = nullptr;
+        anland_device *device = nullptr;
+        anland_scene *scene = nullptr;
+        AnlandOutput *output = nullptr;
+        anland_layer_id layer = 0;
+        uint64_t generation = 0;
+        QSocketNotifier *inputNotifier = nullptr;
+        QSocketNotifier *bufferNotifier = nullptr;
+        QSocketNotifier *fenceNotifier = nullptr;
+        QSocketNotifier *sceneNotifier = nullptr;
+        anland_tablet tablet{};
+        std::map<int, int> touches;
+        std::set<uint32_t> keys, buttons;
+        uint32_t serial = 0;
+        uint32_t id = 0;
+        uint32_t connector = 1;
+        uint32_t width = 0, height = 0, format = 0, refresh = 0;
+        bool closing = false;
+    };
+    const OutputSession *sessionFor(const AnlandOutput *output) const;
+    bool bindPresentation(OutputSession &session);
+    void setupNotifiers(OutputSession &session);
+    void teardownNotifiers(OutputSession &session);
+    void onInputReadable(OutputSession &session);
+    void onBufferReady(OutputSession &session);
+    void dispatchSceneEvents(OutputSession &session);
+    void processInputEvent(OutputSession &session, const anland_device_input_t &ev);
+    void releaseInput(OutputSession &session);
+    bool isKeyHeldElsewhere(const OutputSession &except, uint32_t key) const;
+    bool isButtonHeldElsewhere(const OutputSession &except, uint32_t button) const;
+    void clearKeyAcrossSessions(uint32_t key);
+    void clearButtonAcrossSessions(uint32_t button);
+    void emitKey(uint32_t keycode, bool pressed);
+    void handleDisplayEvent(const anland_device_input_t &ev);
+    bool readDisplayResources();
+    void activateSecondary(OutputSession &session);
+    void retireSecondary(OutputSession &session);
+    void removeSecondary(uint32_t id);
+    QPointF mapInputToLogical(const AnlandOutput *output, const QPointF &devicePoint) const;
+    QPointF mapInputDeltaToLogical(const AnlandOutput *output, const QPointF &deviceDelta) const;
     void onReconnectTimer();
     void enterFallback();
 
@@ -198,33 +211,17 @@ private:
     void updateActiveScheduling(bool force = false);
     void sendSchedulingEvent(pid_t pid, uint8_t flags);
 
+    static void preReleaseTrampoline(void *data);
+    void onPreRelease(OutputSession &session);
     static void fallbackTrampoline(void *data);
 
     QString m_socketPath;
     std::unique_ptr<AnlandTextInput> m_textInput;
-    /**
-     * The shared commit contract, over the legacy fullscreen transport. Owns the
-     * device (m_device is borrowed from it). Frame presentation goes through this
-     * rather than the raw device, so this backend speaks the same contract as the
-     * other DE adapters and only the presentation backend underneath changes.
-     */
-    anland_de_backend *m_presentBackend = nullptr;
-    anland_scene *m_scene = nullptr;
-    anland_device *m_device = nullptr;
-    /** The one layer representing this backend's output. The legacy transport
-     *  flattens the scene, so there is exactly one (see anland_scene_legacy.h). */
-    anland_layer_id m_outputLayer = 0;
-
-    /**
-     * Session generation this backend is currently serving, and the render target
-     * the shared layer published for it. KWin must not read the legacy
-     * consumer-selected slot itself: the shared layer validates the slot and
-     * stamps it with the session it belongs to, so a target from a session this
-     * backend has not imported buffers for can be recognised and ignored.
-     */
-    uint64_t m_sessionGeneration = 0;
-    int m_currentBuffer = -1;
-    uint32_t m_bufferCount = 0;
+    OutputSession m_primary;
+    std::map<uint32_t, std::unique_ptr<OutputSession>> m_secondary;
+    std::optional<anland_device_input_t> m_displayResponse;
+    uint32_t m_displaySerial = 0;
+    int m_nextTouchId = 0;
 
 #ifndef ANLAND_KWIN_68
 #ifdef ANLAND_KWIN_67
@@ -236,10 +233,6 @@ private:
 #endif
     QVector<AnlandOutput *> m_outputs;
     std::unique_ptr<AnlandInputDevice> m_inputDevice;
-    anland_tablet m_tabletAssembler{};
-
-    QSocketNotifier *m_inputNotifier = nullptr;
-    QSocketNotifier *m_bufReadyNotifier = nullptr;
     QTimer *m_reconnectTimer = nullptr;
 
     bool m_inFallback = false;

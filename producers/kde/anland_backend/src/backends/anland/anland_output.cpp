@@ -45,29 +45,26 @@ static AnlandColorDescription makeColorDescription(bool hdr, bool wire, unsigned
 #endif
 }
 
-AnlandOutput::AnlandOutput(AnlandBackend *parent, const QString &name)
+AnlandOutput::AnlandOutput(AnlandBackend *parent, const QString &name, bool primary)
 #ifdef ANLAND_KWIN_66
     : BackendOutput()
 #else
-    : Output(parent)
+    : Output(nullptr)
 #endif
     , m_backend(parent)
-    , m_hdrAllowed(!anlandHdrExplicitlyDisabled(qgetenv("ANLAND_HDR")))
+    , m_hdrAllowed(primary && !anlandHdrExplicitlyDisabled(qgetenv("ANLAND_HDR")))
     , m_wireColorDescription(ColorDescription::sRGB)
     , m_renderColorDescription(ColorDescription::sRGB)
 #ifndef ANLAND_KWIN_68
     , m_renderLoop(std::make_unique<RenderLoop>(this))
 #endif
 {
-#ifdef ANLAND_KWIN_66
-    setParent(parent);
-#endif
     Information info{
         .name = name,
         .manufacturer = QStringLiteral("anland"),
         .model = QStringLiteral("anland"),
         .capabilities = m_hdrEnabled ? Capability::HighDynamicRange | Capability::WideColorGamut : Capabilities{},
-        .internal = true,
+        .internal = primary,
         .maxPeakBrightness = m_hdrEnabled ? std::optional<double>(1000) : std::nullopt,
         .maxAverageBrightness = m_hdrEnabled ? std::optional<double>(1000) : std::nullopt,
     };
@@ -75,8 +72,12 @@ AnlandOutput::AnlandOutput(AnlandBackend *parent, const QString &name)
     info.bitsPerColorRange = {.min = m_hdrEnabled ? 10u : 8u, .max = m_hdrEnabled ? 10u : 8u};
 #endif
     setInformation(info);
-    qCInfo(KWIN_ANLAND) << (m_hdrAllowed ? "output color mode follows the Android app's HDR setting"
-                                       : "HDR disabled by ANLAND_HDR; only SDR consumer buffers are accepted");
+    if (!primary) {
+        qCInfo(KWIN_ANLAND) << "external output uses SDR color mode";
+    } else {
+        qCInfo(KWIN_ANLAND) << (m_hdrAllowed ? "output color mode follows the Android app's HDR setting"
+                                           : "HDR disabled by ANLAND_HDR; only SDR consumer buffers are accepted");
+    }
 }
 
 AnlandOutput::~AnlandOutput()
@@ -242,7 +243,7 @@ void AnlandOutput::present(const std::shared_ptr<OutputFrame> &frame)
         fence = m_eglLayer->takePendingFence();
     }
 
-    const bool handedToConsumer = m_backend->presentFrame(fence);
+    const bool handedToConsumer = m_backend->presentFrame(this, fence);
     if (handedToConsumer) {
         // The frame is now SUBMITTED, not presented. It completes when the scene
         // reports PRESENTED (see onFramePresented()).
@@ -262,7 +263,7 @@ void AnlandOutput::present(const std::shared_ptr<OutputFrame> &frame)
 #endif
 }
 
-void AnlandOutput::init(const QSize &pixelSize, int refresh, qreal scale)
+void AnlandOutput::init(const QSize &pixelSize, int refresh, qreal scale, const QPoint &position)
 {
     // refresh is in mHz, like RenderLoop/OutputMode expect.
     if (refresh <= 0) {
@@ -277,7 +278,7 @@ void AnlandOutput::init(const QSize &pixelSize, int refresh, qreal scale)
 #endif
 
     State state{
-        .position = QPoint(0, 0),
+        .position = position,
         .scale = scale,
         .modes = {mode},
         .currentMode = mode,
