@@ -678,7 +678,6 @@ static void surface_destroy(struct wl_client* client, struct wl_resource* res) {
 
 static void surface_attach(struct wl_client* client, struct wl_resource* res,
                            struct wl_resource* buffer, int32_t x, int32_t y) {
-    if (!awl_camera_buffer_valid(buffer)) return;
     struct awl_surface* s = wl_resource_get_user_data(res);
     LOGD("surface attach buf=%p off=%d,%d", (void*)buffer, x, y);
     if (!s) return;

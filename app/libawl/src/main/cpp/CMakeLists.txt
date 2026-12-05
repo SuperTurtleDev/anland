@@ -5,8 +5,6 @@
 cmake_minimum_required(VERSION 3.22.1)
 project(awlspawn C CXX)
 set(CMAKE_CXX_STANDARD 17)
-add_library(awlcam SHARED awl_camera_jni.cpp)
-target_link_libraries(awlcam PRIVATE camera2ndk mediandk android log)
 
 add_library(awlspawn SHARED awlspawn_jni.c)
 target_link_libraries(awlspawn PRIVATE log)

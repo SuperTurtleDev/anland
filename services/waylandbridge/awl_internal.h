@@ -601,7 +601,6 @@ void awl_input_constr_remap(uint64_t root_id);
  *    topology write lock). */
 void awl_idle_setup(void);
 void awl_audio_setup(void);
-void awl_camera_setup(void);
 void awl_virt_touchpad_setup(void);
 void awl_virt_keyboard_setup(void);
 void awl_screen_setup(void);
@@ -609,7 +608,6 @@ void awl_screen_root_created(struct wl_client *client, struct awl_surface *surfa
 void awl_screen_surface_gone(uint64_t root);
 void awl_virt_keyboard_surface_gone(uint64_t root);
 void awl_virt_touchpad_surface_gone(uint64_t root);
-bool awl_camera_buffer_valid(struct wl_resource *buffer);
 struct wl_event_loop *awl_client_loop(struct wl_client *client);
 uint64_t awl_idle_surface_gone(struct awl_surface* s);
 void awl_idle_gone_notify(uint64_t win);

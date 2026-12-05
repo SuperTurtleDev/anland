@@ -400,7 +400,6 @@ int awl_server_start(int listen_fd, const awl_display_info_t* info,
     awl_viewport_setup();     /* wp_viewporter + fractional-scale (#31 zoom) */
     awl_xwayland_setup();     /* xwayland_shell_v1 (Xwayland rootless, #32) */
     awl_audio_setup();
-    awl_camera_setup();
     awl_virt_touchpad_setup();
     awl_virt_keyboard_setup();
     awl_screen_setup();

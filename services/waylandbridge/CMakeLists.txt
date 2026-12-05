@@ -314,20 +314,6 @@ foreach(kind server-header client-header private-code)
     DEPENDS ${AUDIO_XML})
 endforeach()
 
-set(CAMERA_XML ${CMAKE_CURRENT_SOURCE_DIR}/protocols/awl-camera-v1.xml)
-foreach(kind server-header client-header private-code)
-  if(kind STREQUAL "private-code")
-    set(camera_file awl-camera-v1-protocol.c)
-  elseif(kind STREQUAL "server-header")
-    set(camera_file awl-camera-v1-server-protocol.h)
-  else()
-    set(camera_file awl-camera-v1-client-protocol.h)
-  endif()
-  add_custom_command(OUTPUT ${AWL_GENERATED}/${camera_file}
-    COMMAND ${WAYLAND_SCANNER} ${kind} ${CAMERA_XML} ${AWL_GENERATED}/${camera_file}
-    DEPENDS ${CAMERA_XML})
-endforeach()
-
 set(PAD_XML ${CMAKE_CURRENT_SOURCE_DIR}/protocols/awl-virt-touchpad-protocol-v1.xml)
 foreach(kind server-header client-header private-code)
   if(kind STREQUAL "private-code")
@@ -398,9 +384,6 @@ add_executable(waylandbridge
   awl_virt_touchpad.c
   ${AWL_GENERATED}/awl-virt-touchpad-protocol-v1.c
   ${AWL_GENERATED}/awl-virt-touchpad-protocol-v1-server-protocol.h
-  awl_camera.c
-  ${AWL_GENERATED}/awl-camera-v1-protocol.c
-  ${AWL_GENERATED}/awl-camera-v1-server-protocol.h
   awl_audio.c
   ${AWL_GENERATED}/awl-audio-v1-protocol.c
   ${AWL_GENERATED}/awl-audio-v1-server-protocol.h
@@ -462,20 +445,6 @@ target_link_libraries(awlaudio PRIVATE wayland-client-static m)
 set_target_properties(awlaudio PROPERTIES OUTPUT_NAME libawlaudio.so
   RUNTIME_OUTPUT_DIRECTORY ${AWL_OUT}
   COMPILE_OPTIONS "-Wno-unused-parameter")
-
-add_custom_command(OUTPUT ${AWL_GENERATED}/linux-explicit-synchronization-unstable-v1-client-protocol.h
-  COMMAND ${WAYLAND_SCANNER} client-header ${ES_XML} ${AWL_GENERATED}/linux-explicit-synchronization-unstable-v1-client-protocol.h
-  DEPENDS ${ES_XML})
-add_executable(awlcamtest awl_camera_test.c
-  ${AWL_GENERATED}/xdg-shell-protocol.c
-  ${AWL_GENERATED}/xdg-shell-client-protocol.h
-  ${AWL_GENERATED}/awl-camera-v1-protocol.c
-  ${AWL_GENERATED}/awl-camera-v1-client-protocol.h
-  ${AWL_GENERATED}/linux-explicit-synchronization-unstable-v1-protocol.c
-  ${AWL_GENERATED}/linux-explicit-synchronization-unstable-v1-client-protocol.h)
-target_link_libraries(awlcamtest PRIVATE wayland-client-static)
-set_target_properties(awlcamtest PROPERTIES OUTPUT_NAME libawlcamtest.so
-  RUNTIME_OUTPUT_DIRECTORY ${AWL_OUT} COMPILE_OPTIONS "-Wno-unused-parameter")
 
 add_executable(awlpadtest awl_virt_touchpad_test.c
   ${AWL_GENERATED}/xdg-shell-protocol.c
