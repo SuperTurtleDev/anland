@@ -95,6 +95,11 @@ The camera service does not copy pixels or wait for consumer GPU work. Clients m
 return outstanding frames and explicitly clean up camera surfaces and objects after end.
 See the [Bionic camera test and device results](docs/awl_camera_testing.md).
 
+[awl-virt-touchpad-protocol-v1](docs/awl_virt_touchpad_protocol_v1.md) lets a client
+declare that its root window uses the legacy virtual touchpad. Screen gestures become
+standard pointer events or cursor-centred mapped touch; the client supplies its cursor.
+The protocol document includes the Bionic custom-cursor test and Android gesture tests.
+
 ## Requirements
 
 - A rooted arm64 device (SukiSU or KernelSU)
