@@ -164,6 +164,9 @@ void awl_window_resize(uint64_t id, int32_t w, int32_t h);   /* xdg configure */
  * screen from the output and clamps pointer/touch to it, so an X toplevel
  * larger than the output had unreachable regions. Any thread. */
 void awl_output_grow(uint32_t w, uint32_t h);
+/* Current Activity display rate, in milli-Hz (0 = unknown). Any thread.
+ * Update the shared virtual output and send mode/done to bound resources. */
+void awl_output_refresh(int32_t refresh_mhz);
 /* Android window resized → the renderer's cached ANativeWindow size for this
  * window is stale: drop it, the next frame re-queries and renders at the new
  * size (the original full-screen path). Called from awl_window_resize; any

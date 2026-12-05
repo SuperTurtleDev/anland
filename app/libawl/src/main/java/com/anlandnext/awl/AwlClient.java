@@ -25,6 +25,7 @@ final class AwlClient {
     /** Descriptor from the daemon's AIBinder_Class_define — checkInterface requires it */
     private static final String DESCRIPTOR = "anland.IHost";
 
+    static final int T_REFRESH_RATE = 22;
     static final int T_SURFACE = 1;
     static final int T_RESIZE = 3;
     static final int T_LIST = 4;
@@ -215,6 +216,15 @@ final class AwlClient {
             if(b.transact(21,d,r,0)){placement[0]=r.readInt();placement[1]=r.readInt();placement[2]=r.readInt();}
         }catch(Exception e){Log.w(TAG,"screen placement",e);}finally{d.recycle();r.recycle();}
         return placement;
+    }
+
+    static void refreshRate(long id, long host, int mhz) {
+        IBinder b=get();if(b==null)return;
+        Parcel d=Parcel.obtain();
+        try {
+            d.writeInterfaceToken(DESCRIPTOR);d.writeLong(id);d.writeLong(host);d.writeInt(mhz);
+            b.transact(T_REFRESH_RATE,d,null,IBinder.FLAG_ONEWAY);
+        } catch(RemoteException e){Log.w(TAG,"display refresh rate",e);} finally{d.recycle();}
     }
 
     static void virtualKey(long id, long host, long revision, int type, int mods, String text) {

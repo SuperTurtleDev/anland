@@ -131,6 +131,7 @@ enum {
     AWL_T_PAUSE   = 6,   /* (id:i64 [host:i64]) Activity onPause → daemon fully detaches
                             (ONEWAY; minimize semantics, wayland window kept alive) */
     AWL_T_FOCUS   = 8,   /* (id:i64 has:i32) focus change → configure ACTIVATED + keyboard focus */
+    AWL_T_REFRESH_RATE = 22, /* (root:i64 host:i64 refresh_mhz:i32), oneway */
     AWL_T_SCREENS = 20, /* root-only complete display snapshot */
     AWL_T_PLACEMENT = 21, /* (root:i64) -> display,width,height */
     AWL_T_VKEY = 19, /* (root:i64 host:i64 revision:i64 type:i32 mods:i32 text:string16) */
@@ -1647,7 +1648,7 @@ static bool caller_ok(transaction_code_t code) {
         code == AWL_T_SUBSCRIBE || code == AWL_T_UNSUBSCRIBE ||
         code == AWL_T_CONNECT ||
         code == AWL_T_PAUSE || code == AWL_T_RESIZE || code == AWL_T_FOCUS ||
-        code == AWL_T_PLACEMENT || code == AWL_T_VKEY || code == AWL_T_INPUT || code == AWL_T_IME || code == AWL_T_CLIPBOARD ||
+        code == AWL_T_PLACEMENT || code == AWL_T_REFRESH_RATE || code == AWL_T_VKEY || code == AWL_T_INPUT || code == AWL_T_IME || code == AWL_T_CLIPBOARD ||
         code == AWL_T_ICON || code == AWL_T_CLOSE)
         return true;
 
@@ -1685,6 +1686,19 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
             for(int j=0;j<i;j++)if(screens[j].id==s.id)return STATUS_BAD_VALUE;
         }
         awl_screen_update(screens,count);
+        return STATUS_OK;
+    }
+    case AWL_T_REFRESH_RATE: {
+        int64_t id,host;int32_t mhz;
+        if(AParcel_readInt64(in,&id)!=STATUS_OK || AParcel_readInt64(in,&host)!=STATUS_OK ||
+           AParcel_readInt32(in,&mhz)!=STATUS_OK || mhz<0)return STATUS_BAD_VALUE;
+        if(!window_ok(id))return STATUS_PERMISSION_DENIED;
+        {
+            std::lock_guard<std::mutex> guard(g_state_lock);
+            auto it=g_wins.find(id);
+            if(it==g_wins.end() || !it->second.attached || it->second.host!=host)return STATUS_OK;
+        }
+        awl_output_refresh(mhz);
         return STATUS_OK;
     }
     case AWL_T_PLACEMENT: {

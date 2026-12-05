@@ -1,6 +1,8 @@
 package com.anlandnext.awl;
 
 import android.app.Activity;
+import android.hardware.display.DisplayManager;
+import android.view.Display;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
@@ -117,6 +119,7 @@ public class AwlWindowActivity extends Activity {
     private int lastW, lastH;
     private int lastImeMargin = -1;
     private boolean attached;
+    private boolean refreshListening;
     private boolean finishingByGone;   /* client closed the window / evicted, nothing left to report */
     private boolean deathLinked;       /* daemon death monitoring attached */
     private String taskTitle;          /* last known client title (Recents label) */
@@ -394,6 +397,7 @@ public class AwlWindowActivity extends Activity {
         keyboardRevision = 0;
         setVirtualTouchpad(false);
         virtualX = virtualY = Float.NaN;
+        stopRefreshListener();
         boolean firstBind = id < 0;
         if (ctrl != null) { ctrl.audio.setActive(false); ctrl.anw.close(); }
         if (!firstBind) {   /* switching away from a bound window */
@@ -539,6 +543,7 @@ public class AwlWindowActivity extends Activity {
             @Override public void surfaceDestroyed(SurfaceHolder holder) {
                 /* the daemon already detached at PAUSE; here we only clear the fact flag */
                 attached = false;
+                stopRefreshListener();
             }
         });
 
@@ -636,7 +641,46 @@ public class AwlWindowActivity extends Activity {
             finishAndDropTask();
             return;
         }
+        syncRefreshListener();
+        pushRefreshRate();
         applyTaskIconAsync();   /* the daemon may already hold an icon (re-attach / set before map) */
+    }
+
+    private Display refreshDisplay() {
+        return android.os.Build.VERSION.SDK_INT >= 30 ? getDisplay() : getWindowManager().getDefaultDisplay();
+    }
+    private final DisplayManager.DisplayListener refreshListener = new DisplayManager.DisplayListener() {
+        public void onDisplayAdded(int displayId) { }
+        public void onDisplayRemoved(int displayId) { }
+        public void onDisplayChanged(int displayId) {
+            Display d = refreshDisplay();
+            if (d != null && d.getDisplayId() == displayId) pushRefreshRate();
+        }
+    };
+    private void stopRefreshListener() {
+        if (!refreshListening) return;
+        DisplayManager dm = getSystemService(DisplayManager.class);
+        if (dm != null) dm.unregisterDisplayListener(refreshListener);
+        refreshListening = false;
+    }
+    private void syncRefreshListener() {
+        if (!attached || !audioResumed) { stopRefreshListener(); return; }
+        if (refreshListening) return;
+        DisplayManager dm = getSystemService(DisplayManager.class);
+        if (dm == null) return;
+        if (android.os.Build.VERSION.SDK_INT >= 36) {
+            dm.registerDisplayListener(getMainExecutor(), DisplayManager.EVENT_TYPE_DISPLAY_CHANGED |
+                    DisplayManager.EVENT_TYPE_DISPLAY_REFRESH_RATE, refreshListener);
+        } else dm.registerDisplayListener(refreshListener, null);
+        refreshListening = true;
+    }
+    private void pushRefreshRate() {
+        if (!refreshListening || !attached) return;
+        Display d = refreshDisplay();
+        if (d == null || !d.isValid()) return;
+        float hz = d.getRefreshRate();
+        long mhz = Float.isFinite(hz) && hz > 0 ? Math.round((double)hz * 1000) : 0;
+        AwlClient.refreshRate(id, host, mhz <= Integer.MAX_VALUE ? (int)mhz : 0);
     }
 
     /* ---- Clipboard bridge ----
@@ -708,6 +752,7 @@ public class AwlWindowActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        boolean wasAttached = attached;
         audioResumed = true;
         if (ctrl != null) { ctrl.audio.setActive(true); ctrl.anw.setActive(true); }
         setupFullscreen();   /* the system may reset immersive mode */
@@ -722,6 +767,7 @@ public class AwlWindowActivity extends Activity {
                 && sv.getHolder().getSurface() != null
                 && sv.getHolder().getSurface().isValid())
             sendSurface(sv.getHolder(), lastW, lastH);
+        if (wasAttached) { syncRefreshListener(); pushRefreshRate(); }
         fireHost((cbs, win, act) -> cbs.onHostResume(win, act));
         Log.i(TAG, "win " + id + " RESUME");
         /* capture state is daemon-owned: the SURFACE re-attach re-pushes
@@ -733,6 +779,7 @@ public class AwlWindowActivity extends Activity {
         if (extraKeys != null) extraKeys.cancel();
         cancelScreenInput();
         audioResumed = false;
+        stopRefreshListener();
         if (ctrl != null) { ctrl.audio.setActive(false); ctrl.anw.setActive(false); }
         fireHost((cbs, win, act) -> cbs.onHostPause(win, act));
         if (clipMgr != null)
@@ -2013,6 +2060,7 @@ public class AwlWindowActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        stopRefreshListener();
         getSharedPreferences("awl",MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(keyboardSettings);
         clearExtraKeys();
         if (ctrl != null) { ctrl.audio.setActive(false); ctrl.anw.close(); }

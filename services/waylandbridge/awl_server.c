@@ -33,6 +33,7 @@ struct awl_output_res {
     struct wl_list link;   /* g_outputs (topology: g_srv.rwl) */
 };
 static struct wl_list g_outputs;
+static int32_t g_output_refresh_mhz; /* guarded by g_srv.rwl */
 
 /* caller holds rwl (rd or wr): resource fields are read, no topology change */
 static void output_send_state(struct wl_resource* res) {
@@ -43,7 +44,7 @@ static void output_send_state(struct wl_resource* res) {
                             0, "anland", "virtual", 0);
     wl_output_send_mode(res, WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED,
                         (int32_t)g_srv.info.width, (int32_t)g_srv.info.height,
-                        g_srv.info.refresh_hz * 1000);
+                        g_output_refresh_mhz);
     if (wl_resource_get_version(res) >= WL_OUTPUT_SCALE_SINCE_VERSION)
         wl_output_send_scale(res, (uint32_t)g_srv.info.scale);
     if (wl_resource_get_version(res) >= WL_OUTPUT_DONE_SINCE_VERSION)
@@ -102,6 +103,23 @@ void awl_output_grow(uint32_t w, uint32_t h) {
     pthread_rwlock_unlock(&g_srv.rwl);
     LOGI("output grown to %ux%u (window %ux%u attached)",
          g_srv.info.width, g_srv.info.height, w, h);
+}
+
+/* Report every attached/changed notification, including an unchanged rate.
+ * Keep milli-Hz precision for later binds and dimension-only updates. */
+void awl_output_refresh(int32_t mhz) {
+    if (!g_srv.running || mhz < 0) return;
+    pthread_rwlock_wrlock(&g_srv.rwl);
+    g_output_refresh_mhz = mhz;
+    struct awl_output_res *o;
+    wl_list_for_each(o, &g_outputs, link) {
+        wl_output_send_mode(o->res, WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED,
+                            (int32_t)g_srv.info.width, (int32_t)g_srv.info.height, mhz);
+        if (wl_resource_get_version(o->res) >= WL_OUTPUT_DONE_SINCE_VERSION)
+            wl_output_send_done(o->res);
+        wl_client_flush(wl_resource_get_client(o->res));
+    }
+    pthread_rwlock_unlock(&g_srv.rwl);
 }
 
 /* ---------------- Client lifecycle ---------------- */
@@ -383,6 +401,7 @@ int awl_server_start(int listen_fd, const awl_display_info_t* info,
     g_srv.info = *info;
     if (g_srv.info.scale <= 0) g_srv.info.scale = 1;
     if (g_srv.info.refresh_hz <= 0) g_srv.info.refresh_hz = 60;
+    g_output_refresh_mhz = (int32_t)((int64_t)g_srv.info.refresh_hz * 1000 > INT32_MAX ? 0 : (int64_t)g_srv.info.refresh_hz * 1000);
     g_srv.cbs = *cbs;
 
     g_srv.display = wl_display_create();

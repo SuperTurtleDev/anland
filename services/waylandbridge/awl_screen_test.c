@@ -19,7 +19,8 @@ static struct wl_compositor *compositor;
 static struct wl_shm *shm;
 static struct xdg_wm_base *wm;
 static struct awl_screen_protocol_v1 *screen;
-static uint32_t screen_name;
+static uint32_t screen_name, output_name;
+static struct wl_output *output;
 static struct wl_buffer *pixels;
 struct window {
     int index, mapped, configured;
@@ -46,7 +47,15 @@ static const struct awl_screen_protocol_v1_listener screen_l={added,removed,chan
 static void bind_screen(void){screen=wl_registry_bind(registry,screen_name,&awl_screen_protocol_v1_interface,1);awl_screen_protocol_v1_add_listener(screen,&screen_l,NULL);}
 static void ping(void*d,struct xdg_wm_base*w,uint32_t s){xdg_wm_base_pong(w,s);}
 static const struct xdg_wm_base_listener wm_l={ping};
+static void output_geometry(void*d,struct wl_output*o,int32_t x,int32_t y,int32_t mw,int32_t mh,int32_t sub,const char*make,const char*model,int32_t transform){}
+static void output_mode(void*d,struct wl_output*o,uint32_t flags,int32_t w,int32_t h,int32_t refresh){
+    printf("output_mode %d %d %d %u\n",w,h,refresh,flags);
+}
+static void output_done(void*d,struct wl_output*o){printf("output_done\n");}
+static void output_scale(void*d,struct wl_output*o,int32_t scale){}
+static const struct wl_output_listener output_l={.geometry=output_geometry,.mode=output_mode,.done=output_done,.scale=output_scale};
 static void global(void*d,struct wl_registry*r,uint32_t n,const char*iface,uint32_t v){
+    if(!strcmp(iface,"wl_output"))output_name=n;
     if(!strcmp(iface,"wl_compositor"))compositor=wl_registry_bind(r,n,&wl_compositor_interface,4);
     if(!strcmp(iface,"wl_shm"))shm=wl_registry_bind(r,n,&wl_shm_interface,1);
     if(!strcmp(iface,"xdg_wm_base")){wm=wl_registry_bind(r,n,&xdg_wm_base_interface,1);xdg_wm_base_add_listener(wm,&wm_l,NULL);}
@@ -104,6 +113,10 @@ static int command(const char*cmd){
     else if(!strcmp(cmd,"unbind")&&screen){awl_screen_protocol_v1_destroy(screen);screen=NULL;}
     else if(!strcmp(cmd,"bind")&&!screen)bind_screen();
     else if(!strcmp(cmd,"duplicate"))bind_screen();
+    else if(!strcmp(cmd,"output")&&!output&&output_name){
+        output=wl_registry_bind(registry,output_name,&wl_output_interface,3);wl_output_add_listener(output,&output_l,NULL);
+    }
+    else if(!strcmp(cmd,"unoutput")&&output){wl_output_release(output);output=NULL;}
     else if(sscanf(cmd,"new %d",&i)==1&&i>=0&&i<64)create_window(i,-1,0);
     else if(sscanf(cmd,"bare %d",&i)==1&&i>=0&&i<64)create_window(i,-1,1);
     else if(sscanf(cmd,"popup %d %d",&i,&parent)==2&&i>=0&&i<64&&parent>=0&&parent<64&&windows[parent].xdg)create_window(i,parent,0);
@@ -135,6 +148,7 @@ int main(void){
         }
     }
     for(int i=63;i>=0;i--)destroy_window(&windows[i]);
+    if(output)wl_output_release(output);
     if(screen)awl_screen_protocol_v1_destroy(screen);wl_buffer_destroy(pixels);
     wl_display_roundtrip(display);wl_display_disconnect(display);printf("DONE\n");return 0;
 }
