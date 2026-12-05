@@ -82,8 +82,10 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     MainActivity owner() { return owner; }
     Display projectionDisplay() { return display; }
     boolean canUseProjectionMode(Display.Mode mode) { return owner.canUseProjectionMode(mode); }
-    int hardwareRefreshRate() { return refreshRate.hardwareRate(); }
-    float outputRefreshRate() { return refreshRate.actualRate(); }
+    // The refresh-rate helper only lives while a session does; callers reach these
+    // from UI code that can still run one frame after stop().
+    int hardwareRefreshRate() { return refreshRate == null ? 0 : refreshRate.hardwareRate(); }
+    float outputRefreshRate() { return refreshRate == null ? 0f : refreshRate.actualRate(); }
     long session() { return session; }
     String displayName() { return display == null ? "" : display.getName(); }
     static ProjectionController current() { return current; }
@@ -166,7 +168,8 @@ final class ProjectionController implements DisplayManager.DisplayListener,
         }
         try {
             presentation = new ExternalDisplayPresentation(owner, display, this);
-            refreshRate.setWindow(presentation::setPreferredMode);
+            if (refreshRate != null)
+                refreshRate.setWindow(presentation::setPreferredMode);
             presentation.show();
         } catch (WindowManager.InvalidDisplayException | WindowManager.BadTokenException | SecurityException error) {
             Log.w(TAG, "Could not show external display", error);
@@ -175,7 +178,8 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     }
 
     void setPreferredRefreshRate(int rate) {
-        refreshRate.setPreferredRate(rate);
+        if (refreshRate != null)
+            refreshRate.setPreferredRate(rate);
     }
 
     private void refreshChanged() {
@@ -186,7 +190,8 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     }
 
     @Override public void onOutputChanged(ExternalDisplayPresentation source, Surface surface, int w, int h) {
-        if (source != presentation || !isRequested() || !surface.isValid() || w <= 0 || h <= 0)
+        if (source != presentation || !isRequested() || surface == null || !surface.isValid()
+                || w <= 0 || h <= 0)
             return;
         if (!owner.canProjectTo(display)) {
             fail(R.string.projection_hdr_unsupported, true);
@@ -198,7 +203,15 @@ final class ProjectionController implements DisplayManager.DisplayListener,
         connectOutput();
     }
 
-    private void connectOutput() {
+    private void connectOutput() { connectOutput(false); }
+
+    private void connectOutput(boolean rotationAttempt) {
+        // The buffer-transform failure of a rotation is reported later, from the
+        // render thread (onDisplayError). Any reconnect that a rotation did not
+        // trigger supersedes that window, so a stale request must not roll the
+        // turns back on an unrelated error later in the session.
+        if (!rotationAttempt)
+            softwareRotationPending = false;
         boolean initial = width == 0;
         boolean sideways = (softwareTurns & 1) != 0;
         int w = sideways ? surfaceHeight : surfaceWidth;
@@ -225,7 +238,8 @@ final class ProjectionController implements DisplayManager.DisplayListener,
         owner.useProjectionSurface(outputSurface, display, w, h, bufferTurns);
         updateBackdrop();
         owner.applyHudVisibility();
-        refreshRate.outputReady();
+        if (refreshRate != null)
+            refreshRate.outputReady();
         changed();
     }
 
@@ -254,7 +268,9 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     void resetMouse() { mouse.reset(); }
 
     void movePointer(float dx, float dy) {
-        if (!isProjecting()) return;
+        // AXIS_RELATIVE_* can carry NaN/garbage from a broken driver. Letting it
+        // through would park the remote cursor at NaN and poison the state below.
+        if (!isProjecting() || !Float.isFinite(dx) || !Float.isFinite(dy)) return;
         x = Math.max(0, Math.min(x + dx, width - 1));
         y = Math.max(0, Math.min(y + dy, height - 1));
         transport.sendMouseMotion(x, y, dx, dy);
@@ -262,7 +278,7 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     }
 
     void movePointerTo(float targetX, float targetY) {
-        if (!isProjecting()) return;
+        if (!isProjecting() || !Float.isFinite(targetX) || !Float.isFinite(targetY)) return;
         float nextX = Math.max(0, Math.min(targetX, width - 1));
         float nextY = Math.max(0, Math.min(targetY, height - 1));
         float dx = nextX - x;
@@ -279,7 +295,8 @@ final class ProjectionController implements DisplayManager.DisplayListener,
 
     void movePointerToLocal(float localX, float localY) {
         float[] mapped = backdrop.mapToOutput(localX, localY);
-        if (mapped != null) movePointerTo(mapped[0], mapped[1]);
+        if (mapped == null || !Float.isFinite(mapped[0]) || !Float.isFinite(mapped[1])) return;
+        movePointerTo(mapped[0], mapped[1]);
     }
 
     void centerPointer() {
@@ -289,7 +306,13 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     }
 
     float[] mapTabletPoint(float localX, float localY) {
-        return backdrop.mapToOutput(localX, localY);
+        // mapPoint() divides by the fitted frame without a finiteness check, so a
+        // NaN view coordinate comes back as a NaN output point. Callers already
+        // treat null as "drop this sample".
+        float[] mapped = backdrop.mapToOutput(localX, localY);
+        if (mapped == null || !Float.isFinite(mapped[0]) || !Float.isFinite(mapped[1]))
+            return null;
+        return mapped;
     }
 
     void updatePen(float x, float y, boolean proximity, boolean down) {
@@ -309,10 +332,14 @@ final class ProjectionController implements DisplayManager.DisplayListener,
         if (Build.VERSION.SDK_INT == 30) {
             if (outputSurface != null && outputSurface.isValid()) {
                 previousSoftwareTurns = softwareTurns;
-                softwareTurns = (softwareTurns + 1) % 4;
+                // `wm user-rotation` counts up counter-clockwise while the buffer
+                // transform turns the buffer clockwise, so the software turn index
+                // must count down to get the same visual rotation as the API 31+
+                // path (0 -> 3 is one quarter turn counter-clockwise).
+                softwareTurns = (softwareTurns + 3) % 4;
                 softwareRotationUsed = true;
                 softwareRotationPending = true;
-                connectOutput();
+                connectOutput(true);
             }
             return;
         }
@@ -359,15 +386,23 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     }
 
     private void dismissControllerDialog() {
-        if (controllerDialog != null) {
-            controllerDialog.dismiss();
-            controllerDialog = null;
+        AlertDialog dialog = controllerDialog;
+        controllerDialog = null;
+        if (dialog == null)
+            return;
+        try {
+            dialog.dismiss();
+        } catch (IllegalArgumentException | IllegalStateException error) {
+            // The dialog's window is already gone when the external display died under
+            // it, and dismiss() reports that by throwing. Teardown must keep going.
+            Log.w(TAG, "Could not dismiss the projection dialog", error);
         }
     }
 
     private void updateBackdrop() {
-        if (!hasController()) return;
+        if (!hasController() || display == null || !display.isValid()) return;
         Display.Mode mode = display.getMode();
+        if (mode == null) return;
         boolean sideways = ((display.getRotation() + softwareTurns) & 1) != 0;
         int displayWidth = sideways ? mode.getPhysicalHeight() : mode.getPhysicalWidth();
         int displayHeight = sideways ? mode.getPhysicalWidth() : mode.getPhysicalHeight();
@@ -399,41 +434,66 @@ final class ProjectionController implements DisplayManager.DisplayListener,
         boolean hadOutput = isProjecting();
         state = State.STOPPING;
         handler.removeCallbacks(surfaceTimeout);
-        refreshRate.close();
-        refreshRate = null;
-        dismissControllerDialog();
-        setDimLocked(false);
-        owner.cancelProjectionTabletInput();
-        if (hadOutput)
-            owner.releaseProjectionSurface();
-        ExternalDisplayPresentation closing = presentation;
-        presentation = null;
-        if (closing != null) {
-            if (inSurfaceCallback)
-                handler.post(closing::dismiss);
-            else
-                closing.dismiss();
-        }
-        if (rotation != null) {
-            rotation.close();
+        try {
+            if (refreshRate != null) {
+                refreshRate.close();
+                refreshRate = null;
+            }
+            dismissControllerDialog();
+            setDimLocked(false);
+            owner.cancelProjectionTabletInput();
+            if (hadOutput)
+                owner.releaseProjectionSurface();
+            ExternalDisplayPresentation closing = presentation;
+            presentation = null;
+            if (closing != null) {
+                if (inSurfaceCallback)
+                    handler.post(() -> dismissQuietly(closing));
+                else
+                    dismissQuietly(closing);
+            }
+            if (rotation != null) {
+                rotation.close();
+                rotation = null;
+            }
+        } catch (RuntimeException error) {
+            // An external display can die between the frame and the dismiss. The
+            // teardown below must still run, otherwise the controller would stay
+            // in STOPPING and the foreground service would never be released.
+            Log.w(TAG, "Could not tear down the projection session", error);
+        } finally {
+            // close() above may have thrown half way; none of these may outlive the
+            // session, and a stale presentation would make showOutput() bail out.
+            refreshRate = null;
+            presentation = null;
             rotation = null;
+            outputSurface = null;
+            surfaceWidth = surfaceHeight = softwareTurns = previousSoftwareTurns = 0;
+            softwareRotationUsed = softwareRotationPending = false;
+            backdrop.setVisibility(View.GONE);
+            backdrop.setPen(0, 0, false, false);
+            width = height = 0;
+            resetMouse();
+            display = null;
+            current = null;
+            ProjectionService.sessionEnded(session);
+            session = 0;
+            state = State.IDLE;
+            owner.applyHudVisibility();
+            if (!closed)
+                owner.restoreLocalSurface();
+            changed();
         }
-        outputSurface = null;
-        surfaceWidth = surfaceHeight = softwareTurns = previousSoftwareTurns = 0;
-        softwareRotationUsed = softwareRotationPending = false;
-        backdrop.setVisibility(View.GONE);
-        backdrop.setPen(0, 0, false, false);
-        width = height = 0;
-        resetMouse();
-        display = null;
-        current = null;
-        ProjectionService.sessionEnded(session);
-        session = 0;
-        state = State.IDLE;
-        owner.applyHudVisibility();
-        if (!closed)
-            owner.restoreLocalSurface();
-        changed();
+    }
+
+    // Presentation.dismiss() throws when the display went away underneath it, and
+    // the deferred variant runs on the main looper where nobody could catch it.
+    private void dismissQuietly(ExternalDisplayPresentation closing) {
+        try {
+            closing.dismiss();
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Could not dismiss external display", error);
+        }
     }
 
     void close() {
@@ -452,12 +512,13 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     }
 
     @Override public void onDisplayChanged(int id) {
-        if (isRequested() && display.getDisplayId() == id) {
+        if (isRequested() && display != null && display.getDisplayId() == id) {
             if (isProjecting() && !owner.canProjectTo(display)) {
                 fail(R.string.projection_hdr_unsupported);
                 return;
             }
-            refreshRate.displayChanged();
+            if (refreshRate != null)
+                refreshRate.displayChanged();
         }
     }
 }

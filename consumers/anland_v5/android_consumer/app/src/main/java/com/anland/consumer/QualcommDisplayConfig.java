@@ -27,8 +27,10 @@ final class QualcommDisplayConfig {
     private static final Pattern MODE = Pattern.compile(
             "^\\s*\\{id=[0-9]+, hwcId=([0-9]+), resolution=[0-9]+x[0-9]+, vsyncRate=([0-9.]+) Hz,",
             Pattern.MULTILINE);
+    // AOSP prints multi-line Parcel hex dumps with a leading indent, so the offset
+    // lines must be allowed to start with whitespace in addition to the header.
     private static final Pattern PARCEL = Pattern.compile(
-            "(?:^Result: Parcel\\(\\s*|^0x[0-9a-f]{8}: )((?:[0-9a-f]{8}(?:[ \\t]+|(?=[')])))+)",
+            "(?:^Result: Parcel\\(\\s*|^\\s*0x[0-9a-f]{8}: )((?:[0-9a-f]{8}(?:[ \\t]+|(?=[')])))+)",
             Pattern.MULTILINE);
 
     private final SuCommand.CommandRunner root;
@@ -45,13 +47,12 @@ final class QualcommDisplayConfig {
     boolean switchMode(int id, int width, int height, int milliHz, BooleanSupplier current) {
         if (id <= 0 || width <= 0 || height <= 0 || milliHz <= 0)
             return false;
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(7);
-        QualcommDisplayConfig io = new QualcommDisplayConfig((command, timeout) -> {
-            long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
-            return current.getAsBoolean() && remaining > 0 ? root.run(command, Math.min(remaining, timeout))
-                    : new SuCommand.CommandResult(-1, "", "", true, false, false);
-        });
+        QualcommDisplayConfig io = bounded(
+                System.nanoTime() + TimeUnit.SECONDS.toNanos(7), current);
         long physical = io.externalDisplay(id);
+        // AOSP Parcel.writeLong() stores the two's-complement bits and `service call`
+        // prints them back as a signed decimal i64, so Long.toString() round-trips a
+        // physical id above Long.MAX_VALUE to the exact same bits.
         if (physical == -1 || !io.isVerified() || io.readInt(GET_DISPLAY_TYPE, "i64 " + physical) != EXTERNAL)
             return false;
 
@@ -78,9 +79,27 @@ final class QualcommDisplayConfig {
         return false;
     }
 
+    // Shares one deadline across every command of a single operation. Without it a
+    // slow-but-not-hung root shell blocks the single WORKER thread for the sum of the
+    // per-command timeouts instead of one bounded wait.
+    private QualcommDisplayConfig bounded(long deadline, BooleanSupplier current) {
+        return new QualcommDisplayConfig((command, timeout) -> {
+            long remaining = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            return current.getAsBoolean() && remaining > 0 ? root.run(command, Math.min(remaining, timeout))
+                    : new SuCommand.CommandResult(-1, "", "", true, false, false);
+        });
+    }
+
     void restore() {
-        if (physicalId != -1 && isVerified())
-            restoreIfActive(displayId, physicalId, appliedConfig, originalConfig);
+        // Rollback is best effort: bound the whole verify-and-revert sequence so a
+        // wedged root shell cannot hold WORKER for the sum of all its timeouts.
+        long physical = physicalId;
+        if (physical != -1) {
+            QualcommDisplayConfig io = bounded(
+                    System.nanoTime() + TimeUnit.SECONDS.toNanos(5), () -> true);
+            if (io.isVerified())
+                io.restoreIfActive(displayId, physical, appliedConfig, originalConfig);
+        }
         physicalId = -1;
     }
 

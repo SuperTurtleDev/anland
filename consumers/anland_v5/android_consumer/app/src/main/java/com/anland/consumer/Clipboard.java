@@ -13,10 +13,9 @@ import java.nio.charset.StandardCharsets;
  * Bridges the Android system clipboard with the remote compositor.
  *
  * An instance is handed to {@code Native.nativeStart} as the callback target, so
- * the native event thread invokes {@link #nativeSetClipboardText},
- * {@link #nativeClipboardSync} and {@link #nativeClipListening} directly on it
- * (resolved by name via JNI) — those three names and signatures must stay in sync
- * with {@code jni/native_consumer.c}.
+ * the native event thread invokes {@link #nativeSetClipboardText} and
+ * {@link #nativeClipTransport} directly on it (resolved by name via JNI) — those
+ * two names and signatures must stay in sync with {@code jni/native_consumer.c}.
  */
 public final class Clipboard {
     private static final String TAG = "AnlandClipboard";

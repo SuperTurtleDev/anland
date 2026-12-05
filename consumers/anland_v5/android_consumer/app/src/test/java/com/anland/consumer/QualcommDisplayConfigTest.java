@@ -57,10 +57,25 @@ public class QualcommDisplayConfigTest {
         assertEquals(2, commands.writes);
     }
 
+    @Test
+    public void parsesIndentedMultiLineServiceCallDumps() {
+        Commands commands = new Commands();
+        // AOSP indents the hex lines of a multi-line Parcel dump; the words needed to
+        // validate the mode are spread over both offset lines.
+        commands.indent = "    ";
+        QualcommDisplayConfig display = new QualcommDisplayConfig(commands);
+
+        assertTrue(display.switchMode(11, 2560, 1600, 144000, () -> true));
+        assertEquals(1, commands.active);
+        display.restore();
+        assertEquals(0, commands.active);
+    }
+
     private static final class Commands implements SuCommand.CommandRunner {
         static final String HASH = "adb3c1078c24e0ad286a2c530e85c3727f8b4240";
         String connector = "11 4632668577682430741";
         String hash = HASH;
+        String indent = "";
         int height = 1600;
         int active;
         int writes;
@@ -104,8 +119,9 @@ public class QualcommDisplayConfigTest {
                         assertEquals("2", args[7]);
                         int period = args[5].equals("1") ? 6944444 : 8333333;
                         output = String.format(Locale.ROOT, "Result: Parcel(\n"
-                                + "0x00000000: 00000000 00000001 00000020 %08x '................'\n"
-                                + "0x00000010: 00000a00 %08x 4351c13d 436f0f0f '................'\n)", period, height);
+                                + indent + "0x00000000: 00000000 00000001 00000020 %08x '................'\n"
+                                + indent + "0x00000010: 00000a00 %08x 4351c13d 436f0f0f '................'\n"
+                                + indent + ")", period, height);
                         break;
                     default:
                         throw new AssertionError(command);

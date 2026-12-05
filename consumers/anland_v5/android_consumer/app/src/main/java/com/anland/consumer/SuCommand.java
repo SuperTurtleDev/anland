@@ -68,6 +68,10 @@ final class SuCommand {
         }
 
         SuRunner(int maxOutputBytes) {
+            // A non-positive cap would make readAvailable() reject the very first byte
+            // and report every call as truncated, so refuse it at construction time.
+            if (maxOutputBytes <= 0)
+                throw new IllegalArgumentException("maxOutputBytes must be > 0: " + maxOutputBytes);
             this.maxOutputBytes = maxOutputBytes;
         }
 

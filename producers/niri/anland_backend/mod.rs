@@ -240,8 +240,7 @@ pub struct Anland {
     retiring: Vec<AnlandOutput>,
     display_serial: u32,
     display_response: Option<(ffi::InputEvent, Instant)>,
-    pressed_keys: BTreeMap<i32, OutputId>,
-    pressed_buttons: BTreeMap<i32, OutputId>,
+    seat_input: input::SeatInput,
     socket_path: String,
     sent_scheduling_pid: Option<i32>,
     sent_capture_mouse: Option<bool>,
@@ -302,8 +301,7 @@ impl Anland {
             retiring: Vec::new(),
             display_serial: 0,
             display_response: None,
-            pressed_keys: BTreeMap::new(),
-            pressed_buttons: BTreeMap::new(),
+            seat_input: input::SeatInput::default(),
             socket_path,
             sent_scheduling_pid: None,
             sent_capture_mouse: None,
@@ -602,7 +600,7 @@ impl Anland {
         if self.primary.session_generation.take().is_none() {
             return;
         }
-        let releases = self.take_seat_releases(self.primary.id);
+        let releases = self.seat_input.take_releases(self.primary.id);
         self.primary.queue_input_releases(releases);
         for display in mem::take(&mut self.external_displays).into_values() {
             if let Some(session) = display.session {
@@ -690,6 +688,14 @@ impl Anland {
             self.primary.client.drop_session();
             return;
         }
+        if let Err(err) = self.primary.client.set_consumer_var(
+            ffi::DEVICE_VAR_EXTENDED_DISPLAY,
+            ffi::EXTENDED_DISPLAY_AVAILABLE,
+        ) {
+            warn!("anland: cannot advertise extended displays: {err}");
+            self.primary.client.drop_session();
+            return;
+        }
         info!("anland: consumer session generation {generation}");
         self.primary.session_generation = Some(generation);
         self.primary.frame_state.reset(generation);
@@ -699,14 +705,6 @@ impl Anland {
         self.primary.consumer_dmabufs = [const { None }; ffi::MAX_BUFS];
         self.primary.pending_size = None;
         self.primary.size_adapt_cooldown_until = 0;
-        if let Err(err) = self.primary.client.set_consumer_var(
-            ffi::DEVICE_VAR_EXTENDED_DISPLAY,
-            ffi::EXTENDED_DISPLAY_AVAILABLE,
-        ) {
-            warn!("anland: cannot advertise extended displays: {err}");
-            self.primary.client.drop_session();
-            return;
-        }
         #[cfg(have_anland_audio)]
         unsafe {
             ffi::anland_audio_set_fd(self.primary.client.audio_fd());
@@ -827,8 +825,9 @@ impl Anland {
                 }
             }
             _ => {
-                self.track_seat_input(self.primary.id, &raw);
-                return input::translate(&mut self.primary.input_backend, &raw);
+                return self
+                    .primary
+                    .translate_input(niri, &mut self.seat_input, &raw);
             }
         }
         None
@@ -1038,7 +1037,7 @@ impl Anland {
 
     fn finish_removed_outputs(state: &mut State) {
         for mut session in mem::take(&mut state.backend.anland().retiring) {
-            let releases = state.backend.anland().take_seat_releases(session.id);
+            let releases = state.backend.anland().seat_input.take_releases(session.id);
             session.queue_input_releases(releases);
             while let Some(event) = session.pending_input() {
                 state.process_input_event(event);
@@ -1114,60 +1113,8 @@ impl Anland {
                 self.remove_external_display(id);
                 None
             }
-            _ => {
-                let output_id = session.id;
-                let event = input::translate(&mut session.input_backend, &raw);
-                self.track_seat_input(output_id, &raw);
-                event
-            }
+            _ => session.translate_input(niri, &mut self.seat_input, &raw),
         }
-    }
-
-    // The Android input host can change while a seat key or button is held.
-    // Record its most recent press owner and let an up from any channel clear it.
-    fn track_seat_input(&mut self, id: OutputId, raw: &ffi::InputEvent) {
-        let (pressed, code, down) = match raw.type_ {
-            ffi::INPUT_TYPE_KEY => (
-                &mut self.pressed_keys,
-                raw.code.max(0),
-                raw.action == ffi::INPUT_ACTION_DOWN,
-            ),
-            ffi::INPUT_TYPE_POINTER_BUTTON => {
-                (&mut self.pressed_buttons, raw.code, raw.action != 0)
-            }
-            _ => return,
-        };
-        if down {
-            pressed.insert(code, id);
-        } else {
-            pressed.remove(&code);
-        }
-    }
-
-    fn take_seat_releases(&mut self, id: OutputId) -> Vec<ffi::InputEvent> {
-        let mut releases = Vec::new();
-        for (pressed, type_, action) in [
-            (
-                &mut self.pressed_keys,
-                ffi::INPUT_TYPE_KEY,
-                ffi::INPUT_ACTION_UP,
-            ),
-            (&mut self.pressed_buttons, ffi::INPUT_TYPE_POINTER_BUTTON, 0),
-        ] {
-            pressed.retain(|&code, owner| {
-                if *owner != id {
-                    return true;
-                }
-                releases.push(ffi::InputEvent {
-                    type_,
-                    code,
-                    action,
-                    ..Default::default()
-                });
-                false
-            });
-        }
-        releases
     }
 
     pub fn render(&mut self, niri: &mut Niri, output: &Output) -> RenderResult {
@@ -1305,12 +1252,26 @@ impl AnlandOutput {
             .extend(self.input_backend.touch_releases());
     }
 
+    fn translate_input(
+        &mut self,
+        niri: &Niri,
+        seat_input: &mut input::SeatInput,
+        raw: &ffi::InputEvent,
+    ) -> Option<SeatInputEvent<input::AnlandInputBackend>> {
+        if !seat_input.track(self.id, raw) {
+            return None;
+        }
+        let pointer_constrained =
+            raw.type_ == ffi::INPUT_TYPE_POINTER_MOTION && pointer_capture_active(niri);
+        input::translate(&mut self.input_backend, raw, pointer_constrained)
+    }
+
     fn pending_input(&mut self) -> Option<SeatInputEvent<input::AnlandInputBackend>> {
         if let Some(event) = self.input_backend.pop_pending() {
             return Some(event);
         }
         while let Some(release) = self.pending_input_releases.pop_front() {
-            if let Some(event) = input::translate(&mut self.input_backend, &release) {
+            if let Some(event) = input::translate(&mut self.input_backend, &release, false) {
                 return Some(event);
             }
         }
@@ -1512,7 +1473,7 @@ impl AnlandOutput {
                         }
                     }
                 }
-                client::OUTPUT_CHANGED => {
+                client::OUTPUT_CHANGED if self.session_generation.is_some() => {
                     let refresh = if self.direct {
                         self.screen_refresh
                     } else {

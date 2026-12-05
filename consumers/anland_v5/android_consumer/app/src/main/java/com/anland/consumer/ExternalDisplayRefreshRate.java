@@ -73,6 +73,8 @@ final class ExternalDisplayRefreshRate {
     void setPreferredRate(int rate) {
         preferredRate = rate;
         applyWindowMode();
+        // Both branches drop any earlier hardware override; only a rate of 0 also
+        // rolls the verified Qualcomm config back to the session's original one.
         if (rate == 0)
             restoreHardwareRefresh();
         else
@@ -92,9 +94,24 @@ final class ExternalDisplayRefreshRate {
         }
     }
 
+    // A new rate request invalidates the override the previous request applied: the
+    // window mode may already satisfy the new rate (or Root may have been switched off
+    // meanwhile), so tryHardwareRefresh() never runs and actualRate() would keep
+    // reporting the stale value upstream and in the UI. Every caller bumps generation
+    // before calling this, so an in-flight WORKER callback already sees itself as
+    // expired and can never write the old rate back after this reset. Notifying here is
+    // intentional: actualRate() changes even though the display mode did not.
+    private void invalidateHardwareRate() {
+        if (hardwareRate == 0)
+            return;
+        hardwareRate = 0;
+        onChanged.run();
+    }
+
     private void scheduleHardwareRefresh() {
         generation++;
         handler.removeCallbacks(fallback);
+        invalidateHardwareRate();
         if (outputReady && preferredRate > 0 && Build.VERSION.SDK_INT >= 34
                 && owner.allowsProjectionRoot()
                 && ("QTI".equalsIgnoreCase(Build.SOC_MANUFACTURER)
@@ -102,12 +119,28 @@ final class ExternalDisplayRefreshRate {
             handler.postDelayed(fallback, FALLBACK_DELAY_MS);
     }
 
+    /**
+     * Whether the Qualcomm fallback still has to run for this request.
+     *
+     * Only a session that never touched the hardware may skip a request the display
+     * already reports: {@code hardwareRate} is reset by {@link #invalidateHardwareRate()}
+     * on every new request, so using it here turned "switch back to the system rate"
+     * (60 Hz after a 144 Hz override) into a no-op and left the panel on the old
+     * override. {@code hardwareRequested} survives until {@link #restoreHardwareRefresh()}.
+     */
+    static boolean needsHardwareSwitch(boolean hardwareRequested, int currentMilliHz, int rate) {
+        return hardwareRequested || currentMilliHz != rate;
+    }
+
     private void tryHardwareRefresh() {
         int rate = preferredRate;
         if (closed || preferredMode() == 0 || !owner.allowsProjectionRoot())
             return;
         Display.Mode mode = display.getMode();
-        if (hardwareRate == 0 && ProjectionRefreshRate.millihertz(mode) == rate)
+        // A display that is going away reports no active mode.
+        if (mode == null)
+            return;
+        if (!needsHardwareSwitch(hardwareRequested, ProjectionRefreshRate.millihertz(mode), rate))
             return;
         int id = display.getDisplayId();
         int request = generation;

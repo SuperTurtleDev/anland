@@ -16,6 +16,7 @@ import android.widget.RadioGroup;
 import android.widget.TextView;
 import android.widget.Switch;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -179,24 +180,45 @@ final class ProjectionSettings extends LinearLayout implements DisplayManager.Di
         discovering = true;
         discoveryFailed = false;
         update();
+        // The probe blocks in `su` off the UI thread, so hold this view weakly: a closed
+        // settings page must not be kept alive for the whole probe.
+        WeakReference<ProjectionSettings> self = new WeakReference<>(this);
         Context context = settings.getApplicationContext();
         boolean useRoot = prefs.getBoolean(SettingsActivity.KEY_USE_ROOT, true);
-        new Thread(() -> {
-            Map<String, String> running = useRoot ? DroidspacesAnland.runningSessions() : Collections.emptyMap();
+        Thread probe = new Thread(() -> {
+            SuCommand.CommandResult droidspaces = useRoot ? DroidspacesAnland.show() : null;
+            Map<String, String> running = droidspaces == null ? Collections.emptyMap()
+                    : DroidspacesAnland.runningSessions(droidspaces);
             String socket = MainActivity.configuredSocket(context);
-            boolean foundStandalone = (running == null || !running.containsKey(socket))
+            // A missing or hung `su` already failed this pass, so the rooted socket probe
+            // below would only stall again. A CLI that did run and fail is still worth it:
+            // it can find the standalone daemon socket even though the list is unavailable.
+            boolean rootBroken = droidspaces != null
+                    && (droidspaces.unavailable || droidspaces.timedOut);
+            boolean foundStandalone = !rootBroken && (running == null || !running.containsKey(socket))
                     && MainActivity.isSocketFile(context, socket, useRoot);
-            settings.runOnUiThread(() -> {
-                discovering = false;
-                if (!isAttachedToWindow())
-                    return;
-                discoveryFailed = running == null;
-                containers = discoveryFailed ? Collections.emptyMap() : running;
-                standalone = foundStandalone ? socket : null;
-                update();
-                maybeExtendAutomatically();
+            ProjectionSettings view = self.get();
+            if (view == null)
+                return;
+            view.settings.runOnUiThread(() -> {
+                ProjectionSettings target = self.get();
+                if (target != null)
+                    target.finishDiscovery(running, socket, foundStandalone);
             });
-        }, "anland-projection-sources").start();
+        }, "anland-projection-sources");
+        probe.setDaemon(true);
+        probe.start();
+    }
+
+    private void finishDiscovery(Map<String, String> running, String socket, boolean foundStandalone) {
+        discovering = false;
+        if (!isAttachedToWindow())
+            return;
+        discoveryFailed = running == null;
+        containers = discoveryFailed ? Collections.emptyMap() : running;
+        standalone = foundStandalone ? socket : null;
+        update();
+        maybeExtendAutomatically();
     }
 
     private void update() {

@@ -380,7 +380,7 @@ public class MainActivity extends Activity
                 extendedDisplays.transportChanged(0, false);
             // The producer connection is gone: every consumer var regresses to 0.
             // The producer resends the current value once it reconnects.
-            tabletInput.cancelAll(SystemClock.uptimeMillis());
+            cancelProjectionTabletInput();
             resetTabletIdentitySession();
             captureMouseForced = false;
             if (mRoot != null)
@@ -420,7 +420,9 @@ public class MainActivity extends Activity
                 systemIme.resetTransportInput();
             softKeyboardChord.clearHeld();
             cancelOverlayTouches();
-            tabletInput.cancelAll(SystemClock.uptimeMillis());
+            // Same pen-overlay cleanup as onPause/onFallback: a pen hovering when
+            // focus goes away must not leave the crosshair over a hidden cursor.
+            cancelProjectionTabletInput();
             releaseAllMouseButtons();
         }
         if (hasFocus && clipboard != null) {
@@ -831,7 +833,7 @@ public class MainActivity extends Activity
         ensurePointerPosition();
         if (mResumed)
             applyCameraState();
-        tabletInput.cancelAll(SystemClock.uptimeMillis());
+        cancelProjectionTabletInput();
         releaseAllForwardedKeys();
         releaseScreenTouches();
         releaseAllMouseButtons();
@@ -1211,7 +1213,9 @@ public class MainActivity extends Activity
             public void dispatchPointerCaptureChanged(boolean hasCapture) {
                 super.dispatchPointerCaptureChanged(hasCapture);
                 extendedMouse.reset();
-                tabletInput.cancelAll(SystemClock.uptimeMillis());
+                if (projection != null)
+                    projection.resetMouse();
+                cancelProjectionTabletInput();
                 if (!hasCapture) {
                     releaseAllMouseButtons();
                     resetCapturedTouchpadGesture();
@@ -2418,7 +2422,7 @@ public class MainActivity extends Activity
         mResumed = false;
         automaticImmersive.cancel();
         lifecycleHandler.removeCallbacks(automaticImmersiveEntry);
-        tabletInput.cancelAll(SystemClock.uptimeMillis());
+        cancelProjectionTabletInput();
         if (tabletInputManager != null && tabletDeviceListenerRegistered) {
             tabletInputManager.unregisterInputDeviceListener(tabletDeviceListener);
             tabletDeviceListenerRegistered = false;
@@ -3337,7 +3341,10 @@ public class MainActivity extends Activity
         }
         if (isMouseEvent(event)) {
             int action = event.getActionMasked();
-            if (projecting() && action == MotionEvent.ACTION_HOVER_EXIT)
+            // Both edges of a hover start a new absolute stream: a stale last
+            // position would make the first frame jump on the external output.
+            if (projecting() && (action == MotionEvent.ACTION_HOVER_ENTER
+                    || action == MotionEvent.ACTION_HOVER_EXIT))
                 projection.resetMouse();
             if (action == MotionEvent.ACTION_HOVER_ENTER || action == MotionEvent.ACTION_HOVER_EXIT)
                 extendedMouse.reset();
@@ -3523,7 +3530,10 @@ public class MainActivity extends Activity
      * @return true when the event was consumed
      */
     private boolean handleImeDelTap(KeyEvent event) {
-        if (event.getKeyCode() != KeyEvent.KEYCODE_DEL || !systemIme.isImeWanted())
+        // Same gate as SystemIME.sendBackspaceTap(): only swallow Backspace when
+        // the IME path can really deliver it, so a stale "IME wanted" latch falls
+        // back to the ordinary key forwarding instead of eating the key.
+        if (event.getKeyCode() != KeyEvent.KEYCODE_DEL || !systemIme.canSendImeInput())
             return false;
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             int evdev = KeyResolver.resolveEvdevCode(event.getKeyCode(),

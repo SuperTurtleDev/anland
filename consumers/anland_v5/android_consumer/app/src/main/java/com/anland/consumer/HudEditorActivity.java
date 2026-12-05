@@ -45,6 +45,8 @@ public final class HudEditorActivity extends Activity {
     private View mKeyboardLayerButton;
     private View mProjectionLayerButton;
     private View mKeyboardSettingsButton;
+    /** The keyboard-wings dialog outlives its builder, so it has to be tracked. */
+    private AlertDialog mWingsDialog;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -172,6 +174,25 @@ public final class HudEditorActivity extends Activity {
         outState.putInt(STATE_LAYER, mHudOverlay.getLayer());
     }
 
+    @Override protected void onDestroy() {
+        // The settings dialog holds this Activity as its context; leaving it up leaks
+        // the window once the editor is gone.
+        dismissWingsDialog();
+        super.onDestroy();
+    }
+
+    private void dismissWingsDialog() {
+        AlertDialog dialog = mWingsDialog;
+        mWingsDialog = null;
+        if (dialog == null)
+            return;
+        try {
+            dialog.dismiss();
+        } catch (IllegalArgumentException | IllegalStateException error) {
+            // The window manager already dropped the dialog's window.
+        }
+    }
+
     /**
      * Rotation is handled in place (the manifest declares the orientation /
      * screenSize config changes), so nothing recreates the views for us: the
@@ -222,6 +243,10 @@ public final class HudEditorActivity extends Activity {
      * platform's light default widgets.
      */
     private void showKeyboardSettings() {
+        // A rotation or a finish can land between the click and here; showing a dialog
+        // from a dead window throws WindowManager.BadTokenException.
+        if (isFinishing() || isDestroyed())
+            return;
         final SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
 
         LinearLayout content = new LinearLayout(this);
@@ -294,10 +319,16 @@ public final class HudEditorActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(content);
 
+        if (mWingsDialog != null && mWingsDialog.isShowing())
+            dismissWingsDialog();
         AlertDialog dialog = new AlertDialog.Builder(this, AlertDialog.THEME_DEVICE_DEFAULT_DARK)
                 .setView(scroll)
                 .setPositiveButton(R.string.keyboard_wings_done, null)
                 .create();
+        mWingsDialog = dialog;
+        dialog.setOnDismissListener(ignored -> {
+            if (mWingsDialog == dialog) mWingsDialog = null;
+        });
         dialog.show();
         Window dialogWindow = dialog.getWindow();
         if (dialogWindow != null) {

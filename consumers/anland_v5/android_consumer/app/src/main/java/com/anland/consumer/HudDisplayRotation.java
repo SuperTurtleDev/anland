@@ -7,15 +7,21 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.IntPredicate;
 
 /** A session-owned WindowManager rotation override for an external display. */
 final class HudDisplayRotation {
     private static final long COMMAND_TIMEOUT_MS = 2500;
     private static final long ROTATION_TIMEOUT_MS = 1400;
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
-    private static final SuCommand.CommandRunner ROOT = new SuCommand.SuRunner();
+
+    /** Re-reads the WindowManager policy; a seam so one step can be unit tested. */
+    interface PolicyReader {
+        Policy read();
+    }
 
     private final Display display;
+    private final SuCommand.CommandRunner root;
     private final String userRotation;
     private final String fixedRotation;
     private final AtomicBoolean rotating = new AtomicBoolean();
@@ -26,7 +32,12 @@ final class HudDisplayRotation {
     private int requested = -1;
 
     HudDisplayRotation(Display display) {
+        this(display, new SuCommand.SuRunner());
+    }
+
+    HudDisplayRotation(Display display, SuCommand.CommandRunner root) {
         this.display = display;
+        this.root = root;
         int id = display.getDisplayId();
         userRotation = "wm user-rotation -d " + id;
         fixedRotation = "wm fixed-to-user-rotation -d " + id;
@@ -49,23 +60,56 @@ final class HudDisplayRotation {
         Policy before = readPolicy();
         if (closed || before == null || !display.isValid()) return false;
 
-        int next = (display.getRotation() + 3) % 4;
-        String command = userRotation + " lock " + next;
-        if (!"enabled".equals(before.fixed))
-            command += " && " + fixedRotation + " enabled";
-        boolean applied = ROOT.run(command, COMMAND_TIMEOUT_MS).isClean();
-        if (!applied || !awaitRotation(next)) {
-            Policy current = readPolicy();
-            if (current != null && current.locked && current.rotation == next
-                    && ("enabled".equals(current.fixed) || before.fixed.equals(current.fixed)))
-                restore(before, current);
-            return false;
-        }
+        int next = rotateStep(root, userRotation, fixedRotation, before, display.getRotation(),
+                this::readPolicy, this::awaitRotation);
+        if (next < 0) return false;
 
         if (original == null || !before.matchesOverride(requested))
             original = before;
         requested = next;
         return true;
+    }
+
+    /**
+     * One rotation step expressed in terms of the WindowManager policy only, so
+     * the success and rollback paths are unit testable without an Android
+     * {@link Display}.
+     *
+     * @param before policy observed before the click
+     * @param currentRotation the display rotation before the click
+     * @param reread re-reads the policy after a failed attempt, to find out
+     *               whether the override was applied anyway
+     * @param awaitApplied reports whether the display landed on the requested
+     *                     rotation within the usual timeout
+     * @return the new override rotation, or -1 when the step failed
+     */
+    static int rotateStep(SuCommand.CommandRunner root, String userRotation, String fixedRotation,
+                          Policy before, int currentRotation, PolicyReader reread,
+                          IntPredicate awaitApplied) {
+        int next = nextRotation(currentRotation);
+        String command = userRotation + " lock " + next;
+        if (!"enabled".equals(before.fixed))
+            command += " && " + fixedRotation + " enabled";
+        boolean applied = root.run(command, COMMAND_TIMEOUT_MS).isClean();
+        if (!applied || !awaitApplied.test(next)) {
+            // A half-applied override still has to be undone, or the display
+            // would keep a lock the user never got any feedback for.
+            Policy current = reread.read();
+            if (current != null && current.locked && current.rotation == next
+                    && ("enabled".equals(current.fixed) || before.fixed.equals(current.fixed)))
+                root.run(restoreCommand(userRotation, fixedRotation, before, current),
+                        COMMAND_TIMEOUT_MS);
+            return -1;
+        }
+        return next;
+    }
+
+    /**
+     * {@code wm user-rotation} counts up counter-clockwise, so one quarter turn
+     * counter-clockwise is one step down through this index space.
+     */
+    static int nextRotation(int currentRotation) {
+        return (currentRotation + 3) % 4;
     }
 
     void close() {
@@ -90,16 +134,20 @@ final class HudDisplayRotation {
 
     private void restore(Policy to, Policy current) {
         if (!display.isValid()) return;
+        root.run(restoreCommand(userRotation, fixedRotation, to, current), COMMAND_TIMEOUT_MS);
+    }
+
+    static String restoreCommand(String userRotation, String fixedRotation, Policy to, Policy current) {
         String command = userRotation + " lock " + to.rotation;
         if (!to.locked) command += " && " + userRotation + " free";
         if (!to.fixed.equals(current.fixed))
             command += " && " + fixedRotation + " " + to.fixed;
-        ROOT.run(command, COMMAND_TIMEOUT_MS);
+        return command;
     }
 
     private Policy readPolicy() {
         if (!display.isValid() || display.getDisplayId() <= Display.DEFAULT_DISPLAY) return null;
-        SuCommand.CommandResult result = ROOT.run(userRotation + " && " + fixedRotation, COMMAND_TIMEOUT_MS);
+        SuCommand.CommandResult result = root.run(userRotation + " && " + fixedRotation, COMMAND_TIMEOUT_MS);
         return result.isClean() ? parsePolicy(result.stdout, display.getRotation()) : null;
     }
 

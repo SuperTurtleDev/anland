@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <poll.h>
 #include <unistd.h>
+#include <utility>
 
 using namespace Aquamarine;
 using namespace Hyprutils::Memory;
@@ -270,10 +271,22 @@ void CAnlandBackend::removeSecondary(uint32_t id) {
     const auto it = m_secondary.find(id);
     if (it == m_secondary.end()) return;
     const auto output = it->second;
+    m_secondary.erase(it);
     output->m_lost = true;
+    output->m_retired = true;
+    m_watchersDirty = true;
     resetInput(*output);
-    output->m_touch.reset();
-    output->m_tablet.reset();
+
+    // Notify at unplug even if a listener still holds the device. Its base
+    // destructor also emits destroy, so take the listeners for this emission.
+    const auto removeDevice = [](auto& device) {
+        if (!device) return;
+        auto destroy = std::exchange(device->events.destroy, {});
+        destroy.emit();
+        device.reset();
+    };
+    removeDevice(output->m_touch);
+    removeDevice(output->m_tablet);
     output->cancelFrame();
     output->enabled = false;
     if (output->m_public) {
@@ -281,8 +294,5 @@ void CAnlandBackend::removeSecondary(uint32_t id) {
         dispatchScene(*output);
     }
     if (output->m_published) output->events.destroy.emit();
-    m_secondary.erase(it);
-    output->m_retired = true;
     output->detach();
-    m_watchersDirty = true;
 }

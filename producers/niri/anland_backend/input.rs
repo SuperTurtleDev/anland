@@ -1,6 +1,6 @@
 //! Anland input backend: feeds smithay input events from the anland consumer.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -238,15 +238,81 @@ impl AbsolutePositionEvent<AnlandInputBackend> for AnlandPointerMotionAbsoluteEv
     }
 
     fn x_transformed(&self, width: i32) -> f64 {
-        self.0.x_transformed(width)
+        // Keep edge points inside the output after Niri applies its transform.
+        self.0
+            .x_transformed(width)
+            .clamp(0.5, f64::from(width.max(1)) - 0.5)
     }
 
     fn y_transformed(&self, height: i32) -> f64 {
-        self.0.y_transformed(height)
+        self.0
+            .y_transformed(height)
+            .clamp(0.5, f64::from(height.max(1)) - 0.5)
     }
 }
 
 impl PointerMotionAbsoluteEvent<AnlandInputBackend> for AnlandPointerMotionAbsoluteEvent {}
+
+/// Track the output channels holding each seat key and mouse button.
+#[derive(Default)]
+pub(super) struct SeatInput {
+    keys: BTreeMap<i32, HashSet<OutputId>>,
+    buttons: BTreeMap<i32, HashSet<OutputId>>,
+}
+
+impl SeatInput {
+    pub(super) fn track(&mut self, id: OutputId, raw: &ffi::InputEvent) -> bool {
+        let (pressed, code, down) = match raw.type_ {
+            ffi::INPUT_TYPE_KEY => (
+                &mut self.keys,
+                raw.code.max(0),
+                raw.action == ffi::INPUT_ACTION_DOWN,
+            ),
+            ffi::INPUT_TYPE_POINTER_BUTTON => (&mut self.buttons, raw.code, raw.action != 0),
+            _ => return true,
+        };
+        if down {
+            let owners = pressed.entry(code).or_default();
+            let first_press = owners.is_empty();
+            owners.insert(id);
+            return first_press;
+        }
+
+        let Entry::Occupied(mut entry) = pressed.entry(code) else {
+            return false;
+        };
+        let owners = entry.get_mut();
+        if owners.remove(&id) && !owners.is_empty() {
+            return false;
+        }
+        // An up from a different host can follow an Android focus change.
+        // The wire event carries no device identity to match any other owner.
+        entry.remove();
+        true
+    }
+
+    pub(super) fn take_releases(&mut self, id: OutputId) -> Vec<ffi::InputEvent> {
+        let mut releases = Vec::new();
+        for (pressed, type_, action) in [
+            (&mut self.keys, ffi::INPUT_TYPE_KEY, ffi::INPUT_ACTION_UP),
+            (&mut self.buttons, ffi::INPUT_TYPE_POINTER_BUTTON, 0),
+        ] {
+            pressed.retain(|&code, owners| {
+                if !owners.remove(&id) || !owners.is_empty() {
+                    return true;
+                }
+                releases.push(ffi::InputEvent {
+                    type_,
+                    code,
+                    action,
+                    ..Default::default()
+                });
+                false
+            });
+        }
+        releases
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct AnlandPointerButtonEvent {
@@ -941,6 +1007,7 @@ impl InputBackend for AnlandInputBackend {
 pub fn translate(
     backend: &mut AnlandInputBackend,
     raw: &ffi::InputEvent,
+    pointer_constrained: bool,
 ) -> Option<smithay::backend::input::InputEvent<AnlandInputBackend>> {
     use smithay::backend::input::{ButtonState, InputEvent as I, KeyState};
 
@@ -963,11 +1030,19 @@ pub fn translate(
                 },
             },
         }),
+        ffi::INPUT_TYPE_POINTER_MOTION if !pointer_constrained => {
+            if !raw.x.is_finite() || !raw.y.is_finite() {
+                return None;
+            }
+            Some(I::PointerMotionAbsolute {
+                event: AnlandPointerMotionAbsoluteEvent(base(f64::from(raw.x), f64::from(raw.y))),
+            })
+        }
         ffi::INPUT_TYPE_POINTER_MOTION | ffi::INPUT_TYPE_POINTER_RELATIVE => {
-            // The consumer also includes an absolute position, but using it
-            // here makes pointer-lock clients fight the compositor's warp.
-            // Feed the relative deltas instead so both the desktop pointer
-            // and zwp_relative_pointer follow the same path.
+            // Niri's relative path applies active lock and confinement regions.
+            if !raw.dx.is_finite() || !raw.dy.is_finite() {
+                return None;
+            }
             let scale = if backend.scale.is_finite() && backend.scale > 0. {
                 backend.scale
             } else {
@@ -1050,6 +1125,104 @@ pub fn translate(
 }
 
 #[cfg(test)]
+mod seat_tests {
+    use super::*;
+    use smithay::backend::input::InputEvent;
+
+    #[test]
+    fn absolute_pointer_motion_uses_the_sending_outputs_extent() {
+        let output_id = OutputId::next();
+        let mut backend = AnlandInputBackend::new(1280, 720);
+        backend.output_id = Some(output_id);
+        let raw = ffi::InputEvent {
+            type_: ffi::INPUT_TYPE_POINTER_MOTION,
+            x: 640.0,
+            y: 180.0,
+            ..Default::default()
+        };
+
+        let Some(InputEvent::PointerMotionAbsolute { event }) =
+            translate(&mut backend, &raw, false)
+        else {
+            panic!("missing absolute pointer sample");
+        };
+        assert_eq!(event.device().output_id, Some(output_id));
+        assert_eq!(event.x_transformed(640), 320.0);
+        assert_eq!(event.y_transformed(360), 90.0);
+    }
+
+    #[test]
+    fn constrained_or_relative_pointer_motion_preserves_deltas() {
+        let mut backend = AnlandInputBackend::new(1280, 720);
+        backend.scale = 2.0;
+        for (type_, constrained) in [
+            (ffi::INPUT_TYPE_POINTER_MOTION, true),
+            (ffi::INPUT_TYPE_POINTER_RELATIVE, false),
+        ] {
+            let raw = ffi::InputEvent {
+                type_,
+                dx: 8.0,
+                dy: -4.0,
+                ..Default::default()
+            };
+            let Some(InputEvent::PointerMotion { event }) =
+                translate(&mut backend, &raw, constrained)
+            else {
+                panic!("missing relative pointer sample");
+            };
+            assert_eq!(event.delta_x(), 4.0);
+            assert_eq!(event.delta_y(), -2.0);
+        }
+    }
+
+    #[test]
+    fn key_and_button_transitions_are_shared_between_outputs() {
+        let primary = OutputId::next();
+        let secondary = OutputId::next();
+        let mut seat = SeatInput::default();
+        for (type_, down, up) in [
+            (
+                ffi::INPUT_TYPE_KEY,
+                ffi::INPUT_ACTION_DOWN,
+                ffi::INPUT_ACTION_UP,
+            ),
+            (ffi::INPUT_TYPE_POINTER_BUTTON, 1, 0),
+        ] {
+            let press = ffi::InputEvent {
+                type_,
+                action: down,
+                code: 42,
+                ..Default::default()
+            };
+            let release = ffi::InputEvent {
+                action: up,
+                ..press
+            };
+            assert!(seat.track(primary, &press));
+            assert!(!seat.track(primary, &press));
+            assert!(!seat.track(secondary, &press));
+            assert!(seat.take_releases(secondary).is_empty());
+            let releases = seat.take_releases(primary);
+            assert_eq!(releases.len(), 1);
+            assert_eq!(
+                (releases[0].type_, releases[0].code, releases[0].action),
+                (type_, 42, up),
+            );
+
+            assert!(seat.track(primary, &press));
+            assert!(!seat.track(secondary, &press));
+            assert!(!seat.track(secondary, &release));
+            assert!(seat.track(primary, &release));
+
+            assert!(seat.track(primary, &press));
+            assert!(seat.track(secondary, &release));
+            assert!(seat.take_releases(primary).is_empty());
+            assert!(!seat.track(primary, &release));
+        }
+    }
+}
+
+#[cfg(test)]
 mod touch_tests {
     use super::*;
     use smithay::backend::input::InputEvent;
@@ -1069,10 +1242,12 @@ mod touch_tests {
             ..Default::default()
         };
 
-        let Some(InputEvent::TouchDown { event: first }) = translate(&mut primary, &raw) else {
+        let Some(InputEvent::TouchDown { event: first }) = translate(&mut primary, &raw, false)
+        else {
             panic!("missing primary touch");
         };
-        let Some(InputEvent::TouchDown { event: second }) = translate(&mut external, &raw) else {
+        let Some(InputEvent::TouchDown { event: second }) = translate(&mut external, &raw, false)
+        else {
             panic!("missing external touch");
         };
         assert_ne!(first.slot(), second.slot());
@@ -1081,7 +1256,8 @@ mod touch_tests {
         assert_eq!(second.x_transformed(1280), 640.0);
 
         let releases = external.touch_releases();
-        let Some(InputEvent::TouchUp { event }) = translate(&mut external, &releases[0]) else {
+        let Some(InputEvent::TouchUp { event }) = translate(&mut external, &releases[0], false)
+        else {
             panic!("missing external touch release");
         };
         assert_eq!(event.slot(), second.slot());

@@ -29,7 +29,7 @@
   },
   "patches": {
     "aquamarine.patch": "1c0504a30a7df7e9838cef687c47086845bd5fdb5d349052e2d9e7f75a45d1f4",
-    "hyprland.patch": "a3820f031fc8cf0ce4bbc0d70899a4972b01da9e5955536f075165a4db65c688",
+    "hyprland.patch": "1816ec1aac4ce2b423c207db26413eacb51e4d5d7ee4db782a0225be4419b0a4",
     "hyprgrass.patch": "3e72ab4a26fa92c696537aef89e53506eee862d92916106913019adf5d985135",
     "xwayland.patch": "897fae87e2f3e94d19cf36a41b07951666f3a7a9f0612d5b5a5e077d652bf28d"
   },

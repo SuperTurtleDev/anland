@@ -47,6 +47,16 @@ anland_niri_bridge *anland_niri_open(const char *endpoint)
 anland_niri_bridge *anland_niri_open_direct(const int *fds, const anland_niri_output *mode,
                                             const char *name)
 {
+    if (!fds || !mode) {
+        if (fds) {
+            for (size_t i = 0; i < ANLAND_DEVICE_DISPLAY_DIRECT_FDS; ++i) {
+                if (fds[i] >= 0)
+                    close(fds[i]);
+            }
+        }
+        errno = EINVAL;
+        return NULL;
+    }
     const struct screen_info info = {mode->width, mode->height, mode->format, mode->refresh_mhz};
     return open_backend(anland_de_backend_create_from_fds(fds, &info, name));
 }

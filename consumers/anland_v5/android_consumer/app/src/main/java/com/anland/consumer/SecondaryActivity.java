@@ -26,8 +26,11 @@ public class SecondaryActivity extends MainActivity {
         private static final String EXTRA_LAUNCH = "projection_launch";
         private static final String EXTRA_DISPLAY = "projection_target_display";
         private static final String EXTRA_EXTEND = "projection_extend_desktop";
+        private static final String STATE_PROJECTION_STARTED = "projection_started";
         private static long pending;
         private final Runnable initialProjectionObserver = this::checkInitialProjection;
+        /** Set once this instance started its projection, so a later onStart never finishes it. */
+        private boolean projectionStarted;
 
         static boolean isOpening() { return pending != 0; }
 
@@ -64,15 +67,32 @@ public class SecondaryActivity extends MainActivity {
 
         @Override protected void onCreate(Bundle state) {
             super.onCreate(state);
+            // The window outlives the projection as a local desktop, so a recreation must
+            // not forget that this instance already consumed its launch token. Keep the
+            // flag if super.onCreate() already started (or deduplicated) the projection.
+            projectionStarted = projectionStarted
+                    || (state != null && state.getBoolean(STATE_PROJECTION_STARTED, false));
             if (isFinishing())
                 finishLaunch(getIntent().getLongExtra(EXTRA_LAUNCH, 0));
         }
 
+        @Override protected void onSaveInstanceState(Bundle state) {
+            super.onSaveInstanceState(state);
+            state.putBoolean(STATE_PROJECTION_STARTED, projectionStarted);
+        }
+
         @Override protected void onStart() {
             super.onStart();
-            if (!isFinishing() && startIfPending(this)) {
+            if (isFinishing())
+                return;
+            if (startIfPending(this)) {
                 ProjectionController.observe(initialProjectionObserver);
                 checkInitialProjection();
+            } else if (!projectionStarted && getIntent().getLongExtra(EXTRA_LAUNCH, 0) != 0) {
+                // The launch token expired (5s timeout) or a newer launch replaced it,
+                // so this task will never start a projection: drop it instead of
+                // leaving an invisible background task behind.
+                finishAndRemoveTask();
             }
         }
 
@@ -103,6 +123,10 @@ public class SecondaryActivity extends MainActivity {
                 owner.startExtension(this, displayId);
             else
                 owner.startProjection(this, displayId);
+            projectionStarted = true;
+            // The token is spent: drop it so a later recreation (or a second onStart)
+            // cannot mistake this window for one that still has to start a projection.
+            getIntent().removeExtra(EXTRA_LAUNCH);
             finishLaunch(launch);
             return true;
         }

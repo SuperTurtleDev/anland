@@ -1,5 +1,7 @@
 #include "internal.h"
 #ifdef HAVE_ANLAND
+#include <math.h>
+
 const struct wlr_keyboard_impl mango_private_keyboard_impl = {.name = "anland-keyboard"};
 const struct wlr_pointer_impl mango_private_pointer_impl = {.name = "anland-pointer"};
 const struct wlr_touch_impl mango_private_touch_impl = {.name = "anland-touch"};
@@ -14,7 +16,7 @@ uint32_t mango_private_now_msec(void) {
 	return (uint32_t)(ts.tv_sec * 1000ULL + ts.tv_nsec / 1000000ULL);
 }
 static double normalized(float value, uint32_t extent) {
-	if (extent == 0 || value <= 0) return 0;
+	if (extent == 0 || isnan(value) || value <= 0) return 0;
 	if (value >= extent) return (double)(extent - 1) / extent;
 	return value / extent;
 }
@@ -121,6 +123,18 @@ static bool pressed_elsewhere(const struct anland_output *output, uint32_t id, b
     return false;
 }
 
+static bool clear_pressed_across_outputs(struct anland_backend *backend, uint32_t id, bool key) {
+    /* The consumer can send the release through a different output after focus moves. */
+    bool was_pressed = false;
+    struct anland_output *output;
+    wl_list_for_each(output, &backend->outputs, link) {
+        uint32_t *ids = key ? output->pressed_keys : output->pressed_buttons;
+        uint32_t *count = key ? &output->key_count : &output->button_count;
+        was_pressed |= update_pressed(ids, count, id, false) > 0;
+    }
+    return was_pressed;
+}
+
 static bool emit_key(struct anland_output *output, uint32_t time, uint32_t key, bool down) {
     struct anland_backend *backend = output->backend;
     struct wlr_keyboard_key_event event = {
@@ -130,13 +144,27 @@ static bool emit_key(struct anland_output *output, uint32_t time, uint32_t key, 
     return mango_anland_text_handle_key(backend->text, &backend->keyboard, &event);
 }
 
+static void release_key(struct anland_output *output, uint32_t time, uint32_t key) {
+    if (emit_key(output, time, key, false)) return;
+    struct anland_backend *backend = output->backend;
+    mango_anland_text_reset(backend->text);
+    struct wlr_keyboard_key_event event = {
+        .time_msec = time, .keycode = key, .update_state = true,
+        .state = WL_KEYBOARD_KEY_STATE_RELEASED,
+    };
+    wlr_keyboard_notify_key(&backend->keyboard, &event);
+}
+
 static void emit_button(struct anland_output *output, uint32_t time, uint32_t button, bool down) {
+    /* wlroots releases buttons when their pointer is destroyed. Keep
+     * seat-wide button state on the pointer that survives secondary removal. */
+    struct anland_output *primary = &output->backend->primary;
     struct wlr_pointer_button_event event = {
-        .pointer = &output->pointer, .time_msec = time, .button = button,
+        .pointer = &primary->pointer, .time_msec = time, .button = button,
         .state = down ? WL_POINTER_BUTTON_STATE_PRESSED : WL_POINTER_BUTTON_STATE_RELEASED,
     };
-    wlr_pointer_notify_button(&output->pointer, &event);
-    emit_pointer_frame(output);
+    wlr_pointer_notify_button(&primary->pointer, &event);
+    emit_pointer_frame(primary);
 }
 
 static pid_t focused_client_pid(void) {
@@ -237,15 +265,7 @@ void mango_private_reset_input(struct anland_output *output) {
     }
     while (output->key_count) {
         uint32_t id = output->pressed_keys[--output->key_count];
-        if (!pressed_elsewhere(output, id, true) && !emit_key(output, time, id, false)) {
-            struct anland_backend *backend = output->backend;
-            mango_anland_text_reset(backend->text);
-            struct wlr_keyboard_key_event event = {
-                .time_msec = time, .keycode = id, .update_state = true,
-                .state = WL_KEYBOARD_KEY_STATE_RELEASED,
-            };
-            wlr_keyboard_notify_key(&backend->keyboard, &event);
-        }
+        if (!pressed_elsewhere(output, id, true)) release_key(output, time, id);
     }
     while (output->button_count) {
         uint32_t id = output->pressed_buttons[--output->button_count];
@@ -326,6 +346,7 @@ static bool handle_touch(struct anland_output *output, const anland_device_input
 static bool drain_input_payload(struct anland_output *output) {
     int rc = anland_device_read_input(output->device, output->input_payload,
         output->input_payload_size, 0);
+    if (rc < 0) mango_private_drop_session(output);
     if (rc <= 0) return false;
     struct anland_backend *backend = output->backend;
     output->input_payload[output->input_payload_size] = '\0';
@@ -349,6 +370,7 @@ static bool drain_input_fds(struct anland_output *output) {
     int fds[64], count = 0;
     if (event.resource.fdnum) {
         int rc = anland_device_read_fds(output->device, fds, 64, &count, 0);
+        if (rc < 0) mango_private_drop_session(output);
         if (rc <= 0) return false;
     }
     output->input_resource = (anland_device_input_t){0};
@@ -415,11 +437,14 @@ int mango_private_handle_input(int fd, uint32_t mask, void *data) {
         case ANLAND_DEVICE_IN_KEY: {
             if (!output->announced) break;
             uint32_t key = ev.key.keycode;
-            bool down = ev.key.action == ANLAND_DEVICE_ACTION_DOWN;
-            int changed = update_pressed(output->pressed_keys, &output->key_count, key, down);
-            if (changed < 0) goto lost;
-            if ((changed || down) && !pressed_elsewhere(output, key, true) &&
-                    !emit_key(output, time, key, down)) goto lost;
+            if (ev.key.action == ANLAND_DEVICE_ACTION_DOWN) {
+                if (update_pressed(output->pressed_keys, &output->key_count, key, true) < 0)
+                    goto lost;
+                if (!pressed_elsewhere(output, key, true) && !emit_key(output, time, key, true))
+                    goto lost;
+            } else if (clear_pressed_across_outputs(output->backend, key, true)) {
+                release_key(output, time, key);
+            }
             break;
         }
         case ANLAND_DEVICE_IN_PTR_MOTION:
@@ -428,12 +453,15 @@ int mango_private_handle_input(int fd, uint32_t mask, void *data) {
             break;
         case ANLAND_DEVICE_IN_PTR_BUTTON: {
             if (!output->announced) break;
-            bool down = ev.pointer_button.pressed;
             uint32_t button = ev.pointer_button.button;
-            int changed = update_pressed(output->pressed_buttons, &output->button_count, button, down);
-            if (changed < 0) goto lost;
-            if (changed && !pressed_elsewhere(output, button, false))
-                emit_button(output, time, button, down);
+            if (ev.pointer_button.pressed) {
+                int changed = update_pressed(output->pressed_buttons, &output->button_count, button, true);
+                if (changed < 0) goto lost;
+                if (changed && !pressed_elsewhere(output, button, false))
+                    emit_button(output, time, button, true);
+            } else if (clear_pressed_across_outputs(output->backend, button, false)) {
+                emit_button(output, time, button, false);
+            }
             break;
         }
         case ANLAND_DEVICE_IN_PTR_AXIS: {
@@ -460,11 +488,13 @@ int mango_private_handle_input(int fd, uint32_t mask, void *data) {
             mango_private_set_refresh(output, ev.display.refresh_mhz);
             break;
         case ANLAND_DEVICE_IN_DISPLAY_EVENT:
-            if (!output->id && output->announced && !output->session_lost)
+            if (output->id) goto lost;
+            if (output->announced && !output->session_lost)
                 mango_private_handle_display_event(output->backend, &ev);
             break;
         case ANLAND_DEVICE_IN_CLIPBOARD:
         case ANLAND_DEVICE_IN_TEXT_INPUT: {
+            if (output->id) goto lost;
             size_t size = ev.type == ANLAND_DEVICE_IN_CLIPBOARD ? ev.clipboard.size : ev.text_input.size;
             if (size > INPUT_PAYLOAD_MAX) goto lost;
             if (!size) break;
@@ -477,7 +507,7 @@ int mango_private_handle_input(int fd, uint32_t mask, void *data) {
         }
         case ANLAND_DEVICE_IN_RESOURCE:
         case ANLAND_DEVICE_IN_RESOURCE_INVALID:
-            if (ev.resource.fdnum > 64) goto lost;
+            if (output->id || ev.resource.fdnum > 64) goto lost;
             output->input_resource = ev;
             if (!drain_input_fds(output)) return 0;
             break;

@@ -251,9 +251,9 @@ void mango_private_handle_display_event(struct anland_backend *backend,
     default:
         return;
     }
-    /* The Android consumer uses HAL RGBA8888 for SDR. SceneFX does not
-     * compose into the consumer's HDR10/PQ buffers. */
-    if (!display->width || !display->height || display->format != 1 ||
+    /* SceneFX can compose into the consumer's 8-bit SDR buffers. */
+    bool sdr_format = display->format == 1 || display->format == 2 || display->format == 5;
+    if (!display->width || !display->height || !sdr_format ||
         display->refresh_mhz > INT32_MAX) return;
     if (output && !output->session_lost && output->announcement == display->announcement) return;
     if (output) destroy_output(output);

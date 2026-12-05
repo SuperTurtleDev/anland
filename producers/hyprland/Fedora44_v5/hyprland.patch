@@ -232,6 +232,20 @@ index b3a2070..6447194 100644
  }
  
  void CFocusState::rawMonitorFocus(PHLMONITOR pMonitor) {
+diff --git a/src/devices/TouchDevice.cpp b/src/devices/TouchDevice.cpp
+index db79e7e..a765705 100644
+--- a/src/devices/TouchDevice.cpp
++++ b/src/devices/TouchDevice.cpp
+@@ -17,4 +17,7 @@ CTouchDevice::CTouchDevice(SP<Aquamarine::ITouch> touch_) : m_touch(touch_) {
+     m_listeners.destroy = m_touch->events.destroy.listen([this] {
+-        m_events.destroy.emit();
+-        m_touch.reset();
++        const auto self = m_self.lock();
++        if (!self)
++            return;
++        self->m_events.destroy.emit();
++        sc<CTouchDevice*>(self.get())->m_touch.reset();
+     });
 diff --git a/src/managers/SeatManager.cpp b/src/managers/SeatManager.cpp
 index 8e91638..b9083e7 100644
 --- a/src/managers/SeatManager.cpp
@@ -526,7 +540,7 @@ index 798f31e..1165eba 100644
      CBox                   cursorBox();
  
 diff --git a/src/output/Monitor.cpp b/src/output/Monitor.cpp
-index 7775fca..7b33e89 100644
+index 7775fca..d99df78 100644
 --- a/src/output/Monitor.cpp
 +++ b/src/output/Monitor.cpp
 @@ -1,3 +1,4 @@
@@ -615,8 +629,7 @@ index 7775fca..7b33e89 100644
  
      const auto RULE = &pMonitorRule;
  
-@@ -802,7 +838,11 @@ bool CMonitor::applyMonitorRule(Config::CMonitorRule&& pMonitorRule) {
-+    Anland::configureModeRule(m_output, pMonitorRule);
+@@ -802,7 +838,10 @@ bool CMonitor::applyMonitorRule(Config::CMonitorRule&& pMonitorRule) {
      m_customDrmMode = {};
      m_currentMode   = nullptr;
  
@@ -628,8 +641,7 @@ index 7775fca..7b33e89 100644
      m_output->state->setFormat(initialFormat);
      m_prevDrmFormat = m_drmFormat;
      m_drmFormat     = initialFormat;
-@@ -926,8 +966,12 @@ bool CMonitor::applyMonitorRule(Config::CMonitorRule&& pMonitorRule) {
-+    Anland::configureModeRule(m_output, pMonitorRule);
+@@ -926,8 +965,11 @@ bool CMonitor::applyMonitorRule(Config::CMonitorRule&& pMonitorRule) {
      static constexpr auto formats10bit = std::to_array<uint32_t>({DRM_FORMAT_XRGB2101010, DRM_FORMAT_XBGR2101010});
      static constexpr auto formats8bit  = std::to_array<uint32_t>({DRM_FORMAT_XRGB8888, DRM_FORMAT_XBGR8888});
  
@@ -643,7 +655,7 @@ index 7775fca..7b33e89 100644
          trySetFormat(formats8bit);
  
      m_enabled10bit = set10bit;
-@@ -2457,6 +2501,10 @@ static bool isCompatibleTF(eTransferFunction sourceTF, eTransferFunction targetT
+@@ -2457,6 +2499,10 @@ static bool isCompatibleTF(eTransferFunction sourceTF, eTransferFunction targetT
  
  // TODO support more drm properties
  bool CMonitor::canNoShaderCM(bool forDSmode) {
@@ -654,7 +666,7 @@ index 7775fca..7b33e89 100644
      static auto PNONSHADER = CConfigValue<Config::INTEGER>("render:non_shader_cm");
      if (*PNONSHADER == CM_NS_DISABLE)
          return false;
-@@ -2489,6 +2537,8 @@ bool CMonitor::canNoShaderCM(bool forDSmode) {
+@@ -2489,6 +2535,8 @@ bool CMonitor::canNoShaderCM(bool forDSmode) {
  }
  
  bool CMonitor::doesNoShaderCM() {
@@ -663,7 +675,7 @@ index 7775fca..7b33e89 100644
      return m_noShaderCTM;
  }
  
-@@ -2583,6 +2633,8 @@ CMonitorState::CMonitorState(CMonitor* owner) : m_owner(owner) {
+@@ -2583,6 +2631,8 @@ CMonitorState::CMonitorState(CMonitor* owner) : m_owner(owner) {
  }
  
  void CMonitorState::ensureBufferPresent() {
@@ -672,7 +684,7 @@ index 7775fca..7b33e89 100644
      const auto& STATE = m_owner->m_output->state->state();
      if (!STATE.enabled) {
          LOG(Log::TRACE, "CMonitorState::ensureBufferPresent: Ignoring, monitor is not enabled");
-@@ -2637,13 +2689,15 @@ bool CMonitorState::updateSwapchain() {
+@@ -2637,13 +2687,15 @@ bool CMonitorState::updateSwapchain() {
          return true;
      }
  
@@ -690,7 +702,7 @@ index 7775fca..7b33e89 100644
      options.size    = MODE->pixelSize;
      return m_owner->m_output->swapchain->reconfigure(options);
  }
-@@ -2680,6 +2734,10 @@ bool CMonitor::needsUnmodifiedCopy() {
+@@ -2680,6 +2732,10 @@ bool CMonitor::needsUnmodifiedCopy() {
  }
  
  bool CMonitor::useFP16() {

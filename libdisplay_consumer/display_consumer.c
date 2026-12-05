@@ -38,6 +38,10 @@ struct display_ctx {
     atomic_int state;
     uint64_t generation;
     bool buffer_pending;
+    /* Render caller only: a rebuild already told the caller its channel died,
+     * so a second report of the same loss must not reach fallback_cb. Reset
+     * once a channel is active again. */
+    bool fallback_notified;
 
     uint8_t ready[sizeof(struct ctrl_msg)];
     size_t ready_bytes;
@@ -370,10 +374,22 @@ int push_dmabufs(display_ctx *ctx, const int *fds, const struct buf_info *infos,
     }
 
     pthread_mutex_lock(&ctx->data_lock);
-    int result = ctx->state == ACTIVE ? send_buffers(ctx) : -1;
+    int result;
+    if (ctx->state == ACTIVE) {
+        result = send_buffers(ctx);
+    } else {
+        /* The channel was retired between the ACTIVE snapshot above and the
+         * write below; report it as a lost connection, not a generic error. */
+        result = -1;
+        errno = ENOTCONN;
+    }
     pthread_mutex_unlock(&ctx->data_lock);
-    if (result < 0)
+    if (result < 0) {
+        /* mark_lost() closes fds, so keep the caller's errno intact. */
+        int error = errno;
         mark_lost(ctx, ctx->generation);
+        errno = error;
+    }
     return result;
 }
 
@@ -381,11 +397,19 @@ int push_dmabufs(display_ctx *ctx, const int *fds, const struct buf_info *infos,
  * cannot re-enter each other from a failing input or output operation. */
 static int prepare_channel(display_ctx *ctx)
 {
-    if (ctx->ctrl_fd < 0)
-        return ctx->state == ACTIVE ? 1 : -1;
+    if (ctx->ctrl_fd < 0) {
+        if (ctx->state != ACTIVE) {
+            /* Direct contexts have no control channel to recover through. */
+            errno = ENOTCONN;
+            return -1;
+        }
+        return 1;
+    }
     if (ctx->state == LOST) {
-        if (ctx->fallback_cb)
+        if (ctx->fallback_cb && !ctx->fallback_notified) {
+            ctx->fallback_notified = true;
             ctx->fallback_cb(ctx->fallback_userdata);
+        }
         free_resources(ctx);
         pthread_mutex_lock(&ctx->state_lock);
         if (ctx->state == STOPPED) {
@@ -413,8 +437,12 @@ static int prepare_channel(display_ctx *ctx)
     if (n < 0 && (errno == EAGAIN || errno == EINTR))
         return 0;
     if (n <= 0) {
-        if (ctx->state != STOPPED && ctx->fallback_cb)
+        /* A rebuild already notified fallback_cb, and the flag survives the call, so
+         * an EAGAIN in between cannot turn one loss into two notifications. */
+        if (!ctx->fallback_notified && ctx->state != STOPPED && ctx->fallback_cb) {
+            ctx->fallback_notified = true;
             ctx->fallback_cb(ctx->fallback_userdata);
+        }
         return -1;
     }
     ctx->ready_bytes += (size_t)n;
@@ -435,8 +463,11 @@ static int prepare_channel(display_ctx *ctx)
 
     pthread_mutex_lock(&ctx->state_lock);
     bool activated = ctx->state == WAITING;
-    if (activated)
+    if (activated) {
         ctx->state = ACTIVE;
+        /* A live channel means the next loss is a new event worth reporting. */
+        ctx->fallback_notified = false;
+    }
     pthread_mutex_unlock(&ctx->state_lock);
     if (activated && ctx->exit_fallback_cb)
         ctx->exit_fallback_cb(ctx->exit_fallback_userdata);
@@ -472,11 +503,26 @@ int select_dmabuf(display_ctx *ctx, int idx)
     return result;
 }
 
+/* select_dmabuf() publishes buffer_pending under state_lock; clear it the same
+ * way so a retiring channel cannot leave a stale pending frame behind. */
+static void clear_buffer_pending(display_ctx *ctx)
+{
+    pthread_mutex_lock(&ctx->state_lock);
+    ctx->buffer_pending = false;
+    pthread_mutex_unlock(&ctx->state_lock);
+}
+
 int wait_render_done(display_ctx *ctx, int stop_fd, int *fence_fd)
 {
-    *fence_fd = -1;
-    if (ctx->state == STOPPED)
+    if (!fence_fd) {
+        errno = EINVAL;
         return -1;
+    }
+    *fence_fd = -1;
+    if (ctx->state == STOPPED) {
+        clear_buffer_pending(ctx);
+        return -1;
+    }
     if (!ctx->buffer_pending)
         return 0;
 
@@ -492,10 +538,14 @@ int wait_render_done(display_ctx *ctx, int stop_fd, int *fence_fd)
      * Its data/fence sockets and the stop fd report teardown explicitly. */
     int64_t deadline = ctx->ctrl_fd < 0 ? -1 : now_ms() + 5000;
     int result = poll_until(fds, sizeof(fds) / sizeof(fds[0]), deadline);
-    if (ctx->state == STOPPED || fds[1].revents)
+    if (ctx->state == STOPPED || fds[1].revents) {
+        /* The frame will never complete; drop it so the next call does not
+         * poll a dead channel again. */
+        clear_buffer_pending(ctx);
         return -1;
+    }
 
-    ctx->buffer_pending = false;
+    clear_buffer_pending(ctx);
     int received;
     char byte;
     if (result <= 0 || fds[2].revents || fds[3].revents || !(fds[0].revents & POLLIN) ||
@@ -576,6 +626,10 @@ int push_input_event(display_ctx *ctx, const struct InputEvent *event)
 int send_display_resources(display_ctx *ctx, uint32_t id, uint32_t serial,
                            const int peer_fds[DISPLAY_DIRECT_FDS])
 {
+    if (!ctx) {
+        errno = EINVAL;
+        return -1;
+    }
     if (peer_fds) {
         for (int i = 0; i < DISPLAY_DIRECT_FDS; ++i) {
             if (peer_fds[i] < 0) {
@@ -638,7 +692,10 @@ static int read_output(display_ctx *ctx, void *destination, size_t size,
             break;
         }
         if (deadline >= 0 && now_ms() >= deadline) {
-            result = -1;
+            /* An interrupted or spurious wakeup with no byte received is the
+             * same "no data yet" condition as a poll timeout; only a partial
+             * header (or an unfinished payload) is fatal. */
+            result = !payload && offset == 0 ? 0 : -1;
             break;
         }
     }
@@ -699,13 +756,23 @@ void allocate_services(display_ctx *ctx, struct service_info *services, int num_
 
 void handle_resource_request(display_ctx *ctx, struct OutputEvent *event)
 {
+    /* Snapshot the generation once: a request that raced with a channel
+     * rebuild must not allocate a resource for the retired output. */
+    pthread_mutex_lock(&ctx->state_lock);
+    uint64_t generation = ctx->generation;
+    bool current = ctx->state == ACTIVE && ctx->output_generation == generation;
+    pthread_mutex_unlock(&ctx->state_lock);
+    if (!current)
+        return;
+
     for (int i = 0; i < ctx->num_services; i++) {
         struct service_info *service = &ctx->services[i];
         if (service->type != event->resources_request.type)
             continue;
 
         pthread_mutex_lock(&ctx->resources_lock);
-        if (ctx->state == ACTIVE) {
+        if (ctx->state == ACTIVE && ctx->generation == generation &&
+            ctx->output_generation == generation) {
             struct resources *res = &ctx->resources[i];
             if (res->type != -1)
                 service->free_resource(*res, service->userdata);

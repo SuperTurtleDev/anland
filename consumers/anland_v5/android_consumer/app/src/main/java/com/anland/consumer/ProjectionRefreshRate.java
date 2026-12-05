@@ -22,6 +22,7 @@ final class ProjectionRefreshRate extends Button {
     private final IntConsumer onSelection;
     private Display display;
     private int hardwareRate;
+    private AlertDialog dialog;
 
     ProjectionRefreshRate(Context context, SharedPreferences prefs, Predicate<Display.Mode> allowed,
                           IntConsumer onSelection) {
@@ -50,6 +51,22 @@ final class ProjectionRefreshRate extends Button {
         setVisibility(VISIBLE);
     }
 
+    @Override protected void onDetachedFromWindow() {
+        // The chooser would outlive this view's window otherwise, leaking it once the
+        // hosting activity is gone. Dismissing is safe after the activity is destroyed
+        // only because the window may already be detached, which dismiss() reports as
+        // an IllegalArgumentException.
+        if (dialog != null) {
+            try {
+                dialog.dismiss();
+            } catch (IllegalArgumentException ignored) {
+                // The window manager already dropped the dialog's window.
+            }
+            dialog = null;
+        }
+        super.onDetachedFromWindow();
+    }
+
     private void choose() {
         Display target = display;
         if (target == null || !target.isValid())
@@ -60,7 +77,9 @@ final class ProjectionRefreshRate extends Button {
         for (int i = 0; i < rates.size(); i++)
             labels[i] = label(rates.get(i));
 
-        new AlertDialog.Builder(getContext()).setTitle(R.string.projection_refresh_rate)
+        if (dialog != null && dialog.isShowing())
+            dialog.dismiss();
+        dialog = new AlertDialog.Builder(getContext()).setTitle(R.string.projection_refresh_rate)
                 .setSingleChoiceItems(labels, Math.max(0, rates.indexOf(prefs.getInt(KEY, 0))), (dialog, which) -> {
                     int rate = rates.get(which);
                     if (display == target && target.isValid()
@@ -83,7 +102,11 @@ final class ProjectionRefreshRate extends Button {
 
     static TreeMap<Integer, Integer> modeIds(Display display, Predicate<Display.Mode> allowed) {
         TreeMap<Integer, Integer> modes = new TreeMap<>();
-        Display.Mode current = display.getMode();
+        // A display that is going away reports no active mode; return no choices instead
+        // of throwing from getMode().
+        Display.Mode current = display == null ? null : display.getMode();
+        if (current == null)
+            return modes;
         for (Display.Mode mode : display.getSupportedModes()) {
             if (mode.getPhysicalWidth() != current.getPhysicalWidth()
                     || mode.getPhysicalHeight() != current.getPhysicalHeight() || !allowed.test(mode))
@@ -98,6 +121,6 @@ final class ProjectionRefreshRate extends Button {
     }
 
     static int millihertz(Display.Mode mode) {
-        return Math.round(mode.getRefreshRate() * 1000);
+        return mode == null ? 0 : Math.round(mode.getRefreshRate() * 1000);
     }
 }

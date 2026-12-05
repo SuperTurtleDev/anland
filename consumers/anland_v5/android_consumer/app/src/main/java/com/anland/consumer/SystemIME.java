@@ -160,11 +160,20 @@ public final class SystemIME {
         mMirror.setLength(0);
     }
 
+    // The single gate for keys that only the IME path can deliver: the IME must
+    // still be wanted, the connection must still be the live one for this
+    // transport, and the hidden editor plus the window must hold focus.
+    // isImeWanted() alone is not enough -- insets lag in freeform mode, so a
+    // stale "wanted" latch would swallow a physical key the IME path cannot send.
+    boolean canSendImeInput() {
+        return isImeWanted() && activeConnection != null && activeConnection.canSendImeInput();
+    }
+
     void sendBackspaceTap(int evdev) {
-        if (activeConnection != null && activeConnection.canSendImeInput()) {
-            tapKey(evdev);
-            activeConnection.recordBackspace(1);
-        }
+        if (!canSendImeInput())
+            return;
+        tapKey(evdev);
+        activeConnection.recordBackspace(1);
     }
 
     // Maps soft-keyboard characters to Android key codes so a bar modifier can be

@@ -30,12 +30,20 @@ final class DroidspacesAnland {
 
     private DroidspacesAnland() {}
 
-    /** Keys are socket paths. A null result means discovery failed. */
-    static Map<String, String> runningSessions() {
-        SuCommand.CommandResult result = ROOT.run(SHOW, 5000);
-        return result.isClean() ? parseSessions(result.stdout) : null;
+    /**
+     * Runs one containment-checked discovery pass. The raw result is kept so a caller
+     * can tell a broken {@code su} apart from a CLI that ran and reported a failure.
+     */
+    static SuCommand.CommandResult show() {
+        return ROOT.run(SHOW, 5000);
     }
 
+    /** Keys are socket paths. A null result means the probe itself failed. */
+    static Map<String, String> runningSessions(SuCommand.CommandResult probe) {
+        return probe.isClean() ? parseSessions(probe.stdout) : null;
+    }
+
+    /** Keys are socket paths. A null result means the output was not a container list. */
     static Map<String, String> parseSessions(String json) {
         Map<String, String> sessions = new LinkedHashMap<>();
         try {

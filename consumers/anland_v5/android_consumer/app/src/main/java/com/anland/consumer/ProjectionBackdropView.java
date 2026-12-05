@@ -143,6 +143,10 @@ final class ProjectionBackdropView extends View {
                             int width, int height) {
         if (right <= left || bottom <= top || width <= 0 || height <= 0)
             return null;
+        // A NaN view coordinate would otherwise survive the clamp below (Math.min/max
+        // propagate NaN) and poison the remote pointer.
+        if (!Float.isFinite(x) || !Float.isFinite(y))
+            return null;
         return new float[]{
                 Math.max(0, Math.min(width - 1, (x - left) / (right - left) * (width - 1))),
                 Math.max(0, Math.min(height - 1, (y - top) / (bottom - top) * (height - 1)))

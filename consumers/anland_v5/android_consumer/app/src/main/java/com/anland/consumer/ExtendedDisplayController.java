@@ -76,9 +76,13 @@ final class ExtendedDisplayController implements DisplayManager.DisplayListener 
     Display display() { return target; }
     boolean isExtending() { return output != null && output.pipeline != null; }
     boolean canExtend() { return epoch != 0; }
-    int hardwareRefreshRate() { return refreshRate.hardwareRate(); }
+    // refreshRate only exists between start() and stop(); idle callers must not NPE.
+    int hardwareRefreshRate() { return refreshRate == null ? 0 : refreshRate.hardwareRate(); }
 
-    void setPreferredRefreshRate(int rate) { refreshRate.setPreferredRate(rate); }
+    void setPreferredRefreshRate(int rate) {
+        if (refreshRate != null)
+            refreshRate.setPreferredRate(rate);
+    }
 
     void applyHdrBrightness(SharedPreferences prefs) {
         if (output != null && output.pipeline != null && output.hdr)
@@ -147,9 +151,11 @@ final class ExtendedDisplayController implements DisplayManager.DisplayListener 
     }
 
     void request(long epoch, int displayId, int serial, int announcement) {
-        if (epoch != this.epoch || output == null || output.id() != displayId
-                || !output.start(serial, announcement))
+        if (epoch != this.epoch || output == null || output.id() != displayId) {
             primary.displayResourcesUnavailable(epoch, displayId, serial);
+            return;
+        }
+        output.handleRequest(epoch, serial, announcement);
     }
 
     boolean usesRelativePointer() {
@@ -209,7 +215,7 @@ final class ExtendedDisplayController implements DisplayManager.DisplayListener 
     }
 
     @Override public void onDisplayChanged(int id) {
-        if (target != null && target.getDisplayId() == id)
+        if (target != null && refreshRate != null && target.getDisplayId() == id)
             refreshRate.displayChanged();
     }
 
@@ -244,7 +250,7 @@ final class ExtendedDisplayController implements DisplayManager.DisplayListener 
 
         Native pipeline() { return pipeline; }
 
-        int preferredMode() { return refreshRate.preferredMode(); }
+        int preferredMode() { return refreshRate == null ? 0 : refreshRate.preferredMode(); }
 
         void show() {
             tryingActivity = true;
@@ -258,7 +264,15 @@ final class ExtendedDisplayController implements DisplayManager.DisplayListener 
         }
 
         private void fallbackToPresentation() {
-            if (closed || !tryingActivity || !display.isValid())
+            if (closed)
+                return;
+            if (!display.isValid()) {
+                // The output vanished before the Activity attached: report it now so
+                // teardown is not deferred to the 12s connection timeout.
+                fail(R.string.projection_disconnected);
+                return;
+            }
+            if (!tryingActivity)
                 return;
             tryingActivity = false;
             handler.removeCallbacks(activityTimeout);
@@ -331,10 +345,12 @@ final class ExtendedDisplayController implements DisplayManager.DisplayListener 
             }
         }
 
-        boolean start(int serial, int announcement) {
+        private void handleRequest(long epoch, int serial, int announcement) {
             if (closed || announcedEpoch == 0 || this.announcement != announcement
-                    || surface == null || !surface.isValid() || pipeline != null)
-                return false;
+                    || surface == null || !surface.isValid() || pipeline != null) {
+                primary.displayResourcesUnavailable(epoch, id(), serial);
+                return;
+            }
             Native child = new Native(false);
             child.setScreenSize(width, height);
             child.setRefreshRate(refresh);
@@ -347,24 +363,24 @@ final class ExtendedDisplayController implements DisplayManager.DisplayListener 
                     handler.post(() -> pipelineLost(child));
                 }
             })) {
-                if (hdr) {
-                    pipeline = child;
-                    handler.post(() -> pipelineLost(child));
-                } else {
-                    child.destroy();
-                }
-                return false;
+                child.destroy();
+                primary.displayResourcesUnavailable(epoch, id(), serial);
+                if (hdr)
+                    recoverTransport();
+                return;
             }
             pipeline = child;
             handler.removeCallbacks(connectionTimeout);
             refreshRate.outputReady();
             ProjectionController.changed();
-            return true;
         }
 
         private void pipelineLost(Native child) {
-            if (pipeline != child)
-                return;
+            if (pipeline == child)
+                recoverTransport();
+        }
+
+        private void recoverTransport() {
             resetTransport();
             if ((!retried || hdr) && surface != null && surface.isValid()
                     && display.isValid() && primary.activeTransportEpoch() == epoch) {

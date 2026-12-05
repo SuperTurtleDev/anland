@@ -179,6 +179,8 @@ static void check_frames_and_stop(void)
     struct session session = open_session();
     int fence = 42;
     CHECK(wait_render_done(session.ctx, -1, &fence) == 0 && fence == -1);
+    /* The fence out-parameter is mandatory. */
+    CHECK(wait_render_done(session.ctx, -1, NULL) == -1 && errno == EINVAL);
     select_frame(&session);
 
     /* A surplus SCM_RIGHTS descriptor can fit in the alignment padding. */
@@ -204,7 +206,28 @@ static void check_frames_and_stop(void)
     /* When both fds are ready, stop wins and no fence is handed to the caller. */
     CHECK(send_all(session.peers[1], "F", 1) == 0);
     CHECK(wait_render_done(session.ctx, stop, &fence) == -1 && fence == -1);
+    /* The aborted frame must be dropped, not polled again on the next call. */
+    int64_t start = now_ms();
+    CHECK(wait_render_done(session.ctx, -1, &fence) == 0 && fence == -1);
+    CHECK(now_ms() - start < 1000);
     close(stop);
+    close_session(&session);
+}
+
+/* A read timeout means "no output event yet"; it must never retire a live
+ * channel (a lost session would turn the next select_dmabuf into a failure). */
+static void check_output_timeout_keeps_channel(void)
+{
+    struct session session = open_session();
+    select_frame(&session);
+    struct OutputEvent event;
+    for (int i = 0; i < 3; i++) {
+        CHECK(poll_output_event(session.ctx, &event, 10) == 0);
+        CHECK(get_data_fd(session.ctx) >= 0);
+    }
+    int fence;
+    CHECK(send_all(session.peers[1], "F", 1) == 0);
+    CHECK(wait_render_done(session.ctx, -1, &fence) == 1 && fence == -1);
     close_session(&session);
 }
 
@@ -307,6 +330,36 @@ static void check_timeout_and_reconnect(void)
     close_session(&session);
 }
 
+/* A rebuild reports the loss once. If the rebuilt control channel then dies before
+ * the daemon answers, that is the same loss and must not reach fallback_cb again --
+ * even though the two reports happen in different prepare_channel() calls. */
+static void check_single_fallback_per_rebuild(void)
+{
+    struct session session = open_session();
+    int fallbacks = 0, connections = 0;
+    set_fallback_callback(session.ctx, count_callback, &fallbacks);
+    set_exit_fallback_callback(session.ctx, count_callback, &connections);
+    select_frame(&session);
+
+    /* Kill the data channel so the next registration retires it. */
+    struct buf_info info = { .width = 640, .height = 480 };
+    close_peers(&session);
+    for (int i = 0; i < 5; i++)
+        session.peers[i] = -1;
+    CHECK(push_dmabufs(session.ctx, &session.dmabuf, &info, 1) == -1);
+
+    /* The rebuild reports the loss once and leaves the channel WAITING. */
+    CHECK(select_dmabuf(session.ctx, 0) == 0);
+    CHECK(fallbacks == 1);
+
+    /* The rebuilt control channel dies before the daemon answered: same loss. */
+    close(session.control);
+    session.control = -1;
+    CHECK(select_dmabuf(session.ctx, 0) == -1);
+    CHECK(fallbacks == 1);
+    close_session(&session);
+}
+
 static void check_write_timeout(void)
 {
     struct session session = open_session();
@@ -328,9 +381,11 @@ int main(void)
     check_control_writes();
     check_active_buffer_registration();
     check_frames_and_stop();
+    check_output_timeout_keeps_channel();
     check_interrupt();
     check_stop_fd_wakeup();
     check_timeout_and_reconnect();
+    check_single_fallback_per_rebuild();
     check_write_timeout();
     CHECK(count_fds() == original);
     return 0;

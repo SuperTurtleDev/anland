@@ -8,12 +8,23 @@ final class RelativePointerMotion {
         void move(float dx, float dy);
     }
 
-    private final Receiver receiver;
+    interface PositionReceiver {
+        void move(float x, float y, float dx, float dy);
+    }
+
+    private final PositionReceiver receiver;
     private int deviceId;
     private float lastX = Float.NaN;
     private float lastY = Float.NaN;
 
     RelativePointerMotion(Receiver receiver) {
+        this((x, y, dx, dy) -> {
+            if (dx != 0f || dy != 0f)
+                receiver.move(dx, dy);
+        });
+    }
+
+    RelativePointerMotion(PositionReceiver receiver) {
         this.receiver = receiver;
     }
 
@@ -41,8 +52,11 @@ final class RelativePointerMotion {
         }
         lastX = x;
         lastY = y;
-        if (Float.isFinite(dx) && Float.isFinite(dy) && (dx != 0f || dy != 0f))
-            receiver.move(dx, dy);
+        if (!Float.isFinite(dx) || !Float.isFinite(dy)) {
+            dx = 0f;
+            dy = 0f;
+        }
+        receiver.move(x, y, dx, dy);
     }
 
     void reset() {

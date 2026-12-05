@@ -5,6 +5,9 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.view.ContextThemeWrapper;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -18,6 +21,10 @@ final class ProjectionHdrPanel {
     private ProjectionHdrPanel() {}
 
     static AlertDialog show(Activity activity, SharedPreferences prefs) {
+        // The panel is opened from the projection HUD, which can be torn down by a
+        // display loss at any moment; showing a window from a dead activity throws.
+        if (activity.isFinishing() || activity.isDestroyed())
+            return null;
         Context context = new ContextThemeWrapper(activity, android.R.style.Theme_Material_Dialog_Alert);
         LinearLayout content = new LinearLayout(context);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -41,19 +48,32 @@ final class ProjectionHdrPanel {
                 .setPositiveButton(android.R.string.ok, null)
                 .create();
         dialog.setOnShowListener(ignored -> {
-            dialog.getWindow().setBackgroundDrawable(M3.shape(context, M3.RADIUS_CARD,
-                    0xF2212028, M3.COLOR_BORDER_SUBTLE, 1f));
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setTextColor(M3.COLOR_PRIMARY);
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(M3.COLOR_PRIMARY);
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
-                prefs.edit().putInt(HdrBrightness.KEY_SDR_WHITE_NITS, HdrBrightness.DEFAULT_NITS)
-                        .putInt(HdrContentGain.KEY_PERCENT, HdrContentGain.DEFAULT_PERCENT).apply();
-                white.setProgress(HdrBrightness.DEFAULT_NITS - HdrBrightness.MIN_NITS);
-                gain.setProgress((HdrContentGain.DEFAULT_PERCENT - HdrContentGain.MIN_PERCENT)
-                        / HdrContentGain.STEP_PERCENT);
-            });
+            Window window = dialog.getWindow();
+            if (window != null) {
+                window.setBackgroundDrawable(M3.shape(context, M3.RADIUS_CARD,
+                        0xF2212028, M3.COLOR_BORDER_SUBTLE, 1f));
+            }
+            Button neutral = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+            Button positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            if (neutral != null) {
+                neutral.setTextColor(M3.COLOR_PRIMARY);
+                neutral.setOnClickListener(v -> {
+                    prefs.edit().putInt(HdrBrightness.KEY_SDR_WHITE_NITS, HdrBrightness.DEFAULT_NITS)
+                            .putInt(HdrContentGain.KEY_PERCENT, HdrContentGain.DEFAULT_PERCENT).apply();
+                    white.setProgress(HdrBrightness.DEFAULT_NITS - HdrBrightness.MIN_NITS);
+                    gain.setProgress((HdrContentGain.DEFAULT_PERCENT - HdrContentGain.MIN_PERCENT)
+                            / HdrContentGain.STEP_PERCENT);
+                });
+            }
+            if (positive != null)
+                positive.setTextColor(M3.COLOR_PRIMARY);
         });
-        dialog.show();
+        try {
+            dialog.show();
+        } catch (WindowManager.BadTokenException | IllegalStateException error) {
+            // The activity window went away between the check above and show().
+            return null;
+        }
         return dialog;
     }
 

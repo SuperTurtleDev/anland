@@ -133,6 +133,9 @@ AnlandBackend::~AnlandBackend()
         // Workspace and the OpenGL backend may already have been destroyed.
         auto &session = *m_secondary.begin()->second;
         teardownNotifiers(session);
+        // Same contract as the primary output below: never leave keys, buttons,
+        // touches or tablet tips pressed on an input device we are tearing down.
+        releaseInput(session);
         if (session.output) {
             m_outputs.removeOne(session.output);
             session.output->unref();
@@ -1024,7 +1027,9 @@ void AnlandBackend::handleDisplayEvent(const anland_device_input_t &ev)
     }
     if (display.action == DISPLAY_EVENT_UPDATE) {
         const auto it = m_secondary.find(display.id);
-        if (it != m_secondary.end() && display.refresh_mhz > 0 && display.refresh_mhz <= INT32_MAX) {
+        // Skip outputs that are already retiring: their notifiers and fds are gone.
+        if (it != m_secondary.end() && !it->second->closing && display.refresh_mhz > 0
+            && display.refresh_mhz <= INT32_MAX) {
             it->second->refresh = display.refresh_mhz;
             if (it->second->output) {
                 it->second->output->setRefreshRate(int(display.refresh_mhz));
@@ -1038,6 +1043,14 @@ void AnlandBackend::handleDisplayEvent(const anland_device_input_t &ev)
         return;
     }
     removeSecondary(display.id);
+    // Each announcement costs one output plus a direct transport, so cap the number of
+    // concurrently live secondary outputs; ignore anything beyond it instead of letting
+    // a misbehaving consumer allocate without bound.
+    static constexpr size_t kMaxSecondaryOutputs = 8;
+    if (m_secondary.size() >= kMaxSecondaryOutputs) {
+        qCWarning(KWIN_ANLAND) << "too many secondary outputs, ignoring display" << display.id;
+        return;
+    }
     auto session = std::make_unique<OutputSession>();
     session->id = display.id;
     session->serial = ++m_displaySerial;

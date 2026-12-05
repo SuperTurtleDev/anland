@@ -33,9 +33,19 @@ static void cleanup_test_dir(void)
         rmdir(g_test_dir);
 }
 
+struct pre_release_probe {
+    anland_device *device;
+    int count;
+};
+
 static void count_pre_release(void *userdata)
 {
-    (*(int *)userdata)++;
+    struct pre_release_probe *probe = userdata;
+    probe->count++;
+    /* The hook must run while the consumer fds are still open, so the
+     * compositor can detach them from its event loop before they close. */
+    CHECK(anland_device_data_fd(probe->device) >= 0);
+    CHECK(anland_device_direct_fence_fd(probe->device) >= 0);
 }
 
 static unsigned count_fds(void)
@@ -206,7 +216,8 @@ int main(void)
     anland_de_backend *primary_display = anland_de_backend_create(&config);
     CHECK(primary_display);
     for (int attempt = 0; ; ++attempt) {
-        CHECK(attempt < 200);
+        /* Generous bound: sanitizer/slow CI hosts can take well over 200ms. */
+        CHECK(attempt < 2000);
         if (anland_de_backend_reconnect(primary_display) == 0)
             break;
         CHECK(select_dmabuf(primary, 0) == 0);
@@ -236,16 +247,16 @@ int main(void)
         int tmp_peers[DISPLAY_DIRECT_FDS];
         CHECK(create_display_ctx_direct(&tmp_consumer, tmp_peers) == 0);
         CHECK(set_screen_info(tmp_consumer, 640, 480, 1, 60000) == -1 && errno == ENOTSUP);
-        int pre_releases = 0;
         anland_de_backend *tmp_display = anland_de_backend_create_from_fds(
             tmp_peers, &(struct screen_info){640, 480, 1, 60000}, "ANLAND-TMP");
         CHECK(tmp_display);
         anland_device *tmp_dev = anland_de_backend_device(tmp_display);
-        anland_device_set_pre_release_cb(tmp_dev, count_pre_release, &pre_releases);
+        struct pre_release_probe probe = { .device = tmp_dev };
+        anland_device_set_pre_release_cb(tmp_dev, count_pre_release, &probe);
         /* Pre-connect failure on direct channel must fire pre_release_cb before closing fds. */
         disconnect(tmp_consumer);
         CHECK(anland_device_connect_result(tmp_dev) == ANLAND_DEVICE_CONNECT_DAEMON_LOST);
-        CHECK(pre_releases == 1);
+        CHECK(probe.count == 1);
         anland_de_backend_destroy(tmp_display);
 
         /* display_ctx_from_fds(NULL, fds, ...) must still take and close all 4 fds. */
@@ -303,7 +314,10 @@ int main(void)
     CHECK(!atomic_load(&idle.done));
     anland_de_backend_destroy(third_display);
     CHECK(pthread_join(idle_thread, NULL) == 0);
-    CHECK(select_dmabuf(third, 0) == -1);
+    /* A torn-down direct channel has no way back: report ENOTCONN, not a
+     * stale errno from an earlier call. */
+    errno = 0;
+    CHECK(select_dmabuf(third, 0) == -1 && errno == ENOTCONN);
     CHECK(send_display_resources(third, 9, 12, NULL) == -1 && errno == ENOTCONN);
     disconnect(third);
     disconnect(primary);

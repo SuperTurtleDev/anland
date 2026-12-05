@@ -1618,7 +1618,8 @@ public final class HudOverlayView extends FrameLayout implements IModifierProvid
             if (!mIsEditMode) {
                 applyProjectionVisibility(widgetView, b, mProjecting, locked,
                         () -> post(() -> {
-                            if (mProjectionDimLocked) mHost.onProjectionAction(ProjectionAction.DIM_LOCK);
+                            if (mHost != null && mProjectionDimLocked)
+                                mHost.onProjectionAction(ProjectionAction.DIM_LOCK);
                         }));
                 refreshProjectionHighlight(widgetView, b);
                 if (!locked && (hideDesktop || hideProjection) && widgetView.getVisibility() == VISIBLE) {

@@ -20,6 +20,11 @@ public final class ProjectionService extends Service {
     private static final int NOTIFICATION_ID = 2;
     private static ProjectionService running;
     private long session;
+    // Each session gets its own identifier, so a new notification has to cancel
+    // the previous pair explicitly; otherwise the old PendingIntents (and the
+    // activity/service tokens they hold) outlive the session that made them.
+    private PendingIntent contentIntent;
+    private PendingIntent stopAction;
 
     static void launch(Context context, long session) {
         context.startForegroundService(new Intent(context, ProjectionService.class)
@@ -29,8 +34,20 @@ public final class ProjectionService extends Service {
     static void sessionEnded(long session) {
         if (running != null && running.session == session) {
             running.session = 0;
+            running.cancelNotificationIntents();
             running.stopForeground(STOP_FOREGROUND_REMOVE);
             running.stopSelf();
+        }
+    }
+
+    private void cancelNotificationIntents() {
+        if (contentIntent != null) {
+            contentIntent.cancel();
+            contentIntent = null;
+        }
+        if (stopAction != null) {
+            stopAction.cancel();
+            stopAction = null;
         }
     }
 
@@ -86,6 +103,7 @@ public final class ProjectionService extends Service {
     }
 
     private Notification notification(ProjectionController controller, ExtendedDisplayController extended) {
+        cancelNotificationIntents();
         Notification.Builder builder = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(getString(R.string.projection_title))
@@ -95,11 +113,13 @@ public final class ProjectionService extends Service {
             long token = controller.session();
             Intent stop = new Intent(this, ProjectionService.class).setAction(STOP)
                     .putExtra(EXTRA_SESSION, token).setIdentifier(Long.toString(token));
+            contentIntent = PendingIntent.getActivity(this, 0, controller.projectionSettingsIntent(),
+                    PendingIntent.FLAG_IMMUTABLE);
+            stopAction = PendingIntent.getService(this, 0, stop, PendingIntent.FLAG_IMMUTABLE);
             builder.setContentText(getString(R.string.projection_notification, controller.displayName()))
-                    .setContentIntent(PendingIntent.getActivity(this, 0, controller.projectionSettingsIntent(),
-                            PendingIntent.FLAG_IMMUTABLE))
+                    .setContentIntent(contentIntent)
                     .addAction(new Notification.Action.Builder(null, getString(R.string.projection_stop),
-                            PendingIntent.getService(this, 0, stop, PendingIntent.FLAG_IMMUTABLE)).build());
+                            stopAction).build());
         } else if (extended != null) {
             long token = extended.session();
             Intent stop = new Intent(this, ProjectionService.class).setAction(STOP)
@@ -107,10 +127,12 @@ public final class ProjectionService extends Service {
             Intent desktop = new Intent(this, MainActivity.class)
                     .setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            contentIntent = PendingIntent.getActivity(this, 0, desktop, PendingIntent.FLAG_IMMUTABLE);
+            stopAction = PendingIntent.getService(this, 0, stop, PendingIntent.FLAG_IMMUTABLE);
             builder.setContentText(getString(R.string.projection_extend_active, extended.display().getName()))
-                    .setContentIntent(PendingIntent.getActivity(this, 0, desktop, PendingIntent.FLAG_IMMUTABLE))
+                    .setContentIntent(contentIntent)
                     .addAction(new Notification.Action.Builder(null, getString(R.string.projection_extend_stop),
-                            PendingIntent.getService(this, 0, stop, PendingIntent.FLAG_IMMUTABLE)).build());
+                            stopAction).build());
         }
         return builder.build();
     }
@@ -120,6 +142,7 @@ public final class ProjectionService extends Service {
     @Override public void onDestroy() {
         if (running == this)
             running = null;
+        cancelNotificationIntents();
         ProjectionController controller = ProjectionController.current();
         if (controller != null && controller.session() == session)
             controller.fail(R.string.projection_failed);

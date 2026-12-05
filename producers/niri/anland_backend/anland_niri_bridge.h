@@ -42,7 +42,8 @@ typedef struct anland_niri_input {
 /* Shared in-process presentation lifecycle over the daemon transport.
  * May exist while no consumer is connected. */
 anland_niri_bridge *anland_niri_open(const char *endpoint);
-/* Takes ownership of four display service fds, even on failure. */
+/* Takes ownership of the four display service descriptors whenever fds is non-null,
+ * even when mode is null or setup fails. */
 anland_niri_bridge *anland_niri_open_direct(const int *fds, const anland_niri_output *mode,
                                             const char *name);
 void anland_niri_close(anland_niri_bridge *bridge);

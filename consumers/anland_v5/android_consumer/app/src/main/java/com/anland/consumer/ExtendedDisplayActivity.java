@@ -60,10 +60,10 @@ public final class ExtendedDisplayActivity extends Activity implements SurfaceHo
 
     private Native pipeline() { return output == null ? null : output.pipeline(); }
 
-    private final RelativePointerMotion mouse = new RelativePointerMotion((dx, dy) -> {
+    private final RelativePointerMotion mouse = new RelativePointerMotion((x, y, dx, dy) -> {
         Native pipeline = pipeline();
-        if (pipeline != null)
-            pipeline.sendRelativeMouseMotion(dx, dy);
+        if (pipeline != null && Float.isFinite(x) && Float.isFinite(y))
+            pipeline.sendMouseMotion(x, y, dx, dy);
     });
 
     private final TouchLedger touches = new TouchLedger(new TouchLedger.Sender() {
@@ -90,7 +90,10 @@ public final class ExtendedDisplayActivity extends Activity implements SurfaceHo
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         token = getIntent().getLongExtra(EXTRA_TOKEN, 0);
-        ExtendedDisplayController.Output request = pending.remove(token);
+        // Peek instead of consume: close(token) is the only release point, so a
+        // configuration change can recreate this Activity and re-attach the very same
+        // output instead of being refused and downgraded to a Presentation.
+        ExtendedDisplayController.Output request = pending.get(token);
         if (request == null || !request.acceptsActivity() || getDisplay() == null
                 || getDisplay().getDisplayId() != request.id()) {
             finishAndRemoveTask();
@@ -157,7 +160,12 @@ public final class ExtendedDisplayActivity extends Activity implements SurfaceHo
     }
 
     @Override protected void onDestroy() {
-        if (active.remove(token, this))
+        // Always drop the static reference, otherwise a destroyed instance lingers there
+        // until the recreated one overwrites it. A configuration change recreates this
+        // Activity and the new instance re-registers itself, so only a real teardown
+        // reports the output as lost.
+        boolean owned = active.remove(token, this);
+        if (owned && !isChangingConfigurations())
             output.activityLost();
         super.onDestroy();
     }
@@ -202,13 +210,23 @@ public final class ExtendedDisplayActivity extends Activity implements SurfaceHo
             return true;
         }
         int action = event.getActionMasked();
-        if (MainActivity.isMouseEvent(event)) {
+        boolean relativeMouse = event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE);
+        if (relativeMouse || MainActivity.isMouseEvent(event)) {
             if (event.getPointerCount() == 1) {
                 if (action == MotionEvent.ACTION_HOVER_ENTER || action == MotionEvent.ACTION_HOVER_EXIT)
                     mouse.reset();
-                else if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE
-                        || action == MotionEvent.ACTION_HOVER_MOVE)
-                    mouse.accept(event);
+                if (action == MotionEvent.ACTION_HOVER_ENTER || action == MotionEvent.ACTION_DOWN
+                        || action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_HOVER_MOVE) {
+                    if (relativeMouse) {
+                        mouse.reset();
+                        for (int i = 0; i < event.getHistorySize(); i++)
+                            pipeline.sendRelativeMouseMotion(event.getHistoricalX(0, i),
+                                    event.getHistoricalY(0, i));
+                        pipeline.sendRelativeMouseMotion(event.getX(), event.getY());
+                    } else {
+                        mouse.accept(event);
+                    }
+                }
                 updateMouseButtons(pipeline, MainActivity.effectiveButtonState(event));
                 if (action == MotionEvent.ACTION_SCROLL) {
                     float vertical = event.getAxisValue(MotionEvent.AXIS_VSCROLL);
@@ -224,12 +242,20 @@ public final class ExtendedDisplayActivity extends Activity implements SurfaceHo
 
         boolean down = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN;
         boolean up = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP;
+        boolean batching = action == MotionEvent.ACTION_MOVE
+                || action == MotionEvent.ACTION_HOVER_MOVE;
         for (int i = 0; i < event.getPointerCount(); i++) {
             boolean changed = i == event.getActionIndex();
             int tool = event.getToolType(i);
             if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) {
+                // A pen can travel between frames; commit every batched sample so the
+                // stroke keeps its shape instead of only its latest endpoint.
+                if (batching) {
+                    for (int history = 0; history < event.getHistorySize(); history++)
+                        sendTablet(event, i, history, tool, false, false);
+                }
                 if ((!down && !up) || changed)
-                    sendTablet(event, i, tool, down, up);
+                    sendTablet(event, i, -1, tool, down, up);
             } else if (action == MotionEvent.ACTION_MOVE || ((down || up) && changed)) {
                 touches.send(down ? 0 : up ? 1 : 2, event.getPointerId(i), event.getX(i), event.getY(i));
             }
@@ -238,30 +264,39 @@ public final class ExtendedDisplayActivity extends Activity implements SurfaceHo
         return true;
     }
 
-    private void sendTablet(MotionEvent event, int pointer, int tool, boolean down, boolean up) {
+    private void sendTablet(MotionEvent event, int pointer, int history, int tool,
+                            boolean down, boolean up) {
+        boolean current = history < 0;
         int action = event.getActionMasked();
         boolean hovering = action == MotionEvent.ACTION_HOVER_ENTER || action == MotionEvent.ACTION_HOVER_MOVE
                 || action == MotionEvent.ACTION_HOVER_EXIT;
         int type = tool == MotionEvent.TOOL_TYPE_ERASER ? TabletInput.TOOL_ERASER : TabletInput.TOOL_PEN;
         int capabilities = MainActivity.tabletCapabilities(event);
-        float pressure = MainActivity.normalizedTabletAxis(event, MotionEvent.AXIS_PRESSURE, pointer, -1);
+        float pressure = MainActivity.normalizedTabletAxis(event, MotionEvent.AXIS_PRESSURE, pointer, history);
         float distance = (capabilities & TabletInput.CAP_DISTANCE) != 0
-                ? MainActivity.normalizedTabletAxis(event, MotionEvent.AXIS_DISTANCE, pointer, -1) : 0f;
+                ? MainActivity.normalizedTabletAxis(event, MotionEvent.AXIS_DISTANCE, pointer, history) : 0f;
         float tiltX = 0f;
         float tiltY = 0f;
         if ((capabilities & TabletInput.CAP_TILT) != 0) {
-            float[] tilt = TabletInput.projectTilt(event.getAxisValue(MotionEvent.AXIS_TILT, pointer),
-                    event.getAxisValue(MotionEvent.AXIS_ORIENTATION, pointer));
+            float[] tilt = TabletInput.projectTilt(tabletAxis(event, MotionEvent.AXIS_TILT, pointer, history),
+                    tabletAxis(event, MotionEvent.AXIS_ORIENTATION, pointer, history));
             tiltX = tilt[0];
             tiltY = tilt[1];
         }
         int tip = down ? TabletInput.TIP_STATE_DOWN : up || hovering
                 ? TabletInput.TIP_STATE_UP : TabletInput.TIP_STATE_UNKNOWN;
         tablet.update(new TabletInput.Sample(event.getDeviceId(), event.getPointerId(pointer), type,
-                capabilities, event.getX(pointer), event.getY(pointer),
+                capabilities,
+                current ? event.getX(pointer) : event.getHistoricalX(pointer, history),
+                current ? event.getY(pointer) : event.getHistoricalY(pointer, history),
                 pressure, tiltX, tiltY, distance, action != MotionEvent.ACTION_HOVER_EXIT,
                 !hovering && !up && (down || pressure > 0), tip, false, MainActivity.tabletButtons(event),
-                event.getEventTime()));
+                current ? event.getEventTime() : event.getHistoricalEventTime(history)));
+    }
+
+    private static float tabletAxis(MotionEvent event, int axis, int pointer, int history) {
+        return history < 0 ? event.getAxisValue(axis, pointer)
+                : event.getHistoricalAxisValue(axis, pointer, history);
     }
 
     private void updateMouseButtons(Native pipeline, int current) {

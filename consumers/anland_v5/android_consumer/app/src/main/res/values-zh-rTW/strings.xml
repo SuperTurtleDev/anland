@@ -382,7 +382,7 @@
 
     <!-- The app selects the mode; KDE follows the reported buffer format. -->
     <string name="hdr_switch">10bit HDR（實驗性）</string>
-    <string name="hdr_hint">僅供支援 HDR10 的螢幕及更新後的 KDE、GNOME、Hyprland、Gamescope、Denial 後端使用。後端在重新連線時自動跟隨此開關。修改開關後請關閉並重新開啟桌面視窗；現有視窗保持原模式。固定輸出 BT.2020/PQ，峰值 1000 nit。旁邊的亮度按鈕可即時調整 SDR 參考白。KWin 延伸螢幕在 HDR10 無法使用時採用 SDR。主螢幕和單螢幕投放開啟此選項後需要 HDR10。目前不協商 HDR 中繼資料。</string>
+    <string name="hdr_hint">僅供支援 HDR10 的螢幕及更新後的 KDE、GNOME、Hyprland、Gamescope、Denial 後端使用。後端在重新連線時自動跟隨此開關。修改開關後請關閉並重新開啟桌面視窗；現有視窗保持原模式。固定輸出 BT.2020/PQ，峰值 1000 nit。旁邊的亮度按鈕可即時調整 SDR 參考白。KWin 和 Hyprland 的延伸螢幕在 HDR10 無法使用時採用 SDR。主螢幕和單螢幕投放開啟此選項後需要 HDR10。目前不協商 HDR 中繼資料。</string>
     <string name="hdr_error_title">HDR 連線遭拒</string>
     <string name="hdr_error_unsupported">目前顯示模式未報告 HDR10/PQ 支援。此視窗已停止連線，未降級至 SDR。使用 SDR 時，請關閉桌面視窗、關閉此選項，再重新開啟視窗；受支援的後端會自動跟隨。</string>
     <string name="hdr_error_surface">Android 無法設定或保持 10bit BT.2020/PQ Surface。此視窗已停止連線，未降級至 SDR。請在 Anland 記錄中檢查緩衝區格式或 Surface 錯誤。使用 SDR 時，請關閉桌面視窗、關閉此選項，再重新開啟視窗；受支援的後端會自動跟隨。</string>
@@ -420,4 +420,30 @@
     <string name="projection_extend_stop">停止延伸</string>
     <string name="projection_extend_failed">無法將 KWin 桌面延伸到所選的顯示器。</string>
     <string name="projection_open_desktop">進入 Anland 桌面</string>
+    <string name="projection_title">外接螢幕</string>
+    <string name="projection_settings_description">在已連線的外接螢幕上顯示 Linux 桌面</string>
+    <string name="projection_source">投屏來源</string>
+    <string name="projection_reload_sources">重新整理來源</string>
+    <string name="projection_standalone_source">Anland（連線設定）</string>
+    <string name="projection_targets">外接螢幕</string>
+    <string name="projection_start_on">投屏到 %1$s</string>
+    <string name="projection_open_controller">進入 Anland</string>
+    <string name="projection_opening_source">正在開啟桌面…</string>
+    <string name="projection_automatic">自動選擇</string>
+    <string name="projection_refresh_rate">外接螢幕更新率</string>
+    <string name="projection_refresh_summary">更新率 · %1$s（目前 %2$s）</string>
+    <string name="projection_hardware_refresh_failed">高通介面無法切換外接螢幕更新率。</string>
+    <string name="projection_starting">正在連線外接螢幕…</string>
+    <string name="projection_status_active">正在投屏到 %1$s</string>
+    <string name="projection_droidspaces_loading">正在尋找可投屏的桌面…</string>
+    <string name="projection_no_source">沒有可投屏的桌面。請啟動已啟用 Anland 的 Droidspaces 容器，或檢查連線設定。</string>
+    <string name="projection_droidspaces_failed">無法讀取 Droidspaces 容器清單。</string>
+    <string name="projection_no_display">所選外接螢幕目前無法使用。</string>
+    <string name="projection_no_displays">未偵測到外接螢幕。</string>
+    <string name="projection_disconnected">外接螢幕已中斷連線</string>
+    <string name="projection_failed">無法啟動或維持外接螢幕投屏。</string>
+    <string name="projection_hdr_unsupported">此桌面需要支援 HDR10 的外接螢幕。</string>
+    <string name="projection_in_use">另一個桌面正在投屏。</string>
+    <string name="projection_stop">停止投屏</string>
+    <string name="projection_notification">Linux 桌面正在 %1$s 上顯示</string>
 </resources>

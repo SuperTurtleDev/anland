@@ -618,7 +618,8 @@ static void join_event_thread(struct consumer_state *s)
 
 static void start_event_thread(struct consumer_state *s)
 {
-    if (!s->running)
+    /* event_thread_func() snapshots s->ctx and polls it for the whole session. */
+    if (!s->running || !s->ctx)
         return;
     s->event_running = true;
     if (pthread_create(&s->event_thread, NULL, event_thread_func, s) == 0)
@@ -925,8 +926,20 @@ static pid_t run_su_capture_pid(const char *cmd, int stop_fd)
     };
     char line[32];
     ssize_t n = -1;
-    if (poll(fds, 2, 1000) > 0 && !fds[1].revents && (fds[0].revents & POLLIN))
-        n = read(link[0], line, sizeof(line) - 1);
+    /* A signal must not turn a slow root helper into a failed session: retry
+     * both calls on EINTR, recomputing the remaining poll timeout. */
+    const uint64_t deadline = monotonic_now_ns() + (uint64_t)1000 * 1000000;
+    int result;
+    do {
+        uint64_t now = monotonic_now_ns();
+        int remaining = now < deadline ? (int)((deadline - now + 999999) / 1000000) : 0;
+        result = poll(fds, 2, remaining);
+    } while (result < 0 && errno == EINTR && monotonic_now_ns() < deadline);
+    if (result > 0 && !fds[1].revents && (fds[0].revents & POLLIN)) {
+        do {
+            n = read(link[0], line, sizeof(line) - 1);
+        } while (n < 0 && errno == EINTR);
+    }
     close(link[0]);
     int status = 0;
     bool exited = wait_for_child(pid, &status, stop_fd, n > 0 ? 500 : 0);
@@ -1089,10 +1102,19 @@ static void close_connection(struct consumer_state *s)
 static bool send_secondary_resources(struct consumer_state *parent, jlong epoch,
                                      uint32_t id, uint32_t serial, const int *fds)
 {
+    if (!parent)
+        return false;
+    /* parent->ctx is rewritten under this lock by the main session, so it must be
+     * re-read inside the critical section: a snapshot taken outside would be a
+     * TOCTOU race with close_connection(). */
     pthread_mutex_lock(&parent->input_lock);
-    bool sent = parent->transport_active && (jlong)parent->transport_epoch == epoch &&
-        get_data_fd(parent->ctx) >= 0 && send_display_resources(parent->ctx, id, serial, fds) == 0;
+    bool sent = parent->ctx && parent->transport_active
+        && (jlong)parent->transport_epoch == epoch
+        && get_data_fd(parent->ctx) >= 0
+        && send_display_resources(parent->ctx, id, serial, fds) == 0;
     pthread_mutex_unlock(&parent->input_lock);
+    if (!sent)
+        LOGE("secondary display: parent session not connected");
     return sent;
 }
 
@@ -1327,7 +1349,7 @@ static void on_exit_fallback(void *userdata)
     LOGI("producer connected");
     audio_set_ctx(s->audio, s->ctx);
     if (s->topapp_run_enable && s->topapp_run_path[0] != '\0') {
-        int data_fd = dup_display_data_fd(s->ctx);
+        int data_fd = s->ctx ? dup_display_data_fd(s->ctx) : -1;
         s->topapp_root_pid = topapp_discover_root(s, data_fd);
         if (data_fd >= 0)
             close(data_fd);
@@ -1878,7 +1900,7 @@ Java_com_anland_consumer_Native_nativeActiveTransportEpoch(
     if (!s)
         return 0;
     pthread_mutex_lock(&s->ctx_lock);
-    jlong epoch = s->running && s->transport_active && get_data_fd(s->ctx) >= 0
+    jlong epoch = s->running && s->transport_active && s->ctx && get_data_fd(s->ctx) >= 0
                   ? (jlong)s->transport_epoch : 0;
     pthread_mutex_unlock(&s->ctx_lock);
     return epoch;
@@ -1952,7 +1974,8 @@ Java_com_anland_consumer_Native_nativeSendMouseMotion(
         return;
     }
 
-    if (!relative && dx == 0.0f && dy == 0.0f && s->motion_has_last) {
+    // The direct-display host already resolves deltas and resets them on entry.
+    if (!s->direct_parent && !relative && dx == 0.0f && dy == 0.0f && s->motion_has_last) {
         dx = x - s->motion_last_x;
         dy = y - s->motion_last_y;
     }
@@ -2099,7 +2122,7 @@ Java_com_anland_consumer_Native_nativeSendClipboard(
     };
     pthread_mutex_lock(&s->input_lock);
     bool sent = s->running && s->transport_active && s->transport_epoch == (uint64_t)epoch
-                && get_data_fd(s->ctx) >= 0
+                && s->ctx && get_data_fd(s->ctx) >= 0
                 && push_input_event_with_length(s->ctx, &ev, buf, len) == 0;
     pthread_mutex_unlock(&s->input_lock);
     free(buf);

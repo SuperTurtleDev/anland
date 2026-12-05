@@ -216,6 +216,11 @@ private:
     static void fallbackTrampoline(void *data);
 
     QString m_socketPath;
+    /* Declaration order matters for destruction: members are destroyed in reverse
+     * order, and AnlandTextInput only holds a raw AnlandInputDevice pointer. Declaring
+     * the input device first therefore tears the text input down first, so it can never
+     * touch an already-freed AnlandInputDevice. Keep m_inputDevice above m_textInput. */
+    std::unique_ptr<AnlandInputDevice> m_inputDevice;
     std::unique_ptr<AnlandTextInput> m_textInput;
     OutputSession m_primary;
     std::map<uint32_t, std::unique_ptr<OutputSession>> m_secondary;
@@ -232,7 +237,6 @@ private:
 #endif
 #endif
     QVector<AnlandOutput *> m_outputs;
-    std::unique_ptr<AnlandInputDevice> m_inputDevice;
     QTimer *m_reconnectTimer = nullptr;
 
     bool m_inFallback = false;

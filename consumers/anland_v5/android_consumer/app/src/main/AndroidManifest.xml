@@ -86,12 +86,16 @@
             android:resizeableActivity="true"
             android:taskAffinity="" />
 
+        <!-- The external-desktop Activity owns a live Surface and the direct touch/key
+             transport. Any config change it does not handle recreates the Activity, so
+             declare every dimension that never alters that layout (the SurfaceView
+             re-measures itself) to avoid needless teardowns of the extended desktop. -->
         <activity
             android:name=".ExtendedDisplayActivity"
             android:exported="false"
             android:enableOnBackInvokedCallback="false"
             android:resizeableActivity="true"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode|locale|layoutDirection|fontScale|touchscreen"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|smallestScreenSize|density|uiMode|layoutDirection|fontScale|colorMode|fontWeightAdjustment|grammaticalGender|assetsPaths"
             android:taskAffinity=""
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" />
