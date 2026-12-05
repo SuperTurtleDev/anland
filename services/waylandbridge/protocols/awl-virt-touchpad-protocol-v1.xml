@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="awl_virt_touchpad_protocol_v1">
+  <copyright>Copyright © 2026 Anland contributors. SPDX-License-Identifier: MIT</copyright>
+  <interface name="awl_virt_touchpad_protocol_v1" version="1">
+    <description summary="declare a root window as a virtual touchscreen touchpad">
+      Touch input is processed by the legacy touchpad recognizer to produce
+      new pointer and mapped touch events. See docs/awl_virt_touchpad_protocol_v1.md.
+    </description>
+    <enum name="error"><entry name="invalid_surface" value="0"/></enum>
+    <request name="destroy" type="destructor"/>
+    <request name="get_touchpad">
+      <arg name="touchpad" type="new_id" interface="awl_virt_touchpad_v1"/>
+      <arg name="window" type="object" interface="wl_surface"/>
+    </request>
+  </interface>
+  <interface name="awl_virt_touchpad_v1" version="1">
+    <description summary="window input mode declaration">
+      Keep this object alive to request virtual touchpad processing. Destroying
+      the last declaration restores direct touch. Window death makes it inert.
+    </description>
+    <request name="destroy" type="destructor"/>
+  </interface>
+</protocol>

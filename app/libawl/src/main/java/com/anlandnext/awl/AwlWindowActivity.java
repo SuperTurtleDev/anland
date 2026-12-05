@@ -211,6 +211,12 @@ public class AwlWindowActivity extends Activity {
                 finally { Binder.restoreCallingIdentity(identity); }
                 return true;
             }
+            if (code == 13) {
+                if (Binder.getCallingUid() != 0) return false;
+                final boolean on = data.readInt() != 0;
+                runOnUiThread(() -> { if (ctrl == this) setVirtualTouchpad(on); });
+                return true;
+            }
             if (code == C_CLOSE) {
                 audio.setActive(false); camera.setActive(false);
                 Log.i(TAG, "win " + id + ": CLOSE via ctrl channel");
@@ -378,6 +384,8 @@ public class AwlWindowActivity extends Activity {
     private void bindWindowId(long newId, String title, Awl.HostCallbacks cbs,
                               boolean fromRegistry) {
         if (newId == id || newId < 0) return;
+        setVirtualTouchpad(false);
+        virtualX = virtualY = Float.NaN;
         boolean firstBind = id < 0;
         if (ctrl != null) { ctrl.audio.setActive(false); ctrl.camera.ownerGone(); }
         if (!firstBind) {   /* switching away from a bound window */
@@ -708,6 +716,7 @@ public class AwlWindowActivity extends Activity {
 
     @Override
     protected void onPause() {
+        cancelScreenInput();
         audioResumed = false;
         if (ctrl != null) { ctrl.audio.setActive(false); ctrl.camera.setActive(false); }
         fireHost((cbs, win, act) -> cbs.onHostPause(win, act));
@@ -730,6 +739,7 @@ public class AwlWindowActivity extends Activity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (id < 0) return;   /* awaiting: nothing to report focus for */
+        if (!hasFocus) { cancelScreenInput(); endPadStream(); }
         AwlClient.focus(id, hasFocus);   /* focus notifies the wayland client (configure ACTIVATED) */
         if (hasFocus) {
             tryShowIme();        /* C_IME_SHOW may arrive before focus does (input state kept across re-attach) */
@@ -1405,6 +1415,104 @@ public class AwlWindowActivity extends Activity {
                 && ev.getSource() != InputDevice.SOURCE_TOUCHSCREEN;
     }
 
+    /* Screen contacts use the legacy recognizer only while the root window
+     * owns a virtual-touchpad declaration. Output stays on the normal seat. */
+    private boolean virtualTouchpad, screenContact, ignoreScreenUntilDown, virtualScroll;
+    private int directTouchIds;
+    private Touchpad screenPad;
+    private float virtualX = Float.NaN, virtualY = Float.NaN;
+
+    private void virtualEnter() {
+        if (Float.isNaN(virtualX)) virtualX = Math.max(0, lastW / 2f);
+        if (Float.isNaN(virtualY)) virtualY = Math.max(0, lastH / 2f);
+        virtualX = limitRange(0, Math.max(0, lastW - 1), virtualX);
+        virtualY = limitRange(0, Math.max(0, lastH - 1), virtualY);
+        if (!padInWin) {
+            padInWin = true;
+            AwlClient.input(id, PTR_ENTER, 0, virtualX, virtualY, 0, 0, 0);
+        }
+        lastMouseX = virtualX; lastMouseY = virtualY;
+    }
+
+    private void finishVirtualScroll() {
+        if (virtualScroll) {
+            AwlClient.input(id, PTR_AXIS, 1, 0, 0, 0, 0, 0);
+            virtualScroll = false;
+        }
+    }
+
+    private void cancelScreenInput() {
+        if (screenPad != null) screenPad.cancel();
+        finishVirtualScroll();
+        for (int i = 0; i < 32; i++)
+            if ((directTouchIds & (1 << i)) != 0)
+                AwlClient.input(id, TOUCH_CANCEL, i, 0, 0, 0, 0, 0);
+        directTouchIds = 0;
+        if (screenContact) ignoreScreenUntilDown = true;
+        screenContact = false;
+    }
+
+    private void setVirtualTouchpad(boolean on) {
+        if (virtualTouchpad == on) return;
+        cancelScreenInput();
+        endPadStream();
+        virtualTouchpad = on;
+        if (on && screenPad == null) {
+            screenPad = new Touchpad(this, new Touchpad.Output() {
+                public void onMotion(float dx, float dy) {
+                    virtualEnter();
+                    AwlClient.input(id, PTR_REL, 0, dx, dy, 0, 0, 0);
+                    if (captureMode == CAPTURE_LOCK) return;
+                    virtualX = limitRange(captureMode == CAPTURE_CONFINE ? confLoX() : 0,
+                            captureMode == CAPTURE_CONFINE ? confHiX() : Math.max(0, lastW - 1), virtualX + dx);
+                    virtualY = limitRange(captureMode == CAPTURE_CONFINE ? confLoY() : 0,
+                            captureMode == CAPTURE_CONFINE ? confHiY() : Math.max(0, lastH - 1), virtualY + dy);
+                    lastMouseX = virtualX; lastMouseY = virtualY;
+                    if (captureMode == CAPTURE_CONFINE) { confinex = virtualX; confiney = virtualY; }
+                    AwlClient.input(id, PTR_MOTION, 0, virtualX, virtualY, 0, 0, 0);
+                }
+                public void onScroll(int axis, float value) {
+                    virtualEnter(); virtualScroll = true;
+                    AwlClient.input(id, PTR_AXIS, 1, axis == 0 ? value : 0, axis == 1 ? value : 0, 0, 0, 0);
+                }
+                public void onButton(int button, boolean pressed) {
+                    virtualEnter();
+                    AwlClient.input(id, PTR_BUTTON, button, virtualX, virtualY, pressed ? 1 : 0, 0, 0);
+                }
+                public void onTouch(int action, int pointerId, float x, float y) {
+                    finishVirtualScroll();
+                    int type = action == Touchpad.TOUCH_DOWN ? TOUCH_DOWN : action == Touchpad.TOUCH_UP ? TOUCH_UP : TOUCH_MOTION;
+                    AwlClient.input(id, type, pointerId, x, y, 0, 0, 0);
+                }
+                public void onTouchFrame() { /* input bridge frames each contact */ }
+                public float cursorX() { virtualEnter(); return virtualX; }
+                public float cursorY() { virtualEnter(); return virtualY; }
+            }, true);
+        }
+        Log.i(TAG, "win " + id + ": virtual touchpad " + on);
+    }
+
+    private boolean screenTouch(MotionEvent ev) {
+        int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (screenContact) cancelScreenInput();
+            screenContact = true; ignoreScreenUntilDown = false;
+        }
+        if (ignoreScreenUntilDown || !screenContact) return true;
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) screenContact = false;
+        if (!virtualTouchpad) return false;
+        virtualEnter();
+        screenPad.setTapFilter(true, 0, Log.isLoggable("AnlandTouchpad", Log.DEBUG));
+        screenPad.setInputBounds(0, 0, lastW, lastH);
+        screenPad.setOutputSize(lastW, lastH);
+        MotionEvent local = MotionEvent.obtain(ev);
+        local.offsetLocation(-svOffset[0], -svOffset[1]);
+        try { screenPad.onTouch(local); } finally { local.recycle(); }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL ||
+                (action == MotionEvent.ACTION_POINTER_UP && ev.getPointerCount() == 2)) finishVirtualScroll();
+        return true;
+    }
+
     /* ---- Touchpad gestures (classified within the shared pointer stream) ----
      * System gesture classification (MotionEvent.getClassification), dispatched
      * BEFORE the virtual-mouse default so a classified gesture never falls
@@ -1600,6 +1708,7 @@ public class AwlWindowActivity extends Activity {
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
         if (id < 0) return super.dispatchTouchEvent(ev);   /* awaiting */
+        if (!isMouse(ev) && screenTouch(ev)) return true;
         if (isMouse(ev)) {
             int cls = ev.getClassification();
             if (cls == CLS_TWO_FINGER_SWIPE) {
@@ -1638,6 +1747,7 @@ public class AwlWindowActivity extends Activity {
             sendTouch(TOUCH_UP, ev, ev.getActionIndex());
             return true;
         case MotionEvent.ACTION_CANCEL:
+            directTouchIds = 0;
             for (int i = 0; i < ev.getPointerCount(); i++)
                 AwlClient.input(id, TOUCH_CANCEL, ev.getPointerId(i), 0, 0, 0, 0, 0);
             return true;
@@ -1647,6 +1757,9 @@ public class AwlWindowActivity extends Activity {
     }
 
     private void sendTouch(int type, MotionEvent ev, int idx) {
+        int bit = 1 << ev.getPointerId(idx);
+        if (type == TOUCH_DOWN) directTouchIds |= bit;
+        if (type == TOUCH_UP) directTouchIds &= ~bit;
         AwlClient.input(id, type, ev.getPointerId(idx),
                        getEvtRelX(ev, idx), getEvtRelY(ev, idx), 0, 0, 0);
     }

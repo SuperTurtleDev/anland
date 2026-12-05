@@ -1146,6 +1146,14 @@ static void capture_reopen_on_attach(uint64_t id) {
  * Activity to set/clear FLAG_KEEP_SCREEN_ON. Mirror updated FIRST, with or
  * without a live ctrl (an unattached window keeps the state so a later
  * attach re-pushes it — same shape as cb_pointer_lock). */
+static void cb_virt_touchpad(void*, uint64_t id) {
+    AIBinder *ctrl=ctrl_of(id);
+    if (!ctrl) return;
+    int32_t args[]={awl_virt_touchpad_enabled(id)};
+    ctrl_send_ints(ctrl, 13, args, 1);
+    AIBinder_decStrong(ctrl);
+}
+
 static void cb_idle_inhibit(void* user, uint64_t id, int on) {
     {
         std::lock_guard<std::mutex> lk(g_state_lock);
@@ -1246,6 +1254,7 @@ static awl_window_callbacks_t k_cbs = {
     .ime_state = cb_ime_state,
     .clipboard_text = cb_clipboard_text,
     .pointer_cursor = cb_pointer_cursor,
+    .virt_touchpad = cb_virt_touchpad,
     .idle_inhibit = cb_idle_inhibit,
 };
 
@@ -1797,6 +1806,7 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
         }
         ime_reopen_on_attach(id);            /* input state kept alive: enabled during detach → reopen */
         capture_reopen_on_attach(id);        /* constraint still active (persistent) → re-capture */
+        cb_virt_touchpad(nullptr, id);
         keep_on_reopen_on_attach(id);        /* idle inhibitor alive → re-set FLAG_KEEP_SCREEN_ON */
         awl_output_grow((uint32_t)w, (uint32_t)h);   /* X screen must cover the X window before it is resized to us */
         awl_window_resize(id, w, h);         /* Android fully owns sizing (initial + subsequent) */

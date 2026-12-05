@@ -401,6 +401,7 @@ int awl_server_start(int listen_fd, const awl_display_info_t* info,
     awl_xwayland_setup();     /* xwayland_shell_v1 (Xwayland rootless, #32) */
     awl_audio_setup();
     awl_camera_setup();
+    awl_virt_touchpad_setup();
     awl_idle_setup();         /* zwp_idle_inhibit_manager_v1 (keep-screen-on, C_KEEPON) */
     awl_icon_setup();         /* xdg_toplevel_icon_manager_v1 (per-window icons, C_ICON) */
     awl_esync_setup();        /* zwp_linux_explicit_synchronization_v1 (acquire/release fences) */

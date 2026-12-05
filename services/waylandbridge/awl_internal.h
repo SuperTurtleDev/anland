@@ -602,6 +602,8 @@ void awl_input_constr_remap(uint64_t root_id);
 void awl_idle_setup(void);
 void awl_audio_setup(void);
 void awl_camera_setup(void);
+void awl_virt_touchpad_setup(void);
+void awl_virt_touchpad_surface_gone(uint64_t root);
 bool awl_camera_buffer_valid(struct wl_resource *buffer);
 struct wl_event_loop *awl_client_loop(struct wl_client *client);
 uint64_t awl_idle_surface_gone(struct awl_surface* s);

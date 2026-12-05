@@ -74,6 +74,7 @@ native: check-tools
 	cp -f "$(BUILD)/out/libawlshm.so" "$(OUT)/"
 	cp -f "$(BUILD)/out/libawlaudio.so" "$(OUT)/"
 	cp -f "$(BUILD)/out/libawlcamtest.so" "$(OUT)/"
+	cp -f "$(BUILD)/out/libawlpadtest.so" "$(OUT)/"
 	ls -la "$(OUT)/waylandbridge" "$(OUT)/libawlshm.so"
 
 # ---------------- native with LOGD hot-path tracing (development) ----------------

@@ -108,6 +108,7 @@ typedef struct awl_window_callbacks {
      * transitions are reported. Invoked on the client's protocol dispatch
      * thread (set_cursor, surface death) or the input thread (leave/enter). */
     void (*pointer_cursor)(void* user, uint64_t id, int hidden);
+    void (*virt_touchpad)(void* user, uint64_t id);
 
     /* ---- Idle inhibitor (zwp_idle_inhibit_manager_v1, awl_idle.c) ----
      * Aggregate inhibitor state of the window flipped (first inhibitor
@@ -395,6 +396,7 @@ int  awl_surface_get_layers(uint64_t root_id, awl_layer_info_t* out, int max);
  * coordinates, same basis as the layer stack), w,h = cursor surface logical
  * size. 0 = nothing to draw (no cursor set, set_cursor(NULL) = invisible
  * pointer, or the pointer is in another window). */
+int awl_virt_touchpad_enabled(uint64_t root_id);
 int  awl_pointer_cursor_layer(uint64_t root_id, awl_layer_info_t* out);
 
 /* Root view transform snapshot for the render thread: xdg geometry origin
