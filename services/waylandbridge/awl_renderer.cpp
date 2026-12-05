@@ -1,4 +1,4 @@
-/* awl_renderer.cpp — per-window GPU compositor (GL path, sc_enabled=0)
+/* awl_renderer.cpp — per-window GPU compositor
  *
  * Frame sources, per layer:
  *   dmabuf  the layer's buffer queue (awl_bufferqueue.h: dma-buf fd +
@@ -24,8 +24,7 @@
  *
  * All rendering happens on the window's dedicated render thread
  * (render_thread_loop). EGL display / program / imports / fences are the
- * shared awl_gl module (the SurfaceControl backend's EGL-mode layers use the
- * same code — both backends must sample a client buffer identically). */
+ * awl_gl module, shared by all window render threads. */
 #include "awl_renderer.hpp"
 #include "awl_ahb.hpp"
 #include "awl_gl.hpp"
@@ -309,7 +308,7 @@ static void render_frame(wl_window* w) {
     glViewport(0, 0, vw, vh);
     glClearColor(0, 0, 0, 1);   /* letterbox bars for fit/center modes */
     glClear(GL_COLOR_BUFFER_BIT);
-    awl_gl_quad_begin(&w->quad, (float)vw, (float)vh, 1.0f);
+    awl_gl_quad_begin(&w->quad, (float)vw, (float)vh);
 
     /* Per-layer dmabuf source: resolve the queue (own reference — a layer
      * dying mid-frame cannot free it), lock → drain superseded frames back
@@ -552,5 +551,5 @@ void awl_renderer_shutdown(void) {
         ANativeWindow_release(w->nw);
         delete w;
     }
-    /* the EGL display is shared with the SC backend (awl_gl) — it lives with the process */
+    /* the EGL display is shared by all windows (awl_gl) — it lives with the process */
 }

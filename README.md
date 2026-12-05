@@ -4,7 +4,7 @@
 
 Anland runs the graphical Linux apps of a container on a **rooted Android** device and shows each of them as a **native Android window** — its own entry in the app switcher, its own Surface, its own soft-keyboard focus. There is no virtual screen and no mirroring: every app gets a real window, and Android's own compositor keeps drawing the screen.
 
-It ships as a SukiSU/KernelSU module (`anland-awl`): a root daemon, a host APK, the session inside the container, and an audio bridge. The companion launcher [anland-shell](https://github.com/SuperTurtleDev/anland-shell) manages the containers and starts the apps.
+It ships as a SukiSU/KernelSU module (`anland-awl`): a root daemon, a host APK, and the session inside the container. The companion launcher [anland-shell](https://github.com/SuperTurtleDev/anland-shell) manages the containers and starts the apps.
 
 > [!IMPORTANT]
 > **Branch status.** `main` is the active development branch — the refactored 6.x
@@ -42,7 +42,6 @@ What that design buys you:
 - **Linux windows are first-class Android windows.** They appear in the app switcher, split-screen and behave like ordinary app windows — each with its own focus and its own IME state, candidates following the cursor.
 - **Hidden windows park their clients.** With no Android surface attached, the daemon stops draining that window's buffers, so a minimized Linux app neither spins nor burns GPU frames.
 - **Foreground apps are scheduled like foreground apps.** While a window is attached, its client's whole process tree is moved into Android's top-app cgroups — the Linux app in front of you is scheduled like any foreground Android app, not like a background daemon.
-- **Sound included.** A PulseAudio bridge plays the container's audio through Android's own audio stack.
 - **X11 apps included.** The in-container session runs a patched rootless Xwayland, so X11 apps show up as windows the same way Wayland apps do.
 - **Real-device fixes the stock stack lacks.** A bubblewrap that survives KernelSU+SuSFS fake mount ids, and an Xwayland that does accelerated GL on Adreno GPUs (kgsl/turnip) — see `patches/`.
 - **Any Android app can join in.** The `libawl` client library lets a third-party app connect over binder and host its own Wayland windows, scoped to that app's uid.
@@ -59,13 +58,11 @@ flowchart LR
         D["waylandbridge root daemon<br/>Wayland protocol + GPU"]
         H["host APK<br/>one Activity per window"]
         SF["SurfaceFlinger"]
-        P["PulseAudio bridge"]
     end
     APP --> SESS
     SESS -- "wayland socket" --> D
     D -- "binder: attach / control / input" --> H
     H -- "per-window Surfaces" --> SF
-    APP -- "pulse socket" --> P
 ```
 
 The pieces:
@@ -74,31 +71,24 @@ The pieces:
 - **Host APK (`com.anlandnext`)** — spawns one Activity per window, feeds it input, and provides the window list and settings UI.
 - **`libawl`** — the client library (AAR) that third-party apps embed to host their own windows.
 - **anlandx** — the session inside the container: links the daemon's socket, runs rootless Xwayland with a small X window manager, and publishes the app environment.
-- **pulse** — PulseAudio for Android (OpenSL ES / AAudio sinks) so container apps have sound.
 - **module** — the SukiSU/KernelSU packaging: boot service, SELinux domain, contexts generated at flash time from the device's live system files.
 
-## Rendering backends: SC and EGL
+## Rendering backend: EGL
 
-The daemon composites each window through one of two backends, selected by
-`sc_enabled` in the daemon config (`/data/adb/modules/anland-awl/config.json`,
-default `1`; applied when a window attaches):
+The daemon uses a per-window GL renderer. It composites the window's Wayland
+layers into one buffer and presents it to the Android Surface through
+`eglSwapBuffers`. DMA buffers are imported as textures through AHardwareBuffer /
+EGLImage; wl_shm content is uploaded by damage region.
 
-- **SC (SurfaceControl) — efficient, low overhead, scanout direct.** Every
-  wayland layer becomes a SurfaceControl sibling and SurfaceFlinger/HWC does the
-  compositing — the daemon composites nothing, and a client's dma-buf can be
-  scanned out zero-copy on an HWC plane. The trade-off: surface *movement*
-  responds more slowly, since positions land through SF transactions. Best for
-  content whose surfaces mostly sit still — games.
-- **EGL (GL renderer) — smooth movement, higher GPU usage.** A per-window GPU
-  compositor samples every layer into one buffer and presents it through
-  eglSwapBuffers. Surface movement is smooth, at the price of a GPU composite
-  every frame. Best for scrolling content — web browsing.
+Audio is configured separately; no audio server is bundled. After upgrading,
+rerun the container setup script to remove the old managed audio redirect.
+User audio settings are preserved.
 
 ## Requirements
 
 - A rooted arm64 device (SukiSU or KernelSU)
 - A Droidspaces Linux container
-- The host APK installed — windows attach through it, and audio requires it
+- The host APK installed — windows attach through it
 
 ## Install
 
@@ -130,4 +120,4 @@ CI builds every push/PR and uploads the artifacts.
 
 ## License
 
-GPL-3.0. Bundled third-party components (libwayland, PulseAudio, bubblewrap, Xwayland, …) keep their own licenses.
+GPL-3.0. Bundled third-party components (libwayland, bubblewrap, Xwayland, …) keep their own licenses.

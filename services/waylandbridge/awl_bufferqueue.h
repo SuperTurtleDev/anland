@@ -4,8 +4,7 @@
  *
  * Pure Linux (dma-buf fd + sync_file fd + plain integers): no libwayland, no
  * Android objects — the logic layer feeds it, the adaptation layer drains it,
- * neither side sees the other's types. This is the seam a hardware-composer
- * backend plugs into later (it consumes the same elements).
+ * neither side sees the other's types.
  *
  * Model (mailbox + per-element references):
  *   push    lock-free, any thread. Fails when the ring is full (the caller
@@ -106,21 +105,8 @@ int awl_bufferqueue_drain(struct awl_bufferqueue* q);
  * poll immediately; only a real wait error gives up). NULL = empty. The
  * returned element is referenced: pair with awl_bufferqueue_put. */
 struct awl_bq_buffer* awl_bufferqueue_gethead(struct awl_bufferqueue* q, int timeout_ms);
-/* Caller holds the lock. gethead without the wait: NULL when the ring is
- * empty OR the head's acquire fence has not signaled yet — the consumer keeps
- * presenting what it already holds and re-checks at its own cadence. For a
- * consumer that serves every window from one thread (the SurfaceControl
- * compositor's vsync loop) a blocking head would stall every other window's
- * frames behind one client's GPU. Referenced like gethead: pair with put. */
-struct awl_bq_buffer* awl_bufferqueue_tryhead(struct awl_bufferqueue* q);
 /* Any thread, no lock. fence_fd is dup'd/merged (caller keeps its fd). */
 void awl_bufferqueue_put(struct awl_bq_buffer* e, int fence_fd);
-/* Caller holds the lock, after drain. Readiness fd (own dup, CLOEXEC) of the
- * oldest incomplete frame — the head tryhead refused, or the frame behind a
- * complete head — for a consumer that wants to be woken when a frame it
- * could not latch becomes latchable (poll POLLIN; POLLERR/HUP = dead fence,
- * treat as signaled). -1 = every published frame is complete. */
-int awl_bufferqueue_incomplete_fd(struct awl_bufferqueue* q);
 /* Caller holds the lock, after drain. No-op when nothing incomplete is
  * pending or a watch is already registered. */
 void awl_bufferqueue_arm(struct awl_bufferqueue* q);
@@ -131,13 +117,6 @@ void awl_bufferqueue_flush(struct awl_bufferqueue* q);
 /* Lock-free snapshots (any thread; advisory). */
 int awl_bufferqueue_count(struct awl_bufferqueue* q);     /* elements incl. head */
 int awl_bufferqueue_pending(struct awl_bufferqueue* q);   /* elements behind the head */
-/* Frames drain has popped without their ever being the presented head,
- * monotonic since creation (wraps). A consumer diffing it per frame sees
- * how many frames the client discarded in the interval: 0 = the client is
- * paced to the consumer (frame callbacks / FIFO), ≥1 sustained = it runs
- * ahead (mailbox / immediate) — a pacing hint, never a correctness input. */
-unsigned awl_bufferqueue_superseded(struct awl_bufferqueue* q);
-
 /* ---- sync helpers (Linux dma-buf / sync_file ioctls; no Android) ----
  * fence_signaled: 1 = signaled (or fd < 0), 0 = pending, <0 = error.
  * fence_wait:     0 = signaled, 1 = timeout, <0 = error.

@@ -1,12 +1,4 @@
-/* awl_gl.hpp — process-wide EGL/GLES glue shared by the two composition
- * backends: the GL compositor (awl_renderer.cpp, one window surface + context
- * per window) and the SurfaceControl backend's EGL-mode layers (awl_sc.cpp,
- * one offscreen context on its vsync thread blitting into platform-allocated
- * buffers). One EGLDisplay, one config, one set of extension entry points,
- * one layer-quad program and one AHardwareBuffer → texture import path — the
- * two backends must sample a client buffer identically (channel order,
- * transform matrix, pixel-grid snap of the dst), so the code is shared, not
- * mirrored. */
+/* awl_gl.hpp — process-wide EGL/GLES helpers for the per-window GL renderer. */
 #ifndef AWL_GL_HPP
 #define AWL_GL_HPP
 
@@ -22,7 +14,7 @@ struct awl_ahb_slot;
 /* ---- display ----
  * Idempotent, thread-safe; a failure is retried by the next call (no
  * call_once: a transient failure there would lock rendering up forever).
- * Config: ES3, RGB888, window + pbuffer capable. */
+ * Config: ES3, RGB888, window capable. */
 bool awl_gl_init(void);
 EGLDisplay awl_gl_display(void);
 EGLConfig awl_gl_config(void);
@@ -30,27 +22,19 @@ bool awl_gl_has_native_fence(void);   /* EGL_ANDROID_native_fence_sync */
 
 /* ES3 context (nothing shared between contexts). EGL_NO_CONTEXT = failed. */
 EGLContext awl_gl_create_context(void);
-/* Bind `ctx` to the calling thread without a window: surfaceless when
- * EGL_KHR_surfaceless_context is exposed, else on a 1x1 pbuffer returned in
- * *pbuf (EGL_NO_SURFACE when surfaceless; the caller destroys it after
- * unbinding). */
-bool awl_gl_make_current_offscreen(EGLContext ctx, EGLSurface* pbuf);
-
 /* ---- layer quad ----
  * One textured quad per layer: dst rect in view pixels (Y down), sample
  * sub-rect (viewport source, normalized), wl_surface.set_buffer_transform
- * as a uv matrix. u_flip = +1 renders into a window surface (GL's origin is
- * the window's bottom-left, so Y is mirrored to keep "Y down"), −1 into an
- * FBO whose texture is handed to SurfaceFlinger (row 0 = top). */
+ * as a uv matrix. Y is mirrored for the window surface's bottom-left GL origin. */
 struct awl_gl_quad {
     GLuint program = 0, vbo = 0;
     GLint a_pos = -1, u_view = -1, u_dst = -1, u_uv = -1, u_xform = -1,
-          u_flip = -1, u_tex = -1;
+          u_tex = -1;
 };
 bool awl_gl_quad_create(awl_gl_quad* q);   /* on the current context */
 void awl_gl_quad_destroy(awl_gl_quad* q);
 /* Bind program + vbo + texture unit 0, set the per-target constants. */
-void awl_gl_quad_begin(const awl_gl_quad* q, float view_w, float view_h, float flip);
+void awl_gl_quad_begin(const awl_gl_quad* q, float view_w, float view_h);
 /* Draw `tex` into dst = {x, y, w, h} (view px) sampling uv = {u0, v0, su, sv}
  * through wl transform 0..7. Blend state is the caller's. */
 void awl_gl_quad_draw(const awl_gl_quad* q, GLuint tex, const float dst[4],

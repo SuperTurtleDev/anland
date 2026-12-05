@@ -8,7 +8,7 @@ LGPL-2.0-or-later (COPYING). `config.h` is ours (meson would generate it).
 In the anland repo this directory is `patchs/bubblewrap/`; `make anlandx`
 copies the pristine submodule (`third_party/bubblewrap`, pinned at v0.11.1)
 and applies `anland-mountinfo-index.patch` to the staged copy before tarring
-— the submodule itself is never modified (same scheme as `pulse/termux/`).
+— the submodule itself is never modified.
 
 ## The bug it works around
 

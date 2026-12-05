@@ -70,7 +70,7 @@ struct awl_bq_slot {
  *   line 0   refs/timeouts/armed/release/ctx — refs is the only hot word
  *            (true refcount traffic: +1 per push, -1 per retire), isolated
  *            with read-only-after-init words so it stays OFF the mutex line
- *   line 1   lock + head + superseded — the drain path under the mutex
+ *   line 1   lock + head — the drain path under the mutex
  *            (head is written only under the lock)
  *   line 2   tail — producer-only: push never takes the mutex, so its CAS
  *            must not touch a line the consumer dirties
@@ -91,8 +91,7 @@ struct awl_bufferqueue {
     /* --- line 1: consumer controls (head only written under lock) --- */
     pthread_mutex_t lock;          /* head lock */
     atomic_uint head;              /* consumer-owned (advanced under lock) */
-    atomic_int superseded;         /* frames drain popped unshown, monotonic (consumer pacing hint) */
-    char _pad_line1[64 - sizeof(pthread_mutex_t) - sizeof(atomic_uint) - sizeof(atomic_int)];
+    char _pad_line1[64 - sizeof(pthread_mutex_t) - sizeof(atomic_uint)];
     /* --- line 2: producer controls --- */
     atomic_uint tail;              /* producer CAS */
     char _pad_line2[64 - sizeof(atomic_uint)];
@@ -316,7 +315,6 @@ struct awl_bufferqueue* awl_bufferqueue_create(awl_bq_release_fn fn, void* ctx) 
     atomic_init(&q->head, 0);
     atomic_init(&q->tail, 0);
     atomic_init(&q->armed, 0);
-    atomic_init(&q->superseded, 0);
     for (unsigned i = 0; i < AWL_BQ_CAP; i++) atomic_init(&q->slots[i].ready, 0);
     return q;
 }
@@ -384,12 +382,7 @@ int awl_bufferqueue_drain(struct awl_bufferqueue* q) {
         pop_head(q);
         n++;
     }
-    if (n) atomic_fetch_add_explicit(&q->superseded, (unsigned)n, memory_order_relaxed);
     return n;
-}
-
-unsigned awl_bufferqueue_superseded(struct awl_bufferqueue* q) {
-    return atomic_load_explicit(&q->superseded, memory_order_relaxed);
 }
 
 struct awl_bq_buffer* awl_bufferqueue_gethead(struct awl_bufferqueue* q, int timeout_ms) {
@@ -417,15 +410,6 @@ struct awl_bq_buffer* awl_bufferqueue_gethead(struct awl_bufferqueue* q, int tim
     return &e->pub;
 }
 
-struct awl_bq_buffer* awl_bufferqueue_tryhead(struct awl_bufferqueue* q) {
-    if (visible(q) == 0) return NULL;
-    unsigned h = atomic_load_explicit(&q->head, memory_order_relaxed);
-    struct awl_bq_elem* e = at(q, h);
-    if (!elem_ready(&e->pub)) return NULL;   /* writer still busy: nothing to present yet */
-    atomic_fetch_add_explicit(&e->refs, 1, memory_order_relaxed);   /* consumer's reference */
-    return &e->pub;
-}
-
 void awl_bufferqueue_put(struct awl_bq_buffer* pub, int fence_fd) {
     if (!pub) return;
     struct awl_bq_elem* e = (struct awl_bq_elem*)pub;   /* pub is the first member */
@@ -444,18 +428,6 @@ void awl_bufferqueue_put(struct awl_bq_buffer* pub, int fence_fd) {
         }
     }
     elem_unref(e);
-}
-
-int awl_bufferqueue_incomplete_fd(struct awl_bufferqueue* q) {
-    unsigned n = visible(q);
-    unsigned h = atomic_load_explicit(&q->head, memory_order_relaxed);
-    for (unsigned i = 0; i < n; i++) {   /* FIFO completion: the first incomplete gates the rest */
-        const struct awl_bq_buffer* e = &at(q, h + i)->pub;
-        if (elem_ready(e)) continue;
-        int src = e->acquire_fd >= 0 ? e->acquire_fd : e->dmabuf_fd;
-        return fcntl(src, F_DUPFD_CLOEXEC, 0);
-    }
-    return -1;
 }
 
 void awl_bufferqueue_arm(struct awl_bufferqueue* q) {

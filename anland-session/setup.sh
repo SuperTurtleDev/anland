@@ -36,10 +36,6 @@
 #                                         (xserver/ANLAND-SOURCE); skip with
 #                                         ANLAND_XWAYLAND=0.
 #   ~/.config/systemd/user/anland-session.service enabled + started
-#   ~/.config/pulse/client.conf           default-server = the anland host
-#                                         PulseAudio (module pulse/), so this
-#                                         user's libpulse apps play through
-#                                         Android; autospawn off
 # While running, ~/.anlandx holds the display, e.g. ":5"
 #   → export DISPLAY=$(cat ~/.anlandx)
 # and ~/.anlandx-env the app environment (XDG_RUNTIME_DIR=/run/user/<uid>,
@@ -52,8 +48,6 @@ cd "$(dirname "$(readlink -f "$0")")"
 BIN=$HOME/.local/bin
 UNIT_DIR=$HOME/.config/systemd/user
 PULSE_CLIENT_CONF=$HOME/.config/pulse/client.conf
-# host PulseAudio socket, container view (runtime dir convention /run/anland)
-PULSE_SOCK=${ANLAND_RUNTIME_DIR:-/run/anland}/pulse.sock
 # user bus reachable even from `su -` / droidspaces run (no PAM session env)
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
@@ -63,11 +57,25 @@ if [ "$(id -u)" = 0 ]; then
     exit 1
 fi
 
-# our lines in ~/.config/pulse/client.conf are tagged so install is idempotent and uninstall exact
-# (returns 0 when the file does not exist — set -e would abort the install otherwise)
+# Remove only the legacy audio redirect written by anland. Leave user audio
+# settings alone; this release no longer provides an audio server.
 strip_pulse_conf() {
     [ -f "$PULSE_CLIENT_CONF" ] || return 0
-    sed -i '/^# anland:/d;/^default-server = .*pulse\.sock$/d;/^autospawn = no # anland$/d' "$PULSE_CLIENT_CONF"
+    sed -i '/^# anland: sound goes to the Android host.s PulseAudio (module pulse\/, anonymous auth)$/ {
+        N
+        N
+        /\ndefault-server = unix:.*\/pulse\.sock\nautospawn = no # anland$/d
+    }' "$PULSE_CLIENT_CONF"
+}
+# The old session also published its redirect in the systemd user manager.
+# Clear only anland's socket, preserving independently configured servers.
+clear_legacy_audio() {
+    strip_pulse_conf
+    local server
+    server=$(systemctl --user show-environment 2>/dev/null | sed -n 's/^PULSE_SERVER=//p') || true
+    if [ "$server" = "unix:${ANLAND_RUNTIME_DIR:-/run/anland}/pulse.sock" ]; then
+        systemctl --user unset-environment PULSE_SERVER || true
+    fi
 }
 
 # is ~/.local/bin/bwrap one of ours? (never touch a user's own binary)
@@ -93,7 +101,7 @@ if [ "${1:-}" = "--uninstall" ]; then
         echo "xwayland: removed $BIN/Xwayland (anland build)"
     fi
     systemctl --user daemon-reload
-    strip_pulse_conf
+    clear_legacy_audio
     echo "anland session removed"
     exit 0
 fi
@@ -172,22 +180,8 @@ rm -f "$UNIT_DIR/anlandx.service" "$BIN/anlandx-start"
 
 systemctl --user daemon-reload
 systemctl --user enable anland-session.service
+clear_legacy_audio
 systemctl --user restart anland-session.service   # (re)start so an upgraded unit/script/binary takes effect now
-
-# sound: this user's libpulse clients (browsers, players, wine…) → the host
-# PulseAudio over the runtime-dir socket instead of the container's own server
-mkdir -p "$(dirname "$PULSE_CLIENT_CONF")"
-strip_pulse_conf
-cat >> "$PULSE_CLIENT_CONF" <<EOF
-# anland: sound goes to the Android host's PulseAudio (module pulse/, anonymous auth)
-default-server = unix:$PULSE_SOCK
-autospawn = no # anland
-EOF
-if [ -S "$PULSE_SOCK" ]; then
-    echo "pulse: client.conf → unix:$PULSE_SOCK (socket present)"
-else
-    echo "pulse: client.conf → unix:$PULSE_SOCK (socket NOT present yet — host daemon module without pulse/, or not started)"
-fi
 
 # keep the user manager (and with it this service) alive without an open
 # login session; needs root — best effort, the hint is the fallback

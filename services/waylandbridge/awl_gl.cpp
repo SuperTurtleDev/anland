@@ -18,7 +18,6 @@ static struct {
     EGLDisplay display = EGL_NO_DISPLAY;
     EGLConfig config = 0;
     bool inited = false;
-    bool surfaceless = false;   /* EGL_KHR_surfaceless_context */
     bool native_fence = false;  /* EGL_ANDROID_native_fence_sync */
     bool wait_sync = false;     /* EGL_KHR_wait_sync */
     PFNEGLCREATEIMAGEKHRPROC eglCreateImageKHR = nullptr;
@@ -75,13 +74,12 @@ bool awl_gl_init(void) {
         g.eglWaitSyncKHR = (PFNEGLWAITSYNCKHRPROC)eglGetProcAddress("eglWaitSyncKHR");
         g.wait_sync = g.eglWaitSyncKHR != nullptr;
     }
-    g.surfaceless = exts && strstr(exts, "EGL_KHR_surfaceless_context");
-    LOGI("EGL native fence sync: %s, wait_sync: %s, surfaceless: %s",
+    LOGI("EGL native fence sync: %s, wait_sync: %s",
          g.native_fence ? "yes" : "NO — immediate releases",
-         g.wait_sync ? "yes" : "no (CPU waits)", g.surfaceless ? "yes" : "no (pbuffer)");
+         g.wait_sync ? "yes" : "no (CPU waits)");
 
     EGLint cfg_attr[] = {
-        EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
         EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 0,
         EGL_NONE,
@@ -107,26 +105,6 @@ EGLContext awl_gl_create_context(void) {
     return c;
 }
 
-bool awl_gl_make_current_offscreen(EGLContext ctx, EGLSurface* pbuf) {
-    *pbuf = EGL_NO_SURFACE;
-    if (g.surfaceless &&
-        eglMakeCurrent(g.display, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx))
-        return true;
-    const EGLint attr[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
-    EGLSurface s = eglCreatePbufferSurface(g.display, g.config, attr);
-    if (s == EGL_NO_SURFACE) {
-        LOGE("eglCreatePbufferSurface: 0x%x", eglGetError());
-        return false;
-    }
-    if (!eglMakeCurrent(g.display, s, s, ctx)) {
-        LOGE("eglMakeCurrent(pbuffer): 0x%x", eglGetError());
-        eglDestroySurface(g.display, s);
-        return false;
-    }
-    *pbuf = s;
-    return true;
-}
-
 /* ---------------- layer quad ---------------- */
 
 static const char* k_vert_src =
@@ -136,13 +114,12 @@ static const char* k_vert_src =
     "uniform vec4 u_dst;    /* dst rect px: x,y=top-left w,h=size (Y down) */\n"
     "uniform vec4 u_uv;     /* sample region transform: uv = u_uv.xy + uv*u_uv.zw (#31 source) */\n"
     "uniform mat3 u_xform;  /* display uv q -> buffer uv (wl_surface.set_buffer_transform) */\n"
-    "uniform float u_flip;  /* +1 window surface (GL origin bottom-left), -1 FBO texture (row 0 = top) */\n"
     "out vec2 uv;\n"
     "void main() {\n"
     "  vec2 px = vec2(u_dst.x + (pos.x * 0.5 + 0.5) * u_dst.z,\n"
     "                 u_dst.y + (0.5 - pos.y * 0.5) * u_dst.w);\n"
     "  gl_Position = vec4(px.x / u_view.x * 2.0 - 1.0,\n"
-    "                     u_flip * (1.0 - px.y / u_view.y * 2.0), 0.0, 1.0);\n"
+    "                     1.0 - px.y / u_view.y * 2.0, 0.0, 1.0);\n"
     "  vec2 q = vec2(pos.x * 0.5 + 0.5, 0.5 - pos.y * 0.5);\n"
     "  uv = u_uv.xy + (u_xform * vec3(q, 1.0)).xy * u_uv.zw;\n"
     "}\n";
@@ -213,7 +190,6 @@ bool awl_gl_quad_create(awl_gl_quad* q) {
     q->u_dst = glGetUniformLocation(q->program, "u_dst");
     q->u_uv = glGetUniformLocation(q->program, "u_uv");
     q->u_xform = glGetUniformLocation(q->program, "u_xform");
-    q->u_flip = glGetUniformLocation(q->program, "u_flip");
     q->u_tex = glGetUniformLocation(q->program, "tex");
 
     static const float quad[] = {
@@ -232,13 +208,12 @@ void awl_gl_quad_destroy(awl_gl_quad* q) {
     *q = awl_gl_quad();
 }
 
-void awl_gl_quad_begin(const awl_gl_quad* q, float view_w, float view_h, float flip) {
+void awl_gl_quad_begin(const awl_gl_quad* q, float view_w, float view_h) {
     glUseProgram(q->program);
     glBindBuffer(GL_ARRAY_BUFFER, q->vbo);
     glEnableVertexAttribArray((GLuint)q->a_pos);
     glVertexAttribPointer((GLuint)q->a_pos, 2, GL_FLOAT, GL_FALSE, 0, 0);
     glUniform2f(q->u_view, view_w, view_h);
-    glUniform1f(q->u_flip, flip);
     glUniform1i(q->u_tex, 0);
     glActiveTexture(GL_TEXTURE0);
 }

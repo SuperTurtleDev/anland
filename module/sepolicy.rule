@@ -18,8 +18,7 @@ type awl_daemon_exec exec_type
 permissive awl_daemon
 # service.sh（ksu 域）exec 模块二进制 → 自动迁移
 type_transition ksu awl_daemon_exec process awl_daemon
-# service.sh controls the daemon and timeout may terminate its awl_daemon
-# children (pulseaudio and the relabelled pactl health probe).
+# service.sh controls the daemon.
 allow ksu awl_daemon process { transition noatsecure rlimitinh siginh signal sigkill }
 allow ksu awl_daemon process2 nosuid_transition
 allow ksu awl_daemon_exec file { execute getattr map open read relabelfrom relabelto }
@@ -49,35 +48,11 @@ allow untrusted_app_29 awl_daemon unix_stream_socket { read write }
 allow untrusted_app awl_daemon unix_stream_socket { read write }
 allow awl_daemon untrusted_app_29 unix_stream_socket { read write getopt }
 allow awl_daemon untrusted_app unix_stream_socket { read write getopt }
-# PulseAudio（module pulse/，service.sh 以 awl_daemon 域拉起）→ AudioFlinger/AudioPolicy
-# （OpenSL ES / AAudio 走 audioserver binder + 共享内存 fd）
-allow awl_daemon audioserver_service service_manager find
-allow awl_daemon mediametrics_service service_manager find
-allow awl_daemon audioserver binder { call transfer }
-allow audioserver awl_daemon binder { call transfer }
-allow audioserver awl_daemon fd use
-allow awl_daemon audioserver fd use
-# 音频栈反向访问 pulseaudio 进程（/proc/<pid>/cmdline 等）：
-# OPlus audioserver 的 AudioBoost 在 createTrack 路径里 search/getattr 客户端
-# /proc/<pid> 与 /proc/<pid>/task，system_server 的 SchedulingPolicyService 也要
-# 看 /proc/<tid> 并调整调度。这些拒绝部分被 dontaudit（dmesg 只有部分 AVC），
-# 表现为 createTrack INVALID_OPERATION（FAILED_TRANSACTION）/ thread does not exist。
-# 源域是 enforcing 的，permissive awl_daemon 救不了这里。
-allow audioserver awl_daemon dir { search getattr }
-allow audioserver awl_daemon file { open read getattr }
-allow audioserver awl_daemon lnk_file { read }
-allow audioserver awl_daemon process { getattr getsched setsched }
-allow system_server awl_daemon dir { search getattr }
-allow system_server awl_daemon file { open read getattr }
-allow system_server awl_daemon lnk_file { read }
-allow system_server awl_daemon process { getattr getsched setsched }
-allow system_server awl_daemon binder { call transfer }
-allow system_server awl_daemon fd use
-# ---- 运行时 socket 收紧：wayland-0 / pulse.sock 仅容器（droidspacesd 域）可连 ----
-# 原先两个 socket 落在 shell_data_file 且 DAC 0666/0777（容器进程 uid 与属主不同，
-# DAC 必须开放），任何 app 都能连（wayland 协议全开 / pulse 匿名 auth）。改为专用
+# ---- 运行时 socket 收紧：wayland-0 仅容器（droidspacesd 域）可连 ----
+# 原先 socket 落在 shell_data_file 且 DAC 0666/0777（容器进程 uid 与属主不同，
+# DAC 必须开放），任何 app 都能连（wayland 协议全开）。改为专用
 # 类型、创建即打标：只授予 droidspacesd 连接；Android app 按架构走 binder T_CONNECT，
-# 不碰 unix socket。daemon/pulse 重建 socket 时生效（service.sh 开机先 rm 再建）。
+# 不碰 unix socket。daemon 重建 socket 时生效（service.sh 开机先 rm 再建）。
 type awl_runtime_sock sock_file
 type_transition awl_daemon shell_data_file sock_file awl_runtime_sock
 # 新类型的文件落在 /data 分区需要 associate（源是文件类型，域 permissive 管不到）
@@ -85,9 +60,6 @@ allow awl_runtime_sock labeledfs filesystem associate
 allow awl_daemon awl_runtime_sock sock_file { create unlink setattr read write getattr open }
 allow droidspacesd awl_runtime_sock sock_file { open read write getattr setattr }
 allow droidspacesd awl_daemon unix_stream_socket connectto
-# service.sh relabels its pactl health probe as awl_daemon_exec; it therefore
-# connects to the PulseAudio server from the same domain.
-allow awl_daemon awl_daemon unix_stream_socket connectto
 # ksu 域只需清理（service.sh 的 rm -f），不给连接
 allow ksu awl_runtime_sock sock_file unlink
 # am start 子进程（留在本域）→ ActivityManager
@@ -131,14 +103,6 @@ allow awl_daemon binder_device chr_file { read write open getattr ioctl map }
 allow surfaceflinger awl_daemon fd use
 allow system_server awl_daemon fd use
 allow hal_graphics_composer_default awl_daemon fd use
-# ---- SC/HWC 合成路径：daemon 直接对 SurfaceFlinger 的 binder 事务 ----
-# （ASurfaceControl_createFromWindow / ASurfaceTransaction_apply / AChoreographer
-# 的 DisplayEventConnection——vsync 事件通道）。servicemanager 的 find 是
-# 用户态 AVC：permissive awl_daemon 救不了缺失的 allow（同上 audioserver 教训，
-# 表现即 waitForService null / createDisplayEventConnection FAILED_TRANSACTION）。
-allow awl_daemon surfaceflinger_service service_manager find
-allow awl_daemon surfaceflinger binder { call transfer }
-allow surfaceflinger awl_daemon binder { call transfer }
 # 客户端/调试域 ↔ daemon（Chrome 在 droidspacesd 域里，其 dmabuf 由 daemon 导入）
 allow droidspacesd awl_daemon fd use
 allow awl_daemon droidspacesd fd use

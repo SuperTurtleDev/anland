@@ -1,6 +1,5 @@
 /* awl_ahb.cpp — dmabuf → registered AHardwareBuffer (forging) + the generic
- * per-layer slot cache. Extracted verbatim from awl_renderer.cpp (the GL
- * renderer and the SurfaceControl compositor share the scheme).
+ * per-layer slot cache for the GL renderer.
  *
  * Donor-blob supplies metadata (device-verified scheme, see memory
  * snapalloc-ahb-construction):
@@ -39,57 +38,11 @@
 #include <string.h>
 #include <stdlib.h>
 
-#include <map>
 #include <mutex>
 #include <atomic>
 
 #define AWL_TAG "anland-rd"
 #include "awl_log.h"   /* LOGI/LOGE/LOGD (LOGD compiled out unless AWL_LOG_DEBUG) */
-
-/* ---------------- platform stride oracle ----------------
- * gralloc's row pitch for a linear BGRA_8888 buffer of a given width under
- * the donor usage — measured, never modeled: on the OPD2513 (Adreno 840)
- * the rule pads pitches that land on 2 KiB multiples by 1 KiB (512→768,
- * 1024→1280, 1536→1792, 2048→2304, 3072→3328 px) but leaves 4096 alone —
- * an opaque libadreno_utils table. Probe = one 64-row allocation per width
- * (the pitch does not depend on the height: 64 vs 1808 rows measured equal),
- * released immediately; results cached for the daemon's lifetime. */
-static std::mutex g_stride_lock;
-static std::map<uint32_t, uint32_t> g_stride_cache;   /* width px → pitch px (0 = probe failed) */
-
-uint32_t awl_ahb_platform_stride_px(uint32_t width_px) {
-    if (!width_px) return 0;
-    std::lock_guard<std::mutex> lk(g_stride_lock);
-    auto it = g_stride_cache.find(width_px);
-    if (it != g_stride_cache.end()) return it->second;
-    AHardwareBuffer_Desc d = {};
-    d.width = width_px;
-    d.height = 64;
-    d.layers = 1;
-    d.format = AWL_HAL_BGRA_8888;
-    d.usage = AWL_AHB_DONOR_USAGE;
-    AHardwareBuffer* b = nullptr;
-    uint32_t stride = 0;
-    if (AHardwareBuffer_allocate(&d, &b) == 0 && b) {
-        AHardwareBuffer_Desc got;
-        AHardwareBuffer_describe(b, &got);
-        stride = got.stride;
-        AHardwareBuffer_release(b);
-    } else {
-        LOGE("stride oracle: probe allocation %ux64 failed — no scan-out verdict for this pitch",
-             width_px);
-    }
-    g_stride_cache[width_px] = stride;
-    LOGD("stride oracle: width %u px → pitch %u px", width_px, stride);
-    return stride;
-}
-
-bool awl_ahb_hwc_scanout_ok(const struct awl_bq_buffer* b) {
-    if (!b || b->stride % 4 != 0) return false;
-    uint32_t spx = b->stride / 4;
-    uint32_t want = awl_ahb_platform_stride_px(spx);
-    return want == 0 /* oracle unavailable: no verdict, keep the HWC path */ || want == spx;
-}
 
 /* Official VNDK API (vndk/hardware_buffer.h); no header in the NDK sysroot,
  * symbol exported by libnativewindow.so (already linked via CMake) */
@@ -400,7 +353,7 @@ AHardwareBuffer* awl_ahb_wrap(const struct awl_bq_buffer* b,
      * Independent high-bit id namespace (bit 63): AOSP-allocated GraphicBuffer
      * ids occupy (pid << 32) | seq in this process — a same-format forged id
      * colliding with a real one made SF's buffer cache hit different layers'
-     * buffers as one entry (HWC era). Bit 63 keeps the spaces disjoint. */
+     * buffers as one entry. Bit 63 keeps the spaces disjoint. */
     static std::atomic<uint32_t> counter{0};
     uint64_t id = ((uint64_t)getpid() << 32) | (counter++ & 0xffffffffu)
                 | (1ull << 63);
@@ -562,9 +515,8 @@ struct awl_ahb_slot* awl_ahb_cache_get(struct awl_ahb_cache* c,
     /* miss: forge an AHB over this dmabuf (HAL format: DRM AR24/XR24 memory
      * order B,G,R,(A|X) → HAL BGRA_8888 — the GPU samples the buffer's true
      * channel order, the R/B fix lives in the texture descriptor instead of
-     * the shader. XR24 alpha = the X byte: for the SC path the layer goes
-     * OPAQUE; XR24 as a translucent child layer is not a real client
-     * pattern). The victim (LRU / empty) is replaced. */
+     * the shader. The renderer disables blending for XR24 layers.
+     * The victim (LRU / empty) is replaced. */
     AHardwareBuffer* ahb = awl_ahb_wrap(b, usage, tmpl);
     if (!ahb) return NULL;   /* cache untouched — retry next frame */
 

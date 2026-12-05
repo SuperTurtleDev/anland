@@ -39,11 +39,9 @@
  * (awl_surface_get_layers), the same list the hit-test walks top-down.
  *
  * Composition: child surface commit / topology change → dirty the "root"
- * window (child layers get no Activity); both backends snapshot via
- * awl_surface_get_layers — the GL renderer composites the layers on the GPU
- * (awl_renderer.cpp), the SurfaceControl backend reconciles its per-layer
- * SC set + z order on that same dirty (awl_sc.cpp awl_sc_sync) and latches
- * each layer's queue head at vsync.
+ * window (child layers get no Activity). The GL renderer snapshots the stack
+ * via awl_surface_get_layers and composites the layers on the GPU
+ * (awl_renderer.cpp).
  *
  * Locks: topology (sub_parent / active+pending below/above stacks) = g_srv.rwl
  * (readers and writers alike); sub_x / sub_y / latched = child

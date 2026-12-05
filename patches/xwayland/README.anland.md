@@ -3,7 +3,7 @@
 Source: `third_party/xserver` pinned on the `xwayland-24.1` branch
 (v24.1.10, the standalone Xwayland tree). The submodule stays pristine; this
 patch is applied to the staged copy by `make anlandx` (same scheme as
-`patches/bubblewrap/` and `pulse/termux/`). Carried over from the legacy
+`patches/bubblewrap/`). Carried over from the legacy
 producer (`producers/kde/ubuntu2604_v5/xwayland.patch`), where it was
 applied to the distro source package and rebuilt as a .deb — now it is
 applied to the vendored tree instead, so the system xwayland package is

@@ -1,7 +1,5 @@
-/* awl_geom.h — shared layer geometry helpers: the pixel-grid snap + sampled
- * extent math behind the GL composite (awl_renderer.cpp) and the SurfaceControl
- * transactions (awl_sc.cpp). Both consumers must produce identical layer
- * extents — the input inverse and the hit-test rely on the same numbers. */
+/* awl_geom.h — layer geometry helpers: pixel-grid snap and sampled extents
+ * for the GL compositor. Input mapping and hit-testing use the same geometry. */
 #ifndef AWL_GEOM_H
 #define AWL_GEOM_H
 

@@ -135,14 +135,6 @@ case ":$MGR_PATH:" in
 esac
 printf 'PATH=%s\n' "$APP_PATH" >> "$ENVF"
 export PATH="$APP_PATH"
-# audio: the host PulseAudio socket (module pulse/) — libpulse also reaches it
-# via ~/.config/pulse/client.conf (written by setupanlandx.sh); publishing it
-# here covers env-driven clients too. Socket is absent when the host daemon
-# runs without module pulse/.
-if [ -S "$ANLAND_RUNTIME_DIR/pulse.sock" ]; then
-    printf 'PULSE_SERVER=unix:%s\n' "$ANLAND_RUNTIME_DIR/pulse.sock" >> "$ENVF"
-fi
-
 # display number handshake: Xwayland writes "N\n" to fd 3 once it listens.
 # Resolved through the session PATH above: the patched ~/.local/bin build
 # (kgsl/turnip glamor fixes) wins when setupanlandx.sh installed it, else
@@ -184,8 +176,6 @@ if ! systemctl --user set-environment \
         "FD_FORCE_KGSL=$FD_FORCE_KGSL"; then
     echo "anland-session: warning: could not import the session environment (systemctl --user set-environment failed)" >&2
 fi
-[ -S "$ANLAND_RUNTIME_DIR/pulse.sock" ] && \
-    systemctl --user set-environment "PULSE_SERVER=unix:$ANLAND_RUNTIME_DIR/pulse.sock" || true
 
 "$MINIWM" &
 WMPID=$!

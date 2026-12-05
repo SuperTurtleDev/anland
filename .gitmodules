@@ -5,9 +5,6 @@
 	path = third_party/wayland
 	url = https://github.com/SuperTurtleDev/libwayland.git
 	branch = awl
-[submodule "third_party/pulseaudio"]
-	path = third_party/pulseaudio
-	url = https://github.com/pulseaudio/pulseaudio.git
 [submodule "third_party/bubblewrap"]
 	path = third_party/bubblewrap
 	url = https://github.com/containers/bubblewrap.git

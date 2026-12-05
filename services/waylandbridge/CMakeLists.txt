@@ -350,7 +350,6 @@ add_executable(waylandbridge
   # adaptation layer
   awl_ahb.cpp
   awl_gl.cpp
-  awl_sc.cpp
   awl_renderer.cpp
   waylandbridge.cpp
 )

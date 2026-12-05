@@ -25,8 +25,3 @@ if [ -r "$PLAT_CTX_SRC" ] && [ -f "$MODPATH/plat_service_contexts.anland" ]; the
 else
   echo "anland: platform service-context source unavailable; anland.host may be hidden from apps"
 fi
-
-if [ -d "$MODPATH/pulse/bin" ]; then
-  set_perm_recursive "$MODPATH/pulse/bin" 0 0 0755 0755
-  echo "anland: pulse/bin marked executable"
-fi

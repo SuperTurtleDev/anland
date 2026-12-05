@@ -3,7 +3,7 @@
 #define AWL_RENDERER_HPP
 
 #include "awl.h"
-#include "awl_geom.h"   /* snap/sampled-extent/fourcc helpers (shared with awl_sc) */
+#include "awl_geom.h"   /* snap/sampled-extent/fourcc helpers */
 
 #include <android/native_window.h>
 #include <stdint.h>

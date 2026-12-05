@@ -179,7 +179,7 @@ struct awl_surface {
      * (commit path, awl_surface_apply_buffer); attach(NULL) pushes a NULL
      * marker, and so does the first shm commit after a dmabuf one (the
      * consumer must stop showing the stale dmabuf head). The backend is the
-     * consumer (lock → drain → gethead → GL/SC → unlock). wl_buffer.release
+     * consumer (lock → drain → gethead → GL → unlock). wl_buffer.release
      * / zwp_linux_buffer_release_v1 go out when the element leaves the queue
      * (bq_release_cb in awl_surface.c) — never from a "presented" hook. */
     struct awl_bufferqueue* q;
