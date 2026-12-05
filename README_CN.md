@@ -84,6 +84,11 @@ Bionic 测试程序与真机结果见 [音频测试记录](docs/awl_audio_testin
 使用 legacy 虚拟触摸板。屏幕手势转换为标准指针事件或指针附近的映射触摸，指针图像由客户端提供。
 协议文档包含 Bionic 自定义指针程序和 Android 手势测试的运行方式。
 
+
+[awl_virt_keyboard_protocol_v1](docs/awl_virt_keyboard_protocol_v1.md) 提供完全由 app 管理的
+底部快捷按钮栏。根窗口 JSON 配置指定按键行、悬浮/inset 和可选的 IME 模式覆盖；
+自定义按钮通过 `awl_customkey` 回传 ID，由 app 决定行为。
+
 ## 环境要求
 
 - 已 root 的 arm64 设备（SukiSU 或 KernelSU）

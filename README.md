@@ -100,6 +100,11 @@ declare that its root window uses the legacy virtual touchpad. Screen gestures b
 standard pointer events or cursor-centred mapped touch; the client supplies its cursor.
 The protocol document includes the Bionic custom-cursor test and Android gesture tests.
 
+
+[awl_virt_keyboard_protocol_v1](docs/awl_virt_keyboard_protocol_v1.md) adds app-owned
+bottom extra keys. A root-window JSON config selects rows, overlay/inset modes and
+an optional IME layout override. Custom keys return `awl_customkey` IDs to the app.
+
 ## Requirements
 
 - A rooted arm64 device (SukiSU or KernelSU)
