@@ -34,6 +34,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <errno.h>
 #include <unistd.h>
 
 struct anland_scene_legacy {
@@ -319,21 +320,21 @@ static void drop_session(struct anland_scene_legacy *b)
 
 /* ---- lifecycle ---- */
 
-static anland_scene_legacy *legacy_create(const char *socket_path, bool deferred)
+anland_scene_legacy *anland_scene_legacy_create_for_device(anland_device *device)
 {
-    struct anland_scene_legacy *b = calloc(1, sizeof(*b));
-    if (!b)
+    if (!device)
         return NULL;
+    struct anland_scene_legacy *b = calloc(1, sizeof(*b));
+    if (!b) {
+        anland_device_close(device);
+        return NULL;
+    }
 
     /* calloc() leaves 0, which is a VALID fd number (stdin). Every optional fd in
      * this adapter must start as -1 or a drop path would close someone else's fd. */
     b->pending_fence = -1;
 
-    b->dev = deferred ? anland_device_open_deferred(socket_path) : anland_device_open(socket_path);
-    if (!b->dev) {
-        free(b);
-        return NULL;
-    }
+    b->dev = device;
 
     const anland_scene_backend_ops_t ops = {
         .submit = legacy_submit,
@@ -348,8 +349,15 @@ static anland_scene_legacy *legacy_create(const char *socket_path, bool deferred
     return b;
 }
 
-anland_scene_legacy *anland_scene_legacy_create(const char *path) { return legacy_create(path, false); }
-anland_scene_legacy *anland_scene_legacy_create_deferred(const char *path) { return legacy_create(path, true); }
+anland_scene_legacy *anland_scene_legacy_create(const char *path)
+{
+    return anland_scene_legacy_create_for_device(anland_device_open(path));
+}
+
+anland_scene_legacy *anland_scene_legacy_create_deferred(const char *path)
+{
+    return anland_scene_legacy_create_for_device(anland_device_open_deferred(path));
+}
 
 void anland_scene_legacy_destroy(anland_scene_legacy *b)
 {
@@ -438,8 +446,14 @@ int anland_scene_legacy_reconnect(anland_scene_legacy *b)
 
 int anland_scene_legacy_reopen(anland_scene_legacy *b, const char *socket_path)
 {
-    if (!b)
+    if (!b) {
+        errno = EINVAL;
         return -1;
+    }
+    if (!anland_device_is_primary(b->dev)) {
+        errno = ENOTSUP;
+        return -1;
+    }
 
     /* Close any adapter-owned fence and invalidate scene work before replacing
      * the transport context. The scene/layer objects deliberately survive. */

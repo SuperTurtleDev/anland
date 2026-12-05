@@ -31,6 +31,8 @@ typedef struct anland_present_config {
 
 /* Config is borrowed for this call. No service or backend selector is needed. */
 anland_present *anland_present_create(const anland_present_config_t *config);
+/* Takes ownership of device, including on failure. */
+anland_present *anland_present_create_for_device(anland_device *device);
 void anland_present_destroy(anland_present *present);
 
 /* Borrowed objects remain stable until destroy, including across reconnects.

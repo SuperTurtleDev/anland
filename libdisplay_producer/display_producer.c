@@ -12,6 +12,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <sys/time.h>
 
@@ -50,6 +51,7 @@ struct display_ctx {
     uint32_t pixel_format;
     uint32_t refresh;
     bool     fallback;
+    bool     direct;
     bool     have_screen_info, pickup_requested;
     unsigned char screen_bytes[sizeof(struct ctrl_msg) + sizeof(struct screen_info)];
     size_t screen_used;
@@ -89,6 +91,12 @@ static void clear_output_queue(display_ctx *ctx)
     }
     ctx->output_tail = NULL;
     ctx->output_bytes = 0;
+}
+
+static bool has_consumer_fds(const display_ctx *ctx)
+{
+    return ctx && (ctx->data_fd >= 0 || ctx->buf_ready_efd >= 0 ||
+                   ctx->fence_fd >= 0 || ctx->audio_fd >= 0);
 }
 
 static void release_consumer_resources(display_ctx *ctx)
@@ -258,11 +266,11 @@ static int receive_screen_info(display_ctx *ctx, int timeout_ms)
     return 1;
 }
 
-static int connect_daemon(display_ctx **out, const char *socket_path, bool deferred)
+static display_ctx *allocate_ctx(void)
 {
     display_ctx *ctx = calloc(1, sizeof(*ctx));
     if (!ctx)
-        return -1;
+        return NULL;
 
     ctx->ctrl_fd = -1;
     ctx->data_fd = -1;
@@ -275,7 +283,70 @@ static int connect_daemon(display_ctx **out, const char *socket_path, bool defer
     ctx->fallback = true; // stay in fallback until try_exit_fallback() succeeds
     for (int i = 0; i < MAX_BUFS; i++)
         ctx->dmabuf_fds[i] = -1;
+    return ctx;
+}
 
+int display_ctx_from_fds(display_ctx **out, const int fds[DISPLAY_DIRECT_FDS],
+                         const struct screen_info *info)
+{
+    if (out)
+        *out = NULL;
+    if (!out || !fds) {
+        if (fds) {
+            for (int i = 0; i < DISPLAY_DIRECT_FDS; ++i)
+                if (fds[i] >= 0)
+                    close(fds[i]);
+        }
+        errno = EINVAL;
+        return -1;
+    }
+    display_ctx *ctx = allocate_ctx();
+    if (!ctx) {
+        const int error = errno;
+        for (int i = 0; i < DISPLAY_DIRECT_FDS; ++i)
+            if (fds[i] >= 0)
+                close(fds[i]);
+        errno = error;
+        return -1;
+    }
+    ctx->direct = true;
+    ctx->buf_ready_efd = fds[0];
+    ctx->fence_fd = fds[1];
+    ctx->data_fd = fds[2];
+    ctx->shm_fd = fds[3];
+    struct stat stat;
+    if (!info || !info->width || !info->height ||
+        ctx->buf_ready_efd < 0 || ctx->fence_fd < 0 || ctx->data_fd < 0 ||
+        fstat(ctx->shm_fd, &stat) < 0 || stat.st_size < (off_t)sizeof(uint32_t)) {
+        errno = EINVAL;
+        goto fail;
+    }
+    ctx->shm_ptr = mmap(NULL, sizeof(uint32_t), PROT_READ, MAP_SHARED, ctx->shm_fd, 0);
+    if (ctx->shm_ptr == MAP_FAILED) {
+        ctx->shm_ptr = NULL;
+        goto fail;
+    }
+    ctx->screen_w = info->width;
+    ctx->screen_h = info->height;
+    ctx->pixel_format = info->format;
+    ctx->refresh = info->refresh;
+    ctx->have_screen_info = true;
+    *out = ctx;
+    return 0;
+
+fail: {
+    const int error = errno;
+    disconnect(ctx);
+    errno = error;
+    return -1;
+}
+}
+
+static int connect_daemon(display_ctx **out, const char *socket_path, bool deferred)
+{
+    display_ctx *ctx = allocate_ctx();
+    if (!ctx)
+        return -1;
     ctx->ctrl_fd = connect_unix(socket_path);
     if (ctx->ctrl_fd < 0)
         goto fail;
@@ -738,7 +809,7 @@ int poll_buffer_ready(display_ctx *ctx, int timeout_ms)
      * Only poll socket hangups: never steal input or ancillary bytes. */
     struct pollfd channels[] = {
         {.fd = ctx->buf_ready_efd, .events = POLLIN},
-        {.fd = ctx->ctrl_fd, .events = POLLRDHUP},
+        {.fd = ctx->direct ? ctx->fence_fd : ctx->ctrl_fd, .events = POLLRDHUP},
         {.fd = ctx->data_fd, .events = POLLRDHUP},
     };
     int rc = poll(channels, sizeof(channels) / sizeof(channels[0]), timeout_ms);
@@ -760,6 +831,8 @@ void force_fallback(display_ctx *ctx)
     if (ctx->fallback) {
         /* An abandoned outstanding control response cannot become a new attempt. */
         bool outstanding=ctx->data_fd < 0 && (ctx->pickup_sent || ctx->pickup.used);
+        if (ctx->pre_release_cb && has_consumer_fds(ctx))
+            ctx->pre_release_cb(ctx->pre_release_userdata);
         release_consumer_resources(ctx);
         if (outstanding && ctx->ctrl_fd >= 0) { close(ctx->ctrl_fd); ctx->ctrl_fd=-1; }
         return;
@@ -773,15 +846,20 @@ void force_fallback(display_ctx *ctx)
 
 int try_exit_fallback(display_ctx *ctx)
 {
-    if (!ctx || ctx->ctrl_fd < 0) { errno=ENOTCONN; return -1; }
+    if (!ctx || (ctx->direct ? ctx->data_fd < 0 : ctx->ctrl_fd < 0)) {
+        errno = ENOTCONN;
+        return -1;
+    }
     if (!ctx->fallback) return 0;
-    int rc=receive_screen_info(ctx,0);
-    if (rc < 0) goto control_failure;
-    if (!rc) { errno=EAGAIN; return -1; }
-    rc=pickup_fds(ctx);
-    if (rc < 0) goto control_failure;
-    if (!rc) { errno=EAGAIN; return -1; }
-    rc=receive_dmabufs(ctx);
+    if (!ctx->direct) {
+        int rc = receive_screen_info(ctx, 0);
+        if (rc < 0) goto control_failure;
+        if (!rc) { errno = EAGAIN; return -1; }
+        rc = pickup_fds(ctx);
+        if (rc < 0) goto control_failure;
+        if (!rc) { errno = EAGAIN; return -1; }
+    }
+    int rc = receive_dmabufs(ctx);
     if (rc < 0) goto consumer_failure;
     if (!rc) { errno=EAGAIN; return -1; }
     ctx->fallback=false;
@@ -793,6 +871,8 @@ control_failure:
     if (ctx->ctrl_fd >= 0) { close(ctx->ctrl_fd); ctx->ctrl_fd=-1; }
 consumer_failure: {
     int saved=errno;
+    if (ctx->pre_release_cb && has_consumer_fds(ctx))
+        ctx->pre_release_cb(ctx->pre_release_userdata);
     release_consumer_resources(ctx);
     errno=saved;
     return -1;
@@ -802,6 +882,11 @@ consumer_failure: {
 int get_data_fd(display_ctx *ctx)
 {
     return ctx->data_fd;
+}
+
+int get_direct_fence_fd(display_ctx *ctx)
+{
+    return (ctx && ctx->direct) ? ctx->fence_fd : -1;
 }
 
 /* Current local end of the audio socketpair, or -1 in fallback. The value changes

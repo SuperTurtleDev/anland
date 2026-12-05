@@ -62,6 +62,10 @@ int anland_de_backend_get_output(const anland_de_backend *backend,
 int anland_de_backend_buffer_fd(anland_de_backend *backend, uint32_t index);
 
 anland_de_backend *anland_de_backend_create(const anland_de_backend_config_t *config);
+/* Takes the four display service fds on success and failure. */
+anland_de_backend *anland_de_backend_create_from_fds(const int *fds,
+                                                     const struct screen_info *info,
+                                                     const char *name);
 void anland_de_backend_destroy(anland_de_backend *backend);
 
 int anland_de_backend_add_window(anland_de_backend *backend,
