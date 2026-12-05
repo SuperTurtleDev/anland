@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
     <!-- Window host, merged into the CONSUMING app's manifest: the wayland
          window renders inside the third-party app's own task/process (Recents
          identity, uid and binder credentials = that app — never the anland

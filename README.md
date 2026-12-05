@@ -80,9 +80,13 @@ layers into one buffer and presents it to the Android Surface through
 `eglSwapBuffers`. DMA buffers are imported as textures through AHardwareBuffer /
 EGLImage; wl_shm content is uploaded by damage region.
 
-Audio is configured separately; no audio server is bundled. After upgrading,
-rerun the container setup script to remove the old managed audio redirect.
-User audio settings are preserved.
+[awl_audio_protocol_v1](docs/awl_audio_protocol_v1.md) binds audio to the window Activity.
+Clients enumerate device IDs and PCM specifications, then receive a stream socket through
+Binder and Wayland. Microphones start only after `start_stream`; window closure or Android
+audio interruption closes the socket. PulseAudio is no longer bundled. After upgrading,
+rerun container setup to remove the old managed audio redirect; user settings are preserved.
+
+See the [Bionic audio test instructions and device results](docs/awl_audio_testing.md) (Chinese).
 
 ## Requirements
 
@@ -105,7 +109,7 @@ User audio settings are preserved.
 
 ## Build
 
-Linux host with JDK 17, an Android SDK (`ANDROID_HOME` and `JAVA_HOME` set; missing pieces are auto-installed), plus meson/ninja/patch for the audio part.
+Linux host with JDK 17, an Android SDK (`ANDROID_HOME` and `JAVA_HOME` set; missing pieces are auto-installed).
 
 ```sh
 git submodule update --init --recursive

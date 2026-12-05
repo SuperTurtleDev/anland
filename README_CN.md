@@ -73,8 +73,12 @@ flowchart LR
 经 `eglSwapBuffers` 呈现到 Android Surface。dma-buf 通过 AHardwareBuffer / EGLImage
 导入为纹理，wl_shm 内容按损坏区域上传。
 
-项目不再内置音频服务；音频由使用者单独配置。升级后重跑容器安装脚本会清理旧版
-写入的音频重定向，保留用户自行配置的音频设置。
+音频通过 [awl_audio_protocol_v1](docs/awl_audio_protocol_v1.md) 绑定到窗口 Activity：
+客户端按设备 ID 查询规格、创建播放或麦克风流，经 Binder / Wayland 取得原始 PCM socket。
+麦克风收到 `start_stream` 后才启动，窗口关闭或系统中断音频时直接断开 socket。
+项目不再内置 PulseAudio。升级后重跑容器安装脚本会清理旧版音频重定向，保留用户自行配置的设置。
+
+Bionic 测试程序与真机结果见 [音频测试记录](docs/awl_audio_testing.md)。
 
 ## 环境要求
 
@@ -97,7 +101,7 @@ flowchart LR
 
 ## 构建
 
-需要 Linux 主机、JDK 17、Android SDK（设置 `ANDROID_HOME` 与 `JAVA_HOME`；缺失组件自动安装），音频部分另需 meson/ninja/patch。
+需要 Linux 主机、JDK 17、Android SDK（设置 `ANDROID_HOME` 与 `JAVA_HOME`；缺失组件自动安装）。
 
 ```sh
 git submodule update --init --recursive

@@ -300,6 +300,20 @@ set_target_properties(awlshm PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${AWL_OUT}
   COMPILE_OPTIONS "-Wno-unused-parameter")
 
+set(AUDIO_XML ${CMAKE_CURRENT_SOURCE_DIR}/protocols/awl-audio-v1.xml)
+foreach(kind server-header client-header private-code)
+  if(kind STREQUAL "private-code")
+    set(audio_file awl-audio-v1-protocol.c)
+  elseif(kind STREQUAL "server-header")
+    set(audio_file awl-audio-v1-server-protocol.h)
+  else()
+    set(audio_file awl-audio-v1-client-protocol.h)
+  endif()
+  add_custom_command(OUTPUT ${AWL_GENERATED}/${audio_file}
+    COMMAND ${WAYLAND_SCANNER} ${kind} ${AUDIO_XML} ${AWL_GENERATED}/${audio_file}
+    DEPENDS ${AUDIO_XML})
+endforeach()
+
 # ---------------- Single waylandbridge binary (root daemon, module install) ----
 # One executable target: logic layer (protocol state machines) + adaptation
 # layer (GPU renderer, binder host) compiled straight in — no adapt/logic
@@ -318,6 +332,9 @@ add_executable(waylandbridge
   awl_data_device.c
   awl_viewport.c
   awl_xwayland.c
+  awl_audio.c
+  ${AWL_GENERATED}/awl-audio-v1-protocol.c
+  ${AWL_GENERATED}/awl-audio-v1-server-protocol.h
   awl_idle.c
   awl_icon.c
   awl_sched.c
@@ -365,3 +382,14 @@ target_link_libraries(waylandbridge
 set_target_properties(waylandbridge PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${AWL_OUT}
   COMPILE_OPTIONS "-Wno-unused-parameter")   # protocol handlers have unused params
+
+# Bionic executable; also usable via WAYLAND_SOCKET in a host test APK.
+add_executable(awlaudio awl_audio_test.c
+  ${AWL_GENERATED}/xdg-shell-protocol.c
+  ${AWL_GENERATED}/xdg-shell-client-protocol.h
+  ${AWL_GENERATED}/awl-audio-v1-protocol.c
+  ${AWL_GENERATED}/awl-audio-v1-client-protocol.h)
+target_link_libraries(awlaudio PRIVATE wayland-client-static m)
+set_target_properties(awlaudio PROPERTIES OUTPUT_NAME libawlaudio.so
+  RUNTIME_OUTPUT_DIRECTORY ${AWL_OUT}
+  COMPILE_OPTIONS "-Wno-unused-parameter")

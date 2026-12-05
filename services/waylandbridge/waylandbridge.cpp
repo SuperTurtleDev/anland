@@ -418,6 +418,63 @@ static bool ctrl_send_ints(AIBinder* ctrl, transaction_code_t code,
     return ctrl_transact(ctrl, code, &in);
 }
 
+/* Synchronous Activity replies carry descriptors; never transact under g_state_lock. */
+#include "awl_audio_bridge.h"
+extern "C" void *awl_audio_host_acquire(uint64_t window) {
+    std::lock_guard<std::mutex> lk(g_state_lock);
+    auto it = g_wins.find(window);
+    if (it == g_wins.end() || !it->second.attached || !it->second.ctrl) return nullptr;
+    AIBinder_incStrong(it->second.ctrl);
+    return it->second.ctrl;
+}
+extern "C" void awl_audio_host_release(void *host) {
+    if (host) AIBinder_decStrong(static_cast<AIBinder*>(host));
+}
+extern "C" int awl_audio_token(void) {
+    static std::atomic<uint64_t> seq{1};
+    uint64_t n = seq.fetch_add(1);
+    return n && n <= INT32_MAX ? (int)n : 0;
+}
+static bool audio_name(void *data, int32_t length, char **buffer) {
+    if (length < 0 || length > 512) return false;
+    *buffer = static_cast<awl_audio_reply*>(data)->name;
+    return true;
+}
+extern "C" void awl_audio_call(void *host, int op, int endpoint, int stream,
+                                const int32_t args[5], awl_audio_reply *r) {
+    memset(r, 0, sizeof(*r)); r->status = 1; r->fd = -1;
+    auto *ctrl = static_cast<AIBinder*>(host);
+    if (!ctrl || !k_ctrl_class || !AIBinder_associateClass(ctrl, k_ctrl_class)) return;
+    AParcel *in = nullptr, *out = nullptr;
+    if (AIBinder_prepareTransaction(ctrl, &in) != STATUS_OK) return;
+    int32_t fields[8] = {op, endpoint, stream, 0, 0, 0, 0, 0};
+    if (args) memcpy(fields + 3, args, 5 * sizeof(int32_t));
+    for (int32_t value : fields) {
+        if (AParcel_writeInt32(in, value) != STATUS_OK) { AParcel_delete(in); return; }
+    }
+    binder_status_t st = AIBinder_transact(ctrl, 11, &in, &out, 0);
+    if (st == STATUS_OK && out) {
+        int32_t status;
+        if (AParcel_readInt32(out, &status) == STATUS_OK) {
+            r->status = status;
+            if (!status) {
+                bool ok = AParcel_readInt32(out, &r->count) == STATUS_OK &&
+                          r->count >= 0 && r->count <= 1024;
+                for (int i = 0; ok && i < r->count; ++i)
+                    ok = AParcel_readInt32(out, &r->values[i]) == STATUS_OK;
+                ok = ok && AParcel_readString(out, r, audio_name) == STATUS_OK;
+                if (ok && op == AUDIO_OPEN)
+                    ok = AParcel_readParcelFileDescriptor(out, &r->fd) == STATUS_OK && r->fd >= 0;
+                if (!ok) {
+                    if (r->fd >= 0) close(r->fd);
+                    r->fd = -1; r->status = 6;
+                }
+            }
+        }
+    }
+    if (out) AParcel_delete(out);
+}
+
 /* ---------------- window event subscriptions (#35) ----------------
  * Subscriber apps pass a binder ("anland.IEvents") over T_SUBSCRIBE; the
  * daemon pushes oneway lifecycle events (AWL_E_*) to it. Scope: root(0)/

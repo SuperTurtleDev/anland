@@ -598,6 +598,7 @@ void awl_input_constr_remap(uint64_t root_id);
  *    AFTER releasing rwl (the C_KEEPON callback must not run under the
  *    topology write lock). */
 void awl_idle_setup(void);
+void awl_audio_setup(void);
 uint64_t awl_idle_surface_gone(struct awl_surface* s);
 void awl_idle_gone_notify(uint64_t win);
 
