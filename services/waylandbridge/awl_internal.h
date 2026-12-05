@@ -603,6 +603,8 @@ void awl_idle_setup(void);
 void awl_audio_setup(void);
 void awl_camera_setup(void);
 void awl_virt_touchpad_setup(void);
+void awl_virt_keyboard_setup(void);
+void awl_virt_keyboard_surface_gone(uint64_t root);
 void awl_virt_touchpad_surface_gone(uint64_t root);
 bool awl_camera_buffer_valid(struct wl_resource *buffer);
 struct wl_event_loop *awl_client_loop(struct wl_client *client);

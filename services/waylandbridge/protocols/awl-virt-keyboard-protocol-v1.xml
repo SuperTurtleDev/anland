@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="awl_virt_keyboard_protocol_v1">
+  <copyright>Copyright © 2026 Anland contributors. SPDX-License-Identifier: MIT</copyright>
+  <interface name="awl_virt_keyboard_protocol_v1" version="1">
+    <description summary="app-owned bottom extra keys and per-window IME layout">
+      See docs/awl_virt_keyboard_protocol_v1.md for the JSON schema and lifecycle.
+    </description>
+    <enum name="error"><entry name="invalid_surface" value="0"/><entry name="already_exists" value="1"/></enum>
+    <request name="destroy" type="destructor"/>
+    <request name="get_keyboard"><arg name="keyboard" type="new_id" interface="awl_virt_keyboard_v1"/><arg name="window" type="object" interface="wl_surface"/></request>
+  </interface>
+  <interface name="awl_virt_keyboard_v1" version="1">
+    <description summary="one root window configuration">
+      Configurations replace the full previous JSON object. Serial numbers must
+      increase without wrapping. Missing bar hides the bar; missing ime_mode
+      inherits window settings. Destroy restores both defaults.
+    </description>
+    <enum name="reason"><entry name="invalid_config" value="0"/><entry name="too_large" value="1"/><entry name="window_gone" value="2"/></enum>
+    <enum name="modifier" bitfield="true"><entry name="ctrl" value="1"/><entry name="alt" value="2"/><entry name="shift" value="4"/><entry name="super" value="8"/></enum>
+    <request name="destroy" type="destructor"/>
+    <request name="set_config"><arg name="serial" type="uint"/><arg name="config" type="string"/></request>
+    <event name="configured"><arg name="serial" type="uint"/></event>
+    <event name="rejected"><arg name="serial" type="uint"/><arg name="reason" type="uint" enum="reason"/><arg name="message" type="string"/></event>
+    <event name="text"><arg name="serial" type="uint"/><arg name="text" type="string"/><arg name="modifiers" type="uint" enum="modifier"/></event>
+    <event name="awl_customkey"><arg name="serial" type="uint"/><arg name="id" type="uint"/></event>
+  </interface>
+</protocol>

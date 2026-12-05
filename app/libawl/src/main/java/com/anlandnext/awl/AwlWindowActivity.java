@@ -211,6 +211,13 @@ public class AwlWindowActivity extends Activity {
                 finally { Binder.restoreCallingIdentity(identity); }
                 return true;
             }
+            if (code == 14) {
+                if (Binder.getCallingUid() != 0) return false;
+                long revision = Integer.toUnsignedLong(data.readInt()) | ((long)data.readInt() << 32);
+                int serial = data.readInt(); String json = data.readString();
+                runOnUiThread(() -> { if (ctrl == this) configureExtraKeys(revision, serial, json); });
+                return true;
+            }
             if (code == 13) {
                 if (Binder.getCallingUid() != 0) return false;
                 final boolean on = data.readInt() != 0;
@@ -384,6 +391,8 @@ public class AwlWindowActivity extends Activity {
     private void bindWindowId(long newId, String title, Awl.HostCallbacks cbs,
                               boolean fromRegistry) {
         if (newId == id || newId < 0) return;
+        clearExtraKeys();
+        keyboardRevision = 0;
         setVirtualTouchpad(false);
         virtualX = virtualY = Float.NaN;
         boolean firstBind = id < 0;
@@ -553,8 +562,12 @@ public class AwlWindowActivity extends Activity {
             applyImeInset(insets);
             return insets;
         });
+        root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
+            if (b-t != ob-ot) applyKeyboardLayout();
+        });
         setContentView(root);
 
+        getSharedPreferences("awl",MODE_PRIVATE).registerOnSharedPreferenceChangeListener(keyboardSettings);
         setupFullscreen();   /* immersive */
     }
 
@@ -716,6 +729,7 @@ public class AwlWindowActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (extraKeys != null) extraKeys.cancel();
         cancelScreenInput();
         audioResumed = false;
         if (ctrl != null) { ctrl.audio.setActive(false); ctrl.camera.setActive(false); }
@@ -739,7 +753,7 @@ public class AwlWindowActivity extends Activity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (id < 0) return;   /* awaiting: nothing to report focus for */
-        if (!hasFocus) { cancelScreenInput(); endPadStream(); }
+        if (!hasFocus) { if (extraKeys != null) extraKeys.cancel(); hardwareKeys.clear(); hardwareMeta = 0; cancelScreenInput(); endPadStream(); }
         AwlClient.focus(id, hasFocus);   /* focus notifies the wayland client (configure ACTIVATED) */
         if (hasFocus) {
             tryShowIme();        /* C_IME_SHOW may arrive before focus does (input state kept across re-attach) */
@@ -823,17 +837,100 @@ public class AwlWindowActivity extends Activity {
 
     /** IME display mode: 0 = inset (surface yields), 1 = overlay (floating above) */
     private boolean imeOverlayMode() {
-        return getSharedPreferences("awl", MODE_PRIVATE).getInt("ime_mode", 0) != 0;
+        return keyboardImeMode != null ? keyboardImeMode : getSharedPreferences("awl", MODE_PRIVATE).getInt("ime_mode", 0) != 0;
     }
 
     private void applyImeInset(WindowInsets insets) {
-        int imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
-        int margin = imeOverlayMode() ? 0 : imeBottom;
-        if (margin == lastImeMargin) return;
-        lastImeMargin = margin;
-        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) sv.getLayoutParams();
-        lp.bottomMargin = margin;
-        sv.setLayoutParams(lp);   /* surface resize → configure the client to reflow */
+        imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
+        applyKeyboardLayout();
+    }
+
+    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener keyboardSettings =
+        (preferences,key) -> { if("ime_mode".equals(key))runOnUiThread(this::applyKeyboardLayout); };
+    private AwlExtraKeys extraKeys;
+    private Boolean keyboardImeMode;
+    private long keyboardRevision;
+    private int imeBottom;
+    private boolean barTouchOwned;
+    private final android.util.SparseBooleanArray hardwareKeys = new android.util.SparseBooleanArray();
+    private int hardwareMeta;
+
+    private void clearExtraKeys() {
+        if (extraKeys != null) { extraKeys.cancel(); if(root != null)root.removeView(extraKeys); extraKeys=null; }
+        keyboardImeMode=null;
+        applyKeyboardLayout();
+    }
+    private void configureExtraKeys(long revision, int serial, String json) {
+        if (revision <= keyboardRevision || root == null) return;
+        try {
+            org.json.JSONObject config = new org.json.JSONObject(json);
+            org.json.JSONObject bar = config.optJSONObject("bar");
+            AwlExtraKeys next = bar == null ? null : new AwlExtraKeys(this, bar, new AwlExtraKeys.Output() {
+                public void key(int code, int[] modifiers) { if(hasWindowFocus())sendExtraKey(code,modifiers); }
+                public void text(String text,int mods) { if(hasWindowFocus())AwlClient.virtualKey(id,host,revision,0,mods,text); }
+                public void customKey(int keyId) { if(hasWindowFocus())AwlClient.virtualKey(id,host,revision,1,keyId,""); }
+                public void keyboard() {
+                    if(!hasWindowFocus() || !imeWanted || imm == null)return;
+                    WindowInsets insets=root.getRootWindowInsets();
+                    if(insets!=null && insets.isVisible(WindowInsets.Type.ime()))imm.hideSoftInputFromWindow(hiddenInput.getWindowToken(),0);
+                    else tryShowIme();
+                }
+            });
+            clearExtraKeys(); extraKeys=next;keyboardRevision=revision;
+            keyboardImeMode=config.has("ime_mode")?config.getString("ime_mode").equals("overlay"):null;
+            if(next!=null)root.addView(next,new FrameLayout.LayoutParams(-1,next.desiredHeight,android.view.Gravity.BOTTOM));
+            applyKeyboardLayout();
+            Log.i(TAG,"win " + id + " keyboard config " + Integer.toUnsignedString(serial));
+        } catch(org.json.JSONException e) { Log.e(TAG,"invalid daemon keyboard config",e); }
+    }
+    private void applyKeyboardLayout() {
+        if(root==null||sv==null)return;
+        int barHeight=extraKeys==null?0:extraKeys.desiredHeight;
+        if(extraKeys!=null){
+            FrameLayout.LayoutParams bar=(FrameLayout.LayoutParams)extraKeys.getLayoutParams();
+            int bottom=Math.min(imeBottom,Math.max(0,root.getHeight()));
+            if(bar.bottomMargin!=bottom){bar.bottomMargin=bottom;extraKeys.setLayoutParams(bar);}
+        }
+        int margin=extraKeys!=null&&!extraKeys.overlay?imeBottom+barHeight:imeOverlayMode()?0:imeBottom;
+        margin=Math.min(margin,Math.max(0,root.getHeight()-1));
+        if(margin==lastImeMargin)return;lastImeMargin=margin;
+        FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)sv.getLayoutParams();lp.bottomMargin=margin;sv.setLayoutParams(lp);
+    }
+    private static int keyMeta(int code) {
+        switch(code){case 29:case 97:return KeyEvent.META_CTRL_ON;case 42:case 54:return KeyEvent.META_SHIFT_ON;
+        case 56:return KeyEvent.META_ALT_ON;case 100:return KeyEvent.META_ALT_ON|KeyEvent.META_ALT_RIGHT_ON;
+        case 125:case 126:return KeyEvent.META_META_ON;default:return 0;}
+    }
+    private void sendExtraKey(int code,int[] modifiers) {
+        int meta=hardwareMeta;
+        for(int m:modifiers)meta|=keyMeta(m);
+        for(int m:modifiers)if(!hardwareKeys.get(m))AwlClient.input(id,KEY,m,0,0,1,0,meta);
+        boolean targetOwned=hardwareKeys.get(code);
+        for(int m:modifiers)if(m==code)targetOwned=true;
+        if(!targetOwned){AwlClient.input(id,KEY,code,0,0,1,0,meta);AwlClient.input(id,KEY,code,0,0,0,0,meta);}
+        for(int i=modifiers.length-1;i>=0;i--){
+            int m=modifiers[i];meta=hardwareMeta;
+            for(int j=0;j<i;j++)meta|=keyMeta(modifiers[j]);
+            if(!hardwareKeys.get(m))AwlClient.input(id,KEY,m,0,0,0,0,meta);
+        }
+    }
+    private boolean dispatchExtraKeys(MotionEvent ev) {
+        int action=ev.getActionMasked();
+        int[] location=new int[2];
+        if(action==MotionEvent.ACTION_DOWN){
+            barTouchOwned=false;
+            if(extraKeys!=null){extraKeys.getLocationInWindow(location);
+                barTouchOwned=ev.getX()>=location[0] && ev.getX()<location[0]+extraKeys.getWidth()
+                    && ev.getY()>=location[1] && ev.getY()<location[1]+extraKeys.getHeight();}
+        }
+        if(!barTouchOwned)return false;
+        if(extraKeys!=null){
+            extraKeys.getLocationInWindow(location);MotionEvent local=MotionEvent.obtain(ev);
+            local.offsetLocation(-location[0],-location[1]);
+            try{extraKeys.dispatchTouchEvent(local);}finally{local.recycle();}
+        }
+        if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL)barTouchOwned=false;
+        return true;
     }
 
     private void onImeShow(int hint, int purpose) {
@@ -1708,6 +1805,7 @@ public class AwlWindowActivity extends Activity {
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
         if (id < 0) return super.dispatchTouchEvent(ev);   /* awaiting */
+        if (!isMouse(ev) && dispatchExtraKeys(ev)) return true;
         if (!isMouse(ev) && screenTouch(ev)) return true;
         if (isMouse(ev)) {
             int cls = ev.getClassification();
@@ -1880,6 +1978,8 @@ public class AwlWindowActivity extends Activity {
         int sc = ev.getScanCode();
         if (sc == 0) sc = fallbackSc(kc);
         if (sc > 0) {
+            hardwareMeta=ev.getMetaState();
+            if(ev.getAction()==KeyEvent.ACTION_DOWN)hardwareKeys.put(sc,true);else hardwareKeys.delete(sc);
             AwlClient.input(id, KEY, sc, 0, 0,
                            ev.getAction() == KeyEvent.ACTION_DOWN ? 1 : 0, 0,
                            ev.getMetaState());
@@ -1912,6 +2012,8 @@ public class AwlWindowActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        getSharedPreferences("awl",MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(keyboardSettings);
+        clearExtraKeys();
         if (ctrl != null) { ctrl.audio.setActive(false); ctrl.camera.ownerGone(); }
         fireHost((cbs, win, act) -> cbs.onHostDestroy(win, act));
         if (isFinishing() && id >= 0) Awl.hostGone(id);   /* keep the entry across re-creation */

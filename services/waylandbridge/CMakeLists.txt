@@ -342,6 +342,20 @@ foreach(kind server-header client-header private-code)
     DEPENDS ${PAD_XML})
 endforeach()
 
+set(KEYBOARD_XML ${CMAKE_CURRENT_SOURCE_DIR}/protocols/awl-virt-keyboard-protocol-v1.xml)
+foreach(kind server-header client-header private-code)
+  if(kind STREQUAL "private-code")
+    set(keyboard_file awl-virt-keyboard-protocol-v1.c)
+  elseif(kind STREQUAL "server-header")
+    set(keyboard_file awl-virt-keyboard-protocol-v1-server-protocol.h)
+  else()
+    set(keyboard_file awl-virt-keyboard-protocol-v1-client-protocol.h)
+  endif()
+  add_custom_command(OUTPUT ${AWL_GENERATED}/${keyboard_file}
+    COMMAND ${WAYLAND_SCANNER} ${kind} ${KEYBOARD_XML} ${AWL_GENERATED}/${keyboard_file}
+    DEPENDS ${KEYBOARD_XML})
+endforeach()
+
 # ---------------- Single waylandbridge binary (root daemon, module install) ----
 # One executable target: logic layer (protocol state machines) + adaptation
 # layer (GPU renderer, binder host) compiled straight in — no adapt/logic
@@ -360,6 +374,10 @@ add_executable(waylandbridge
   awl_data_device.c
   awl_viewport.c
   awl_xwayland.c
+  awl_virt_keyboard.c
+  awl_keyboard_config.c
+  ${AWL_GENERATED}/awl-virt-keyboard-protocol-v1.c
+  ${AWL_GENERATED}/awl-virt-keyboard-protocol-v1-server-protocol.h
   awl_virt_touchpad.c
   ${AWL_GENERATED}/awl-virt-touchpad-protocol-v1.c
   ${AWL_GENERATED}/awl-virt-touchpad-protocol-v1-server-protocol.h
@@ -449,4 +467,18 @@ add_executable(awlpadtest awl_virt_touchpad_test.c
   ${AWL_GENERATED}/awl-virt-touchpad-protocol-v1-client-protocol.h)
 target_link_libraries(awlpadtest PRIVATE wayland-client-static)
 set_target_properties(awlpadtest PROPERTIES OUTPUT_NAME libawlpadtest.so
+  RUNTIME_OUTPUT_DIRECTORY ${AWL_OUT} COMPILE_OPTIONS "-Wno-unused-parameter")
+
+add_custom_command(OUTPUT ${AWL_GENERATED}/text-input-unstable-v3-client-protocol.h
+  COMMAND ${WAYLAND_SCANNER} client-header ${TI3_XML} ${AWL_GENERATED}/text-input-unstable-v3-client-protocol.h
+  DEPENDS ${TI3_XML})
+add_executable(awlkbdtest awl_virt_keyboard_test.c
+  ${AWL_GENERATED}/xdg-shell-protocol.c
+  ${AWL_GENERATED}/xdg-shell-client-protocol.h
+  ${AWL_GENERATED}/awl-virt-keyboard-protocol-v1.c
+  ${AWL_GENERATED}/awl-virt-keyboard-protocol-v1-client-protocol.h
+  ${AWL_GENERATED}/text-input-unstable-v3-protocol.c
+  ${AWL_GENERATED}/text-input-unstable-v3-client-protocol.h)
+target_link_libraries(awlkbdtest PRIVATE wayland-client-static)
+set_target_properties(awlkbdtest PROPERTIES OUTPUT_NAME libawlkbdtest.so
   RUNTIME_OUTPUT_DIRECTORY ${AWL_OUT} COMPILE_OPTIONS "-Wno-unused-parameter")

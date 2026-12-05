@@ -131,6 +131,7 @@ enum {
     AWL_T_PAUSE   = 6,   /* (id:i64 [host:i64]) Activity onPause → daemon fully detaches
                             (ONEWAY; minimize semantics, wayland window kept alive) */
     AWL_T_FOCUS   = 8,   /* (id:i64 has:i32) focus change → configure ACTIVATED + keyboard focus */
+    AWL_T_VKEY = 19, /* (root:i64 host:i64 revision:i64 type:i32 mods:i32 text:string16) */
     AWL_T_INPUT   = 9,   /* (id:i64 type:i32 code:i32 x:f y:f v1:f v2:f meta:i32 flags:i32)
                            → logic layer sends straight to the wayland input protocol (ONEWAY hot path) */
     AWL_T_IME     = 10,  /* (id:i64 op:i32 a:i32 b:i32 text:string16)
@@ -1146,6 +1147,17 @@ static void capture_reopen_on_attach(uint64_t id) {
  * Activity to set/clear FLAG_KEEP_SCREEN_ON. Mirror updated FIRST, with or
  * without a live ctrl (an unattached window keeps the state so a later
  * attach re-pushes it — same shape as cb_pointer_lock). */
+static void cb_virt_keyboard(void*, uint64_t id) {
+    AIBinder *ctrl=ctrl_of(id); if (!ctrl) return;
+    uint64_t revision; uint32_t serial;
+    char *json=awl_virt_keyboard_snapshot(id,&revision,&serial);
+    if (json) {
+        int32_t args[]={(int32_t)revision,(int32_t)(revision>>32),(int32_t)serial};
+        ctrl_send_ints(ctrl,14,args,3,json); free(json);
+    }
+    AIBinder_decStrong(ctrl);
+}
+
 static void cb_virt_touchpad(void*, uint64_t id) {
     AIBinder *ctrl=ctrl_of(id);
     if (!ctrl) return;
@@ -1255,6 +1267,7 @@ static awl_window_callbacks_t k_cbs = {
     .clipboard_text = cb_clipboard_text,
     .pointer_cursor = cb_pointer_cursor,
     .virt_touchpad = cb_virt_touchpad,
+    .virt_keyboard = cb_virt_keyboard,
     .idle_inhibit = cb_idle_inhibit,
 };
 
@@ -1636,7 +1649,7 @@ static bool caller_ok(transaction_code_t code) {
         code == AWL_T_SUBSCRIBE || code == AWL_T_UNSUBSCRIBE ||
         code == AWL_T_CONNECT ||
         code == AWL_T_PAUSE || code == AWL_T_RESIZE || code == AWL_T_FOCUS ||
-        code == AWL_T_INPUT || code == AWL_T_IME || code == AWL_T_CLIPBOARD ||
+        code == AWL_T_VKEY || code == AWL_T_INPUT || code == AWL_T_IME || code == AWL_T_CLIPBOARD ||
         code == AWL_T_ICON || code == AWL_T_CLOSE)
         return true;
 
@@ -1807,6 +1820,7 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
         ime_reopen_on_attach(id);            /* input state kept alive: enabled during detach → reopen */
         capture_reopen_on_attach(id);        /* constraint still active (persistent) → re-capture */
         cb_virt_touchpad(nullptr, id);
+        cb_virt_keyboard(nullptr, id);
         keep_on_reopen_on_attach(id);        /* idle inhibitor alive → re-set FLAG_KEEP_SCREEN_ON */
         awl_output_grow((uint32_t)w, (uint32_t)h);   /* X screen must cover the X window before it is resized to us */
         awl_window_resize(id, w, h);         /* Android fully owns sizing (initial + subsequent) */
@@ -2065,6 +2079,22 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
             xwm_activate_window(ev.id, false);
         awl_input_dispatch(&ev);
         return STATUS_OK;   /* oneway, no reply */
+    }
+    case AWL_T_VKEY: {
+        int64_t id, host, revision; int32_t type, mods; std::string text;
+        if (AParcel_readInt64(in,&id)!=STATUS_OK || AParcel_readInt64(in,&host)!=STATUS_OK ||
+            AParcel_readInt64(in,&revision)!=STATUS_OK || AParcel_readInt32(in,&type)!=STATUS_OK ||
+            AParcel_readInt32(in,&mods)!=STATUS_OK || AParcel_readString(in,&text,wl_str_alloc)!=STATUS_OK)
+            return STATUS_BAD_VALUE;
+        if (!window_ok(id)) return STATUS_PERMISSION_DENIED;
+        {
+            std::lock_guard<std::mutex> guard(g_state_lock);
+            auto it=g_wins.find(id);
+            if (it==g_wins.end() || !it->second.attached || !it->second.kbd_focus ||
+                it->second.host!=host) return STATUS_OK;
+        }
+        awl_virt_keyboard_event(id,revision,type,mods,text.c_str());
+        return STATUS_OK;
     }
     case AWL_T_IME: {   /* IME text sent straight through (InputConnection → text-input protocol, ONEWAY) */
         int64_t id64; int32_t op, a, b;
