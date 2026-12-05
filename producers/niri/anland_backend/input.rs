@@ -617,8 +617,8 @@ impl TabletToolButtonEvent<AnlandInputBackend> for AnlandTabletEvent {
     }
 }
 
-/// The anland input backend. It never produces events on its own; events are pushed
-/// by `poll()` from the consumer.
+/// The anland input backend queues device lifecycle events and translates input
+/// polled from the consumer.
 #[derive(Debug)]
 pub struct AnlandInputBackend {
     pub native_w: u32,
@@ -629,6 +629,7 @@ pub struct AnlandInputBackend {
     /// logical output coordinates.
     pub scale: f64,
     pub time_offset: u64,
+    consumer_device_announced: bool,
     pressed_keys: BTreeSet<i32>,
     pressed_buttons: BTreeSet<i32>,
     touch_slots: BTreeSet<i32>,
@@ -644,6 +645,7 @@ impl Default for AnlandInputBackend {
             native_h: 0,
             scale: 1.5,
             time_offset: 0,
+            consumer_device_announced: false,
             pressed_keys: BTreeSet::new(),
             pressed_buttons: BTreeSet::new(),
             touch_slots: BTreeSet::new(),
@@ -661,6 +663,22 @@ impl AnlandInputBackend {
             native_h,
             ..Self::default()
         }
+    }
+
+    /// Announce the persistent consumer device once per backend lifetime.
+    ///
+    /// Niri discovers its touch capability through the standard DeviceAdded
+    /// event. Keep it registered across consumer reconnects.
+    pub(super) fn queue_consumer_device_added(&mut self) {
+        if self.consumer_device_announced {
+            return;
+        }
+
+        self.pending_events
+            .push_back(smithay::backend::input::InputEvent::DeviceAdded {
+                device: AnlandDevice::consumer(),
+            });
+        self.consumer_device_announced = true;
     }
 
     pub fn pop_pending(&mut self) -> Option<smithay::backend::input::InputEvent<Self>> {
@@ -1049,6 +1067,83 @@ pub fn translate(
             event: AnlandTouchFrameEvent { base: base(0., 0.) },
         }),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod consumer_device_tests {
+    use super::*;
+    use smithay::backend::input::InputEvent;
+
+    #[test]
+    fn consumer_device_is_announced_once() {
+        let mut backend = AnlandInputBackend::new(1000, 500);
+        assert!(backend.pop_pending().is_none());
+
+        backend.queue_consumer_device_added();
+        backend.queue_consumer_device_added();
+
+        let device = match backend.pop_pending() {
+            Some(InputEvent::DeviceAdded { device }) => device,
+            _ => panic!("expected consumer DeviceAdded event"),
+        };
+
+        assert_eq!(device, AnlandDevice::consumer());
+        assert_eq!(device.id(), "anland");
+        assert!(device.has_capability(DeviceCapability::Keyboard));
+        assert!(device.has_capability(DeviceCapability::Pointer));
+        assert!(device.has_capability(DeviceCapability::Touch));
+        assert!(!device.has_capability(DeviceCapability::TabletTool));
+        assert!(backend.pop_pending().is_none());
+
+        backend.queue_consumer_device_added();
+        assert!(backend.pop_pending().is_none());
+    }
+
+    #[test]
+    fn consumer_device_survives_session_cleanup() {
+        let mut backend = AnlandInputBackend::new(1000, 500);
+        backend.queue_consumer_device_added();
+        let device = match backend.pop_pending() {
+            Some(InputEvent::DeviceAdded { device }) => device,
+            _ => panic!("expected consumer DeviceAdded event"),
+        };
+
+        // Simulate a disconnect with two active touch contacts.
+        for pointer_id in [1, 2] {
+            let raw = ffi::InputEvent {
+                type_: ffi::INPUT_TYPE_TOUCH,
+                pointer_id,
+                action: ffi::INPUT_ACTION_DOWN,
+                ..Default::default()
+            };
+            assert!(matches!(
+                translate(&mut backend, &raw),
+                Some(InputEvent::TouchDown { event }) if event.device() == device
+            ));
+        }
+
+        backend.queue_tablet_releases();
+        let releases = backend.take_releases();
+        assert_eq!(releases.len(), 3);
+        for (release, pointer_id) in releases[..2].iter().zip([1, 2]) {
+            assert_eq!(release.type_, ffi::INPUT_TYPE_TOUCH);
+            assert_eq!(release.pointer_id, pointer_id);
+            assert_eq!(release.action, ffi::INPUT_ACTION_UP);
+            assert!(matches!(
+                translate(&mut backend, release),
+                Some(InputEvent::TouchUp { event }) if event.device() == device
+            ));
+        }
+        assert!(matches!(
+            translate(&mut backend, &releases[2]),
+            Some(InputEvent::TouchFrame { .. })
+        ));
+        assert!(backend.take_releases().is_empty());
+
+        // A new consumer session must reuse the same registered device.
+        backend.queue_consumer_device_added();
+        assert!(backend.pop_pending().is_none());
     }
 }
 

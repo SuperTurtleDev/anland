@@ -344,6 +344,10 @@ impl Anland {
 
         self.create_dmabuf_global(niri);
         self.add_output(niri);
+
+        // Register the persistent virtual device before polling consumer input.
+        self.input_backend.queue_consumer_device_added();
+
         // Android already provides committed UTF-8 text. Act as an input method
         // for the focused text-input-v3 client even when no Wayland IME is bound.
         // Enable before focus is established so Smithay sends enter on focus.
