@@ -478,6 +478,34 @@ extern "C" void awl_audio_call(void *host, int op, int endpoint, int stream,
     if (out) AParcel_delete(out);
 }
 
+#include "awl_anw_bridge.h"
+#include <android/native_window_aidl.h>
+extern "C" int awl_anw_host_call(void *host, int op, uint32_t instance, const int32_t geometry[4],
+                                  int32_t actual[4], void **window, void *events) {
+    auto *ctrl=static_cast<AIBinder*>(host);
+    if (!ctrl || !k_ctrl_class || !AIBinder_associateClass(ctrl,k_ctrl_class)) return 1;
+    AParcel *in=nullptr,*out=nullptr;
+    if(AIBinder_prepareTransaction(ctrl,&in)!=STATUS_OK)return 1;
+    int32_t fields[6]={op,static_cast<int32_t>(instance)};
+    if(geometry)memcpy(fields+2,geometry,4*sizeof(int32_t));
+    for(int32_t v:fields)if(AParcel_writeInt32(in,v)!=STATUS_OK){AParcel_delete(in);return 5;}
+    if(op==ANW_OPEN && AParcel_writeStrongBinder(in,static_cast<AIBinder*>(events))!=STATUS_OK){AParcel_delete(in);return 5;}
+    int32_t status=1;
+    if(AIBinder_transact(ctrl,16,&in,&out,0)==STATUS_OK && out) {
+        if(AParcel_readInt32(out,&status)!=STATUS_OK)status=5;
+        if(!status && op!=ANW_CLOSE) {
+            for(int i=0;i<4;++i)if(AParcel_readInt32(out,&actual[i])!=STATUS_OK)status=5;
+            if(!status && op==ANW_OPEN) {
+                ANativeWindow *w=nullptr;
+                if(ANativeWindow_readFromParcel(out,&w)!=STATUS_OK || !w)status=5;
+                if(window)*window=w;else if(w)ANativeWindow_release(w);
+            }
+        }
+    }
+    if(out)AParcel_delete(out);
+    return status;
+}
+
 /* ---------------- window event subscriptions (#35) ----------------
  * Subscriber apps pass a binder ("anland.IEvents") over T_SUBSCRIBE; the
  * daemon pushes oneway lifecycle events (AWL_E_*) to it. Scope: root(0)/

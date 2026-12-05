@@ -314,6 +314,34 @@ foreach(kind server-header client-header private-code)
     DEPENDS ${AUDIO_XML})
 endforeach()
 
+set(ANW_XML ${CMAKE_CURRENT_SOURCE_DIR}/protocols/awl-anw-v1.xml)
+foreach(kind server-header client-header private-code)
+  if(kind STREQUAL "private-code")
+    set(anw_file awl-anw-v1-protocol.c)
+  elseif(kind STREQUAL "server-header")
+    set(anw_file awl-anw-v1-server-protocol.h)
+  else()
+    set(anw_file awl-anw-v1-client-protocol.h)
+  endif()
+  add_custom_command(OUTPUT ${AWL_GENERATED}/${anw_file}
+    COMMAND ${WAYLAND_SCANNER} ${kind} ${ANW_XML} ${AWL_GENERATED}/${anw_file}
+    DEPENDS ${ANW_XML})
+endforeach()
+
+set(AWL_DMABUF_XML ${CMAKE_CURRENT_SOURCE_DIR}/protocols/awl-dmabuf-v1.xml)
+foreach(kind server-header client-header private-code)
+  if(kind STREQUAL "private-code")
+    set(dmabuf_file awl-dmabuf-v1-protocol.c)
+  elseif(kind STREQUAL "server-header")
+    set(dmabuf_file awl-dmabuf-v1-server-protocol.h)
+  else()
+    set(dmabuf_file awl-dmabuf-v1-client-protocol.h)
+  endif()
+  add_custom_command(OUTPUT ${AWL_GENERATED}/${dmabuf_file}
+    COMMAND ${WAYLAND_SCANNER} ${kind} ${AWL_DMABUF_XML} ${AWL_GENERATED}/${dmabuf_file}
+    DEPENDS ${AWL_DMABUF_XML})
+endforeach()
+
 set(PAD_XML ${CMAKE_CURRENT_SOURCE_DIR}/protocols/awl-virt-touchpad-protocol-v1.xml)
 foreach(kind server-header client-header private-code)
   if(kind STREQUAL "private-code")
@@ -384,6 +412,14 @@ add_executable(waylandbridge
   awl_virt_touchpad.c
   ${AWL_GENERATED}/awl-virt-touchpad-protocol-v1.c
   ${AWL_GENERATED}/awl-virt-touchpad-protocol-v1-server-protocol.h
+  awl_dmabuf_table.c
+  awl_dmabuf_export.cpp
+  ${AWL_GENERATED}/awl-dmabuf-v1-protocol.c
+  ${AWL_GENERATED}/awl-dmabuf-v1-server-protocol.h
+  awl_anw.c
+  awl_anw_bridge.cpp
+  ${AWL_GENERATED}/awl-anw-v1-protocol.c
+  ${AWL_GENERATED}/awl-anw-v1-server-protocol.h
   awl_audio.c
   ${AWL_GENERATED}/awl-audio-v1-protocol.c
   ${AWL_GENERATED}/awl-audio-v1-server-protocol.h
@@ -423,6 +459,7 @@ add_executable(waylandbridge
   waylandbridge.cpp
 )
 target_include_directories(waylandbridge PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/mapper
   ${AWL}/include ${AWL_GENERATED}
   ${WAYLAND_SRC}/src
   ${AWL_GENERATED}/config
@@ -430,7 +467,7 @@ target_include_directories(waylandbridge PRIVATE
   ${AWL}/third_party/include  # sys/ucred.h shim
   ${LIBFFI_DIR}/include)
 target_link_libraries(waylandbridge
-  PRIVATE wayland-server-static binder_ndk android log EGL GLESv3 nativewindow)
+  PRIVATE wayland-server-static binder_ndk android log EGL GLESv3 nativewindow dl)
 set_target_properties(waylandbridge PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY ${AWL_OUT}
   COMPILE_OPTIONS "-Wno-unused-parameter")   # protocol handlers have unused params
@@ -445,6 +482,17 @@ target_link_libraries(awlaudio PRIVATE wayland-client-static m)
 set_target_properties(awlaudio PROPERTIES OUTPUT_NAME libawlaudio.so
   RUNTIME_OUTPUT_DIRECTORY ${AWL_OUT}
   COMPILE_OPTIONS "-Wno-unused-parameter")
+
+add_executable(awl_anw_test awl_anw_test.c
+  ${AWL_GENERATED}/xdg-shell-protocol.c
+  ${AWL_GENERATED}/xdg-shell-client-protocol.h
+  ${AWL_GENERATED}/awl-dmabuf-v1-protocol.c
+  ${AWL_GENERATED}/awl-dmabuf-v1-client-protocol.h
+  ${AWL_GENERATED}/awl-anw-v1-protocol.c
+  ${AWL_GENERATED}/awl-anw-v1-client-protocol.h)
+target_link_libraries(awl_anw_test PRIVATE wayland-client-static EGL GLESv2)
+set_target_properties(awl_anw_test PROPERTIES OUTPUT_NAME libawlanwtest.so
+  RUNTIME_OUTPUT_DIRECTORY ${AWL_OUT} COMPILE_OPTIONS "-Wno-unused-parameter")
 
 add_executable(awlpadtest awl_virt_touchpad_test.c
   ${AWL_GENERATED}/xdg-shell-protocol.c

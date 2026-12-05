@@ -185,6 +185,7 @@ public class AwlWindowActivity extends Activity {
      */
     class CtrlBinder extends Binder {
         final AwlAudio audio = new AwlAudio(AwlWindowActivity.this);
+        final AwlAnw anw = new AwlAnw(AwlWindowActivity.this);
         CtrlBinder() {
             /* Publish the descriptor: the daemon's libbinder_ndk
              * AIBinder_associateClass() queries it (INTERFACE_TRANSACTION)
@@ -203,10 +204,10 @@ public class AwlWindowActivity extends Activity {
             } catch (Exception e) {
                 return false;   /* descriptor mismatch (not from the daemon) — reject */
             }
-            if (code == 11) {
+            if (code == 11 || code == 16) {
                 if (Binder.getCallingUid() != 0 || reply == null) return false;
                 long identity = Binder.clearCallingIdentity();
-                try { audio.transact(data, reply); }
+                try { if (code == 11) audio.transact(data, reply); else anw.transact(data, reply); }
                 finally { Binder.restoreCallingIdentity(identity); }
                 return true;
             }
@@ -224,7 +225,7 @@ public class AwlWindowActivity extends Activity {
                 return true;
             }
             if (code == C_CLOSE) {
-                audio.setActive(false);
+                audio.setActive(false); anw.setActive(false);
                 Log.i(TAG, "win " + id + ": CLOSE via ctrl channel");
                 finishingByGone = true;
                 runOnUiThread(() -> finishAndDropTask());
@@ -301,7 +302,7 @@ public class AwlWindowActivity extends Activity {
         @Override
         public void binderDied() {
             Log.e(TAG, "win " + id + ": daemon gone (binder death) -> finish");
-            if (ctrl != null) { ctrl.audio.setActive(false); }
+            if (ctrl != null) { ctrl.audio.setActive(false); ctrl.anw.setActive(false); }
             finishingByGone = true;   /* DETACH has nowhere to go now */
             /* the wl-side selection died with the daemon — clear the push
              * bookkeeping; once a new daemon is up, the focused window
@@ -330,7 +331,7 @@ public class AwlWindowActivity extends Activity {
     public static void finishById(long id) {
         AwlWindowActivity a = LIVE.get(id);
         if (a != null) {
-            if (a.ctrl != null) { a.ctrl.audio.setActive(false); }
+            if (a.ctrl != null) { a.ctrl.audio.setActive(false); a.ctrl.anw.setActive(false); }
             a.finishingByGone = true;
             a.finishAndDropTask();
             Log.i(TAG, "win " + id + " finished (client gone)");
@@ -394,7 +395,7 @@ public class AwlWindowActivity extends Activity {
         setVirtualTouchpad(false);
         virtualX = virtualY = Float.NaN;
         boolean firstBind = id < 0;
-        if (ctrl != null) { ctrl.audio.setActive(false); }
+        if (ctrl != null) { ctrl.audio.setActive(false); ctrl.anw.close(); }
         if (!firstBind) {   /* switching away from a bound window */
             if (attached) AwlClient.pause(id, host);   /* daemon detaches the old id */
             setPointerCaptureMode(CAPTURE_NONE, 0, 0, 0, 0);   /* the old window's constraint does not carry over */
@@ -405,6 +406,7 @@ public class AwlWindowActivity extends Activity {
         host = HOST_SEQ.incrementAndGet();
         ctrl = new CtrlBinder();
         ctrl.audio.setActive(audioResumed);
+        ctrl.anw.setActive(audioResumed);
         /* lastW/H keep the surface size (an Android-window property, not a
          * wayland-window one): if surfaceChanged already fired while awaiting,
          * they are exactly what the catch-up below needs — resetting them
@@ -568,6 +570,8 @@ public class AwlWindowActivity extends Activity {
         setupFullscreen();   /* immersive */
     }
 
+    FrameLayout anwRoot() { return root; }
+
     /* Immersive fullscreen: hide status bar + navigation bar, swipe-revealed
      * as transient overlays, extend into the display cutout area. */
     private void setupFullscreen() {
@@ -705,7 +709,7 @@ public class AwlWindowActivity extends Activity {
     protected void onResume() {
         super.onResume();
         audioResumed = true;
-        if (ctrl != null) { ctrl.audio.setActive(true); }
+        if (ctrl != null) { ctrl.audio.setActive(true); ctrl.anw.setActive(true); }
         setupFullscreen();   /* the system may reset immersive mode */
         Awl.registerCallback(winEvents);
         Awl.acquire();   /* process event subscription (sibling windows dying while this one is foreground) */
@@ -729,7 +733,7 @@ public class AwlWindowActivity extends Activity {
         if (extraKeys != null) extraKeys.cancel();
         cancelScreenInput();
         audioResumed = false;
-        if (ctrl != null) { ctrl.audio.setActive(false); }
+        if (ctrl != null) { ctrl.audio.setActive(false); ctrl.anw.setActive(false); }
         fireHost((cbs, win, act) -> cbs.onHostPause(win, act));
         if (clipMgr != null)
             clipMgr.removePrimaryClipChangedListener(clipListener);
@@ -2011,7 +2015,7 @@ public class AwlWindowActivity extends Activity {
     protected void onDestroy() {
         getSharedPreferences("awl",MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(keyboardSettings);
         clearExtraKeys();
-        if (ctrl != null) { ctrl.audio.setActive(false); }
+        if (ctrl != null) { ctrl.audio.setActive(false); ctrl.anw.close(); }
         fireHost((cbs, win, act) -> cbs.onHostDestroy(win, act));
         if (isFinishing() && id >= 0) Awl.hostGone(id);   /* keep the entry across re-creation */
         LIVE.remove(id);

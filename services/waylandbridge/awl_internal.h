@@ -101,6 +101,9 @@ struct awl_frame_cb {
  *   - a 1-bit flag → the W1/W2 word matching its writer threads;
  *   - everything else → the group matching its size. */
 struct awl_surface {
+    bool anw_bound;
+    uint64_t dmabuf_highwater;
+    struct awl_dmabuf_table *dmabuf_table;
     uint64_t id;                     /* window id (globally unique; same id on the Java side) */
     struct wl_resource* resource;
     struct wl_list link;             /* server.surfaces */
@@ -601,6 +604,7 @@ void awl_input_constr_remap(uint64_t root_id);
  *    topology write lock). */
 void awl_idle_setup(void);
 void awl_audio_setup(void);
+void awl_anw_setup(void);
 void awl_virt_touchpad_setup(void);
 void awl_virt_keyboard_setup(void);
 void awl_screen_setup(void);
@@ -608,6 +612,7 @@ void awl_screen_root_created(struct wl_client *client, struct awl_surface *surfa
 void awl_screen_surface_gone(uint64_t root);
 void awl_virt_keyboard_surface_gone(uint64_t root);
 void awl_virt_touchpad_surface_gone(uint64_t root);
+void awl_dmabuf_table_setup(void);
 struct wl_event_loop *awl_client_loop(struct wl_client *client);
 uint64_t awl_idle_surface_gone(struct awl_surface* s);
 void awl_idle_gone_notify(uint64_t win);
