@@ -41,7 +41,8 @@ manifest 最多 64 KiB；只接受 `classes.dex`、manifest 和 `lib/<abi>/*.so`
 拒绝路径穿越、重复条目和未知文件。使用独立 DexClassLoader、宿主为 parent；
 API 不匹配、重复注册或环依赖拒绝导入。
 导入/删除对下一次 Activity resumed 或新 Activity 生效；不在线卸载正在执行的插件代码。
-旧版裸 `.dex` 文件不再加载，需重新打包为 `.awlplug` 导入。
+插件目录中不属于 `.awlplug` 解压目录的旧格式文件（裸 `.dex`、`.a`/`.b`/`.c`
+等）和相关产物目录直接忽略，不显示加载错误。
 更新同 ID 替换插件目录，已运行实例继续使用自己的类加载器直到退出当前 ready 周期。
 更新同 ID 保留原有禁用状态；删除插件同时清除其禁用状态。
 
@@ -163,7 +164,8 @@ Gradle Wrapper/工程，仅通过 `-PawlPluginSdk=/path/to/sdk.aar` 引用 SDK�
 管理界面验证列表展示、点击进入设置、长按菜单、禁用后设置页与服务不可用、
 启用后恢复、删除二次确认与取消；独立测试插件包验证键盘过滤/消费和 控件清理；
 宿主无插件时保持普通输入。插件包验证 ABI 选择、manifest 严格解析、声明与
-`lib/<abi>/*.so` 一致性、路径穿越/未知条目拒绝和同 ID 替换；旧 `.dex` 文件不再加载。
+`lib/<abi>/*.so` 一致性、路径穿越/未知条目拒绝和同 ID 替换；旧格式文件和
+非插件目录静默忽略。
 虚拟服务验证 `awl:always-on-services` 在 ready 后
 自动启动依赖、无需客户端请求、重复 enable noop、disable 返回 unsupported，
 以及启动失败回滚与下一次 Surface attach 时重新启动。

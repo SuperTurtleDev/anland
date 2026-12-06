@@ -172,11 +172,7 @@ public final class AwlPlugins {
         Set<String> disabled=disabledIds(context);
         File[] files=directory(context).listFiles();
         if(files!=null){Arrays.sort(files);for(File file:files)try{
-            if(!file.isDirectory()){
-                if(file.getName().endsWith(".dex"))registry.catalog.errors.add(file.getName()+": legacy .dex ignored; import .awlplug");
-                continue;
-            }
-            if(!pluginDirectory(file))continue;
+            if(!pluginDirectory(file))continue; // legacy files, oat and other artifacts
             Installed installed=load(context,file);String id=installed.plugin.id();
             if(!file.getName().equals(id))throw new IllegalArgumentException("Plugin ID/directory mismatch");
             if(disabled.contains(id)){
