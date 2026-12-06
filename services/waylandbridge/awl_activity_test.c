@@ -127,10 +127,10 @@ static char plugin_query_text[3073];
 static void plugin_value(void *data,struct awl_activity_features_v1 *f,uint32_t serial,const char *key,uint32_t status,const char *value) {
     plugin_query_status=status;snprintf(plugin_query_text,sizeof(plugin_query_text),"%s",value);
 }
-static void plugin_fd(void *data,struct awl_activity_features_v1 *f,uint32_t serial,const char *id,const char *key,int32_t fd) {
+static void plugin_fd(void *data,struct awl_activity_features_v1 *f,uint32_t serial,const char *key,int32_t fd) {
     struct client*c=data;assert(serial<256&&fd>=0&&c->fd_result[serial]==-1);
     c->fd_value[serial]=fd;c->fd_result[serial]=0;
-    printf("fd %u %s %s %d\n",serial,id,key,fd);
+    printf("fd %u %s %d\n",serial,key,fd);
 }
 static const struct awl_activity_features_v1_listener feature_listener={feature_result,plugin_value,plugin_fd};
 static void audio_ready(void *data,struct awl_audio_window_v1 *a){((struct client*)data)->audio_ready=1;}
@@ -155,7 +155,7 @@ static void check_service(struct client *c) {
     printf("services ready audio_outputs=%d cameras=%d\n",c->output_count,c->camera_count);
     awl_audio_window_v1_destroy(audio);awl_camera_service_v1_destroy(camera);
     c->toast=-1;
-    awl_activity_features_v1_enable(c->actions,1,"awl:toast","{\"text\":\"Activity ready / EGL control\"}");
+    awl_activity_features_v1_setvar(c->actions,1,"awl:toast:show","{\"text\":\"Activity ready / EGL control\"}");
     uint64_t deadline=now()+5000;while(c->toast<0 && now()<deadline)pump(c,50);
     assert(c->toast==0);
 }
@@ -235,44 +235,62 @@ static void plugin_global(void*d,struct wl_registry*r,uint32_t name,const char*i
     }
 }
 static const struct wl_registry_listener plugin_registry_l={plugin_global,removed};
-static const char *plugin_query(struct client *c,const char *key){
-    plugin_query_status=-1;awl_activity_features_v1_query(c->actions,10,key);
+static const char *plugin_text(struct client *c,const char *key){
+    plugin_query_status=-1;awl_activity_features_v1_getvar(c->actions,10,key);
     uint64_t end=now()+5000;while(plugin_query_status<0&&now()<end)pump(c,25);
     assert(plugin_query_status==0);return plugin_query_text;
 }
-static void plugin_call(struct client*c,const char *id,int enable,int expected){
+static int plugin_status(struct client*c,const char *key,int expected){
+    plugin_query_status=-1;awl_activity_features_v1_getvar(c->actions,10,key);
+    uint64_t end=now()+5000;while(plugin_query_status<0&&now()<end)pump(c,25);
+    assert(plugin_query_status==expected);return plugin_query_status;
+}
+static void plugin_call(struct client*c,const char *id,int start,int expected){
     c->toast=-1;
-    if(enable)awl_activity_features_v1_enable(c->actions,11,id,"{}");
-    else awl_activity_features_v1_disable(c->actions,11,id,"{}");
+    if(start)awl_activity_features_v1_start(c->actions,11,id);else awl_activity_features_v1_stop(c->actions,11,id);
     uint64_t end=now()+5000;while(c->toast<0&&now()<end)pump(c,25);assert(c->toast==expected);
 }
 static int plugin_last_fd;
-static int plugin_fd_call(struct client*c,const char *id,const char *key){
+static int plugin_fd_call(struct client*c,const char *key){
     static uint32_t next=20;uint32_t serial=next++;assert(serial<256);
     c->fd_result[serial]=-1;c->fd_value[serial]=-1;
-    awl_activity_features_v1_request_fd(c->actions,serial,id,key);
+    awl_activity_features_v1_get_fd(c->actions,serial,key);
     uint64_t end=now()+5000;while(c->fd_result[serial]<0&&now()<end)pump(c,25);
     assert(c->fd_result[serial]>=0);
     plugin_last_fd=c->fd_result[serial]==0?c->fd_value[serial]:-1;
     return c->fd_result[serial];
 }
-static void probe_stats(struct client*c,const char*key,int *starts,int *stops,int *clicks,int *keys){assert(sscanf(plugin_query(c,key),"%d,%d,%d,%d",starts,stops,clicks,keys)==4);}
+static void probe_stats(struct client*c,const char*key,int *starts,int *stops,int *clicks,int *keys){assert(sscanf(plugin_text(c,key),"%d,%d,%d,%d",starts,stops,clicks,keys)==4);}
 static int plugin_test(void){
     struct client c;connect_client(&c);
     struct wl_registry *r=wl_display_get_registry(c.display);wl_registry_add_listener(r,&plugin_registry_l,NULL);assert(wl_display_roundtrip(c.display)>=0&&plugin_seat);
-    create_root(&c);assert(!strcmp(plugin_query(&c,"awl:touchpad:version"),"1.0"));
-    assert(plugin_fd_call(&c,"awl:probe-first","probe")==5); // known but not enabled
-    assert(plugin_fd_call(&c,"awl:no-such-service","probe")==2);
-    plugin_call(&c,"awl:probe-group",1,0);plugin_call(&c,"awl:probe-group",1,0);
-    assert(plugin_fd_call(&c,"awl:probe-first","probe")==0);
+    create_root(&c);assert(!strcmp(plugin_text(&c,"awl:touchpad:version"),"1.0"));
+    // The host starts the always-on set at every ready; the member got no client request.
+    {const char *stats;uint64_t until=now()+5000;
+     do{stats=plugin_text(&c,"awl:probe-second:auto");if(strcmp(stats,"1,0"))pump(&c,50);}while(strcmp(stats,"1,0")&&now()<until);
+     assert(!strcmp(stats,"1,0"));}
+    // Longest id first; an id that does not consume a key lets a shorter one try.
+    assert(!strcmp(plugin_text(&c,"awl:probe-first:deep:leaf"),"leaf"));
+    assert(!strcmp(plugin_text(&c,"awl:probe-first:shared:x"),"second")); // another plugin owns the nested id
+    assert(!strcmp(plugin_text(&c,"awl:probe-first:chain"),"chain"));
+    assert(plugin_status(&c,"awl:probe-first:custom",8)==8); // a plugin-defined status travels unchanged
+    assert(plugin_fd_call(&c,"awl:probe-first:probe")==5); // known route, its service is not started: error_not_ready
+    assert(plugin_fd_call(&c,"awl:no-such:probe")==1); // no id consumed the key
+    plugin_call(&c,"awl:no-such-service",1,1);
+    plugin_call(&c,"awl:probe-group",1,0);plugin_call(&c,"awl:probe-group",1,0); // every member answers busy: the set still succeeds
+    assert(plugin_fd_call(&c,"awl:probe-first:probe")==0);
     char fd_byte;assert(plugin_last_fd>=0&&read(plugin_last_fd,&fd_byte,1)==1&&fd_byte==0);
     close(plugin_last_fd);
-    assert(plugin_fd_call(&c,"awl:probe-first","bad")==3); // handler returns -1
+    assert(plugin_fd_call(&c,"awl:probe-first:bad")==1); // the route declines and nothing shorter consumes it
     int starts,stops,clicks,keys;probe_stats(&c,"awl:probe-first:stats",&starts,&stops,&clicks,&keys);assert(starts==1&&!stops);
+    // Both fall through to awl:probe-first: the nested ids only answer their own keys.
+    probe_stats(&c,"awl:probe-first:deep:stats",&starts,&stops,&clicks,&keys);assert(starts==1&&!stops);
+    probe_stats(&c,"awl:probe-first:shared:stats",&starts,&stops,&clicks,&keys);assert(starts==1&&!stops);
+    assert(plugin_status(&c,"awl:probe-first:deep:missing",1)==1);
     printf("PLUGIN_CONTROLS_READY %llu\n",(unsigned long long)c.sub.id);
     uint64_t end=now()+20000;
     do{probe_stats(&c,"awl:probe-second:stats",&starts,&stops,&clicks,&keys);if(!clicks)pump(&c,50);}while(!clicks&&now()<end);
-    assert(clicks==1&&starts==1&&!plugin_touches);
+    assert(clicks>=1&&starts==1&&!plugin_touches); // at least one tap reached the lower button through the non-consuming control
     probe_stats(&c,"awl:probe-first:stats",&starts,&stops,&clicks,&keys);assert(!clicks);
     puts("PLUGIN_KEYS_READY");wait_count(&c,&plugin_key_up,1);assert(plugin_key_down==1&&plugin_last_key==46); // A -> B -> C
     puts("PLUGIN_CONSUME_READY");
@@ -282,24 +300,35 @@ static int plugin_test(void){
     probe_stats(&c,"awl:probe-second:stats",&starts,&stops,&clicks,&keys);assert(keys==2);
     plugin_call(&c,"awl:probe-group",0,0);
     probe_stats(&c,"awl:probe-first:stats",&starts,&stops,&clicks,&keys);assert(stops==1);
+    plugin_call(&c,"awl:probe-failing",1,3); // one member refuses: the set answers error_generic...
+    probe_stats(&c,"awl:probe-first:stats",&starts,&stops,&clicks,&keys);assert(starts==2&&stops==1); // ...and what it started keeps running
+    plugin_call(&c,"awl:probe-failing",0,0);
+    probe_stats(&c,"awl:probe-first:stats",&starts,&stops,&clicks,&keys);assert(stops==2);
+    assert(!strcmp(plugin_text(&c,"awl:probe-first:api"),"chain,2")); // a plugin drives another plugin through the same routing
+    probe_stats(&c,"awl:probe-second:stats",&starts,&stops,&clicks,&keys);assert(starts==2&&stops==2);
     int touches=plugin_touches;puts("PLUGIN_CONTROLS_REMOVED");wait_count(&c,&plugin_touches,touches+1);
-    plugin_call(&c,"awl:nested-compsitor-services",1,0);plugin_call(&c,"awl:nested-compsitor-services",1,0);
+    plugin_call(&c,"awl:nested-compsitor-services",1,0);plugin_call(&c,"awl:nested-compsitor-services",1,0); // a busy member still succeeds
+    plugin_call(&c,"awl:touchpad",1,2); // a single service answers for itself: busy
     int moves=plugin_pointer_moves,buttons=plugin_buttons;touches=plugin_touches;
-    assert(plugin_fd_call(&c,"awl:touchpad","probe")==3); // no FdRequestHandler
+    assert(plugin_fd_call(&c,"awl:touchpad:probe")==1); // touchpad registers no getFd handler
     puts("PLUGIN_TOUCHPAD_READY");end=now()+20000;
     while((plugin_pointer_moves<=moves || plugin_buttons<buttons+2)&&now()<end)pump(&c,50);
     assert(plugin_pointer_moves>moves&&plugin_buttons==buttons+2&&plugin_touches==touches);
-    plugin_call(&c,"awl:touchpad",0,6); // active dependency cannot be individually disabled
-    plugin_call(&c,"awl:nested-compsitor-services",0,0);
+    plugin_call(&c,"awl:touchpad",0,0); // forwarded to the running instance
+    plugin_call(&c,"awl:nested-compsitor-services",0,0); // nothing left: a no-op
     puts("PLUGIN_TOUCHPAD_REMOVED");wait_count(&c,&plugin_touches,touches+1);
     plugin_call(&c,"awl:nested-compsitor-services",1,0);
     printf("PLUGIN_PAUSE_READY %llu\n",(unsigned long long)c.sub.id);
     wait_count(&c,&c.sub.left,1);puts("PLUGIN_RESUME_READY");wait_count(&c,&c.sub.ready,2);
-    assert(!strcmp(plugin_query(&c,"awl:touchpad:version"),"1.0"));
+    // A new ready period is a new plugin instance, and the host starts always-on again.
+    {const char *stats;uint64_t until=now()+5000;
+     do{stats=plugin_text(&c,"awl:probe-second:auto");if(strcmp(stats,"1,0"))pump(&c,50);}while(strcmp(stats,"1,0")&&now()<until);
+     assert(!strcmp(stats,"1,0"));}
+    assert(!strcmp(plugin_text(&c,"awl:touchpad:version"),"1.0")); // routes answer while no service runs
     touches=plugin_touches;puts("PLUGIN_RESUMED_DIRECT");wait_count(&c,&plugin_touches,touches+1);
     plugin_call(&c,"awl:nested-compsitor-services",1,0);plugin_call(&c,"awl:nested-compsitor-services",0,0);
     xdg_toplevel_destroy(c.top);assert(wl_display_roundtrip(c.display)>=0);wl_display_disconnect(c.display);
-    puts("PASS plugin packages, virtual dependency, native Z/passthrough, key chain and touchpad lifecycle");return 0;
+    puts("PASS plugin packages, service sets, always-on set, plugin API, native Z/passthrough, key chain, key routing and touchpad lifecycle");return 0;
 }
 
 int main(int argc,char **argv) {

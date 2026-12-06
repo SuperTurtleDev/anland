@@ -21,9 +21,9 @@ host resource IDs or binary Android resources to resolve from the package.
 
 Enable touchpad mode in its settings. After the root Activity resumes, bind
 `awl-activity-protocol-v1`, wait for ready, get the root's
-`awl_activity_features_v1`, and enable `awl:nested-compsitor-services` with `{}`.
-Query `awl:touchpad:version` through the root feature object. Each Activity has
-independent running services, controls and input hooks.
+`awl_activity_features_v1`, and start `awl:nested-compsitor-services`.
+`getvar("awl:touchpad:version")` on the root feature object returns the version.
+Each Activity has independent running services, controls and input hooks.
 
 `Touchpad.java` is adapted from the repository's legacy
 `anland/consumers/anland_v5/android_consumer/app/src/main/java/com/anland/consumer/Touchpad.java`

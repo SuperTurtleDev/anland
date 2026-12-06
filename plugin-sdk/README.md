@@ -1,6 +1,6 @@
 # AWL Activity plugin SDK
 
-This independent Android library provides API 1 for trusted `.awlplug` plugin
+This independent Android library provides API 2 for trusted `.awlplug` plugin
 packages. It has its own Gradle Wrapper and no dependency on the host application.
 
 ```sh
@@ -20,5 +20,12 @@ optional `lib/<abi>/*.so`. JNI libraries are loaded by plugin code with
 `System.loadLibrary()`; the host adds the extracted ABI directory to the plugin
 class loader. The manifest's `<jni><library name="libxxx.so"/></jni>` entries must
 match the `.so` files for the selected ABI.
-A `Service` may additionally implement `AwlPlugin.FdRequestHandler` to answer
-`request_fd`; returning -1 means the key is unsupported.
+A plugin registers ids (`awl:touchpad`, ...) with `PluginApi`: `getvar`, `setvar`
+and `getFd` handlers answer the keys that start with `id:`, and `service(id,
+factory)` gives an id a `start()`/`stop()` lifecycle. `join(id, setId)` puts a
+service into a set: a start or stop of the set is sent to every member. Inside
+handlers the same `PluginApi` routes the plugin's own `start`, `stop`, `getvar`,
+`setvar` and `getFd` calls; the host handles no dependencies. The longest
+matching id is asked first; a handler that returns null, false or -1 leaves the
+key to a shorter id. Throw `Status.Failure(status)` for a definitive status.
+Handlers run on the UI thread and must return quickly. See `../docs/activity_plugins.md`.

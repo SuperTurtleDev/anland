@@ -10,6 +10,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import com.anlandnext.awl.plugin.AwlPlugin;
+import com.anlandnext.awl.plugin.Status;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -48,18 +49,27 @@ final class AwlPluginRuntime {
     void startAlwaysOn(){
         ui();if(closed||alwaysOn)return;
         alwaysOn=true;
-        int status=registry.graph.enable(AwlPlugins.ALWAYS_ON,"{}");
+        int status=registry.graph.enable(AwlPlugins.ALWAYS_ON);
         if(status!=0)Log.e("AwlPlugins","Always-on services: "+status);
     }
     private static void ui(){if(Looper.myLooper()!=Looper.getMainLooper())throw new IllegalStateException("Plugin API requires UI thread");}
-    int apply(String id,String args,boolean enabled){
-        ui();if(closed)return 5;
-        if(!enabled && AwlPlugins.ALWAYS_ON.equals(id))return 3;
-        try{return enabled?registry.graph.enable(id,args):registry.graph.disable(id);}
-        catch(RuntimeException | LinkageError e){Log.e("AwlPlugins","Service "+id,e);return 7;}
+    /** op: 0 stop, 1 start, 2 getvar, 3 getFd, 4 setvar (args is the value). An fd in the reply belongs to the caller. */
+    AwlPlugins.Reply request(int op,Activity activity,String target,String args) {
+        ui();if(closed)return new AwlPlugins.Reply(Status.ERROR_NOT_READY);
+        try{
+            switch(op){
+                case 0:return new AwlPlugins.Reply(registry.graph.disable(target));
+                case 1:return new AwlPlugins.Reply(registry.graph.enable(target));
+                case 2:{
+                    String value=registry.routes.getvar(activity,target);
+                    return AwlPlugins.validValue(value)?new AwlPlugins.Reply(Status.SUCCESS,value):new AwlPlugins.Reply(Status.ERROR_RUNTIME);
+                }
+                case 3:return new AwlPlugins.Reply(Status.SUCCESS,registry.routes.getFd(activity,target));
+                default:registry.routes.setvar(activity,target,args);return new AwlPlugins.Reply(Status.SUCCESS);
+            }
+        }catch(Status.Failure e){return new AwlPlugins.Reply(e.status);}
+        catch(RuntimeException | LinkageError e){Log.e("AwlPlugins","Service "+target,e);return new AwlPlugins.Reply(Status.ERROR_RUNTIME);}
     }
-    String query(String key){ui();return closed?null:registry.query(key);}
-    AwlPlugins.Fd requestFd(String id,String key){ui();return closed?new AwlPlugins.Fd(5,-1):registry.requestFd(id,key);}
     private static String keyId(KeyEvent e){return e.getDeviceId()+":"+e.getKeyCode()+":"+e.getScanCode();}
     private KeyEvent filter(List<Hook> chain,KeyEvent event){
         KeyEvent current=event;

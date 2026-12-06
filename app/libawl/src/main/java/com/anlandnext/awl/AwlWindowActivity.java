@@ -35,6 +35,7 @@ import android.view.inputmethod.SurroundingText;
 import android.view.inputmethod.TextAttribute;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import com.anlandnext.awl.plugin.Status;
 
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -120,10 +121,9 @@ public class AwlWindowActivity extends Activity {
                     this::dispatchKeyToWindow);
     }
     private void stopPlugins() { if (plugins != null) { plugins.close(); plugins = null; } }
-    int pluginAction(String id, String args, boolean enabled) { return plugins == null ? 5 : plugins.apply(id,args,enabled); }
-    String pluginValue(String key) { return plugins == null ? null : plugins.query(key); }
-    AwlPlugins.Fd pluginFd(String id, String key) {
-        return plugins == null ? new AwlPlugins.Fd(5,-1) : plugins.requestFd(id,key);
+    /** op: 0 stop, 1 start, 2 getvar, 3 getFd, 4 setvar (args is the value); the reply's fd belongs to the caller. */
+    AwlPlugins.Reply pluginRequest(int op, String id, String args) {
+        return plugins == null ? new AwlPlugins.Reply(Status.ERROR_NOT_READY) : plugins.request(op, this, id, args);
     }
     private EditText hiddenInput;
     private InputMethodManager imm;

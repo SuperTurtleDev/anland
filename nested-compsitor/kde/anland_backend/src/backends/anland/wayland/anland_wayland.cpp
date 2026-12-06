@@ -114,7 +114,7 @@ struct WaylandClient::Impl {
 
     std::array<std::unique_ptr<Instance>, kMaxInstance> instances;
     struct FeatureOp {
-        bool enable = false;
+        bool start = false;
         std::string key;
     };
     std::deque<FeatureOp> featureOps;
@@ -490,10 +490,10 @@ void sendNextFeatureOp(WaylandClient::Impl *i) {
     auto op = i->featureOps.front();
     i->featureOps.pop_front();
     i->featurePending = true;
-    if (op.enable) {
-        awl_activity_features_v1_enable(i->features, i->serial++, "awl:nested-compsitor-services", "{}");
+    if (op.start) {
+        awl_activity_features_v1_start(i->features, i->serial++, "awl:nested-compsitor-services");
     } else {
-        awl_activity_features_v1_query(i->features, i->serial++, op.key.c_str());
+        awl_activity_features_v1_getvar(i->features, i->serial++, op.key.c_str());
     }
 }
 

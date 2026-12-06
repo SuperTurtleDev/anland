@@ -42,7 +42,7 @@ def run(mode):
                      stdout=subprocess.DEVNULL)
             elif mode == 'normal':
                 deadline = time.monotonic() + 20
-                while not re.search(r'^result \d+ awl:toast 0$', path.read_text(), re.M):
+                while not re.search(r'^result \d+ awl:toast:show 0$', path.read_text(), re.M):
                     assert proc.poll() is None and time.monotonic() < deadline, path.read_text()
                     time.sleep(.1)
                 time.sleep(.6)  # Let the Activity/Toast transition reach the screen.

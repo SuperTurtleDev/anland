@@ -4,11 +4,14 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.os.ParcelFileDescriptor;
 import android.util.Log;
 import android.view.View;
 import com.anlandnext.awl.plugin.AwlPlugin;
+import com.anlandnext.awl.plugin.KeyRoutes;
 import com.anlandnext.awl.plugin.PluginPackage;
 import com.anlandnext.awl.plugin.ServiceGraph;
+import com.anlandnext.awl.plugin.Status;
 import dalvik.system.DexClassLoader;
 import java.io.File;
 import java.io.InputStream;
@@ -22,15 +25,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.function.Supplier;
 import org.json.JSONObject;
 
 /** App-local .awlplug catalog. No plugin names or graph are sent to the daemon. */
 public final class AwlPlugins {
     private static final String TAG="AwlPlugins";
     private static final String STATE="awl.plugins",DISABLED="disabled";
-    /** Host-owned virtual service enabled automatically at every Activity ready. */
+    /** Host-owned virtual service started automatically at every Activity ready. */
     public static final String ALWAYS_ON="awl:always-on-services";
+    /** Host-owned route id: plugins cannot register it or anything below it. */
+    static final String TOAST="awl:toast";
     static final class Installed {
         final File file; final AwlPlugin plugin; final String title;
         Installed(File f,AwlPlugin p,String t){file=f;plugin=p;title=t;}
@@ -57,76 +61,98 @@ public final class AwlPlugins {
         public final List<Entry> entries=new ArrayList<>();
         public final List<String> errors=new ArrayList<>();
     }
-    /** Service fd request: status is a protocol status; fd is valid only for ok. */
-    static final class Fd {
-        final int status,fd;
-        Fd(int status,int fd){this.status=status;this.fd=fd;}
+    /** One routed protocol request; an fd belongs to whoever holds the reply. */
+    static final class Reply {
+        final int status; final String value; int fd;
+        Reply(int status){this(status,"",-1);}
+        Reply(int status,String value){this(status,value,-1);}
+        Reply(int status,int fd){this(status,"",fd);}
+        Reply(int status,String value,int fd){this.status=status;this.value=value;this.fd=fd;}
+        void close(){if(fd>=0){int owned=fd;fd=-1;close(owned);}}
+        static void close(int fd){try{ParcelFileDescriptor.adoptFd(fd).close();}catch(Exception ignored){}}
     }
     interface Sessions { AwlPluginRuntime.Scope create(String pluginId,String serviceId); }
     static final class Registry {
         ServiceGraph graph=new ServiceGraph();
-        Map<String,Supplier<String>> values=new LinkedHashMap<>();
+        KeyRoutes<Activity> routes=new KeyRoutes<>((id,error)->Log.e(TAG,"Route "+id,error));
         Map<String,Page> pages=new LinkedHashMap<>();
         final Catalog catalog=new Catalog();
+        final List<Api> apis=new ArrayList<>();
+        final Activity activity; // null when the registry only lists plugins
+        Registry(Activity activity){this.activity=activity;}
+        private static void reserve(String id){
+            if(TOAST.equals(id) || id.startsWith(TOAST+":"))throw new IllegalArgumentException("Reserved ID: "+id);
+        }
+        /** The host is an ordinary route owner: Toast lives under awl:toast:. */
+        private void builtin(){
+            routes.getvar(TOAST,(activity,key)->key.equals(TOAST+":")?"{\"setvar\":[\"show\"]}":null);
+            routes.setvar(TOAST,(activity,key,value)->{
+                if(!key.equals(TOAST+":show"))return false;
+                if(!AwlFeatures.toast(activity,value))throw new Status.Failure(Status.ERROR_GENERIC);
+                return true;
+            });
+        }
         void add(Context context,Installed installed,Sessions sessions) throws Exception {
             AwlPlugin plugin=installed.plugin;
-            SharedPreferences prefs=preferences(context,plugin.id());
-            ServiceGraph next=graph.copyRegistration();
-            Map<String,Supplier<String>> nextValues=new LinkedHashMap<>(values);
-            Map<String,Page> nextPages=new LinkedHashMap<>(pages);
-            plugin.register(new AwlPlugin.Registration(){
-                public Context context(){return context;}
-                public SharedPreferences preferences(){return prefs;}
-                public void value(String key,Supplier<String> value){
-                    ServiceGraph.checkId(key);
-                    if(value==null || key.equals("awl:version") || key.equals("awl:toast") || nextValues.putIfAbsent(key,value)!=null)
-                        throw new IllegalArgumentException("Duplicate/reserved key: "+key);
-                }
-                public void settings(String id,String title,AwlPlugin.SettingsPage page){
-                    ServiceGraph.checkId(id);
-                    if(title==null || page==null || nextPages.putIfAbsent(id,new Page(plugin.id(),id,title,page,prefs))!=null)
-                        throw new IllegalArgumentException("Duplicate settings page: "+id);
-                }
-                public void service(String id,AwlPlugin.ServiceFactory factory){
-                    if(id.equals("awl:toast") || id.equals(ALWAYS_ON))throw new IllegalArgumentException("Reserved service");
-                    if(factory==null)throw new IllegalArgumentException("Missing service factory");
-                    next.service(id,args->{
-                        if(sessions==null)throw new IllegalStateException("No Activity session");
-                        AwlPluginRuntime.Scope scope=sessions.create(plugin.id(),id);
-                        AwlPlugin.Service service=null;
-                        try {
-                            service=factory.create(scope);
-                            service.start(new JSONObject(args));
-                            final AwlPlugin.Service running=service;
-                            return new ServiceGraph.Running(){
-                                public boolean canStop(){return running.canStop();}
-                                public int fd(String key) throws Exception {
-                                    return running instanceof AwlPlugin.FdRequestHandler
-                                        ? ((AwlPlugin.FdRequestHandler)running).fd(key) : -1;
-                                }
-                                public void stop(){
-                                    try{running.stop();}catch(Exception | LinkageError e){Log.e(TAG,"Stop "+id,e);}
-                                    finally{scope.close();}
-                                }
-                            };
-                        } catch(Exception | LinkageError e) {
-                            if(service!=null)try{service.stop();}catch(Exception | LinkageError ignored){}
-                            scope.close();Log.e(TAG,"Start "+id,e);throw e;
-                        }
-                    });
-                }
-                public void dependsOn(String service,String dependency){next.dependsOn(service,dependency);}
-            });
-            graph=next;values=nextValues;pages=nextPages;
+            Api api=new Api(context,plugin,preferences(context,plugin.id()),sessions);
+            plugin.register(api);
+            graph=api.next;routes=api.nextRoutes;pages=api.nextPages;apis.add(api);
         }
-        String query(String key) { Supplier<String> supplier=values.get(key);return supplier==null?null:supplier.get(); }
-        Fd requestFd(String id,String key) {
-            if(!graph.contains(id))return new Fd(2,-1);
-            if(!graph.isRunning(id))return new Fd(5,-1);
-            try {
-                int fd=graph.fd(id,key);
-                return fd<0?new Fd(3,-1):new Fd(0,fd);
-            } catch(Exception | LinkageError e) { Log.e(TAG,"Fd "+id,e); return new Fd(7,-1); }
+        void ready(){if(activity!=null)for(Api api:apis)api.ready=true;}
+        /** Registration handle; after the freeze the same object routes the plugin's own calls. */
+        private final class Api implements AwlPlugin.PluginApi {
+            final Context context;final AwlPlugin plugin;final SharedPreferences prefs;final Sessions sessions;
+            final ServiceGraph next=graph.copyRegistration();
+            final KeyRoutes<Activity> nextRoutes=routes.copyRegistration();
+            final Map<String,Page> nextPages=new LinkedHashMap<>(pages);
+            boolean ready;
+            Api(Context context,AwlPlugin plugin,SharedPreferences prefs,Sessions sessions){
+                this.context=context;this.plugin=plugin;this.prefs=prefs;this.sessions=sessions;
+            }
+            private void usable(){if(!ready)throw new IllegalStateException("Plugin API calls need a host Activity and a finished registration");}
+            private static void checked(int status) throws Status.Failure {if(status!=Status.SUCCESS)throw new Status.Failure(status);}
+            public Context context(){return context;}
+            public SharedPreferences preferences(){return prefs;}
+            public void settings(String id,String title,AwlPlugin.SettingsPage page){
+                ServiceGraph.checkId(id);
+                if(title==null || page==null || nextPages.putIfAbsent(id,new Page(plugin.id(),id,title,page,prefs))!=null)
+                    throw new IllegalArgumentException("Duplicate settings page: "+id);
+            }
+            public void getvar(String id,KeyRoutes.Getvar<Activity> handler){reserve(id);nextRoutes.getvar(id,handler);}
+            public void setvar(String id,KeyRoutes.Setvar<Activity> handler){reserve(id);nextRoutes.setvar(id,handler);}
+            public void getFd(String id,KeyRoutes.GetFd<Activity> handler){reserve(id);nextRoutes.getFd(id,handler);}
+            public void service(String id,AwlPlugin.ServiceFactory factory){
+                if(id.equals(ALWAYS_ON))throw new IllegalArgumentException("Reserved service");
+                next.service(id,factory==null?null:()->{
+                    if(sessions==null)throw new IllegalStateException("No Activity session");
+                    AwlPluginRuntime.Scope scope=sessions.create(plugin.id(),id);
+                    AwlPlugin.Service service=null;
+                    try {
+                        service=factory.create(scope);
+                        service.start();
+                        final AwlPlugin.Service running=service;
+                        return new ServiceGraph.Running(){
+                            public void stop(){
+                                try{running.stop();}catch(Exception | LinkageError e){Log.e(TAG,"Stop "+id,e);}
+                                finally{scope.close();}
+                            }
+                        };
+                    } catch(Status.Failure e) {scope.close();throw e;} // a status the plugin answers with is no error
+                    catch(Exception | LinkageError e) {
+                        if(service!=null)try{service.stop();}catch(Exception | LinkageError ignored){}
+                        scope.close();Log.e(TAG,"Start "+id,e);throw e;
+                    }
+                });
+            }
+            public void join(String id,String setId){
+                if(id.equals(ALWAYS_ON))throw new IllegalArgumentException("Reserved service");
+                next.join(id,setId);
+            }
+            public void start(String id) throws Status.Failure {usable();checked(graph.enable(id));}
+            public void stop(String id) throws Status.Failure {usable();checked(graph.disable(id));}
+            public String getvar(String key) throws Status.Failure {usable();return routes.getvar(activity,key);}
+            public void setvar(String key,String value) throws Status.Failure {usable();routes.setvar(activity,key,value);}
+            public int getFd(String key) throws Status.Failure {usable();return routes.getFd(activity,key);}
         }
     }
     public static SharedPreferences preferences(Context context,String id){return context.getSharedPreferences("awl.plugin."+id,Context.MODE_PRIVATE);}
@@ -168,7 +194,8 @@ public final class AwlPlugins {
         return new Installed(dir,plugin,title);
     }
     static Registry registry(Context context,Sessions sessions){
-        Registry registry=new Registry();registry.graph.virtual(ALWAYS_ON);
+        Registry registry=new Registry(sessions!=null && context instanceof Activity?(Activity)context:null);
+        registry.graph.service(ALWAYS_ON,null);registry.builtin();
         Set<String> disabled=disabledIds(context);
         File[] files=directory(context).listFiles();
         if(files!=null){Arrays.sort(files);for(File file:files)try{
@@ -184,7 +211,7 @@ public final class AwlPlugins {
                 registry.catalog.entries.add(new Entry(id,installed.title,false,Collections.unmodifiableList(pages)));
             }
         }catch(Exception | LinkageError e){Log.e(TAG,"Load "+file.getName(),e);registry.catalog.errors.add(file.getName()+": "+e.getMessage());}}
-        registry.graph.freeze();return registry;
+        registry.graph.freeze();registry.routes.freeze();registry.ready();return registry;
     }
     public static Catalog catalog(Context context){return registry(context,null).catalog;}
     /** Extracts and validates an .awlplug archive before replacing the plugin directory. */
@@ -194,13 +221,13 @@ public final class AwlPlugins {
             PluginPackage.extract(input,staging,Build.SUPPORTED_ABIS);
             Installed candidate=load(context,staging);
             String id=candidate.plugin.id();
-            Registry check=new Registry();
+            Registry check=new Registry(null);
             File[] files=directory(context).listFiles();
             if(files!=null){Arrays.sort(files);for(File file:files){
                 if(!pluginDirectory(file)||file.getName().equals(id))continue;
                 check.add(context,load(context,file),null);
             }}
-            check.add(context,candidate,null);check.graph.freeze();
+            check.add(context,candidate,null);check.graph.freeze();check.routes.freeze();
             replace(staging,new File(directory(context),id));
             return id;
         } finally {PluginPackage.deleteTree(staging);}

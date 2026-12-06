@@ -118,6 +118,6 @@ CI 会在每次 push/PR 时构建并上传产物。
 
 GPL-3.0。随附的第三方组件（libwayland、bubblewrap、Xwayland 等）保留各自许可证。
 
-[awl-feature-protocol-v1](docs/awl_feature_protocol_v1.md) 支持命名键查询和 Activity 功能请求，目前提供无窗口版本查询、绑定根窗口的 Toast 和插件服务 fd 申请。
+[awl-feature-protocol-v1](docs/awl_feature_protocol_v1.md) 按最长的插件 ID 前缀路由字符串键，提供无窗口版本查询、绑定根窗口的 Toast 和插件 fd。
 
 [awl-activity-protocol-v1](docs/awl_activity_protocol_v1.md) 支持无窗口监听本连接根窗口的实际就绪/离开事件，并按根窗口 ID 开关 AWL EGL 渲染器，保留 ANW 和 Activity 服务。

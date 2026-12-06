@@ -11,29 +11,34 @@ import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 import com.anlandnext.awl.plugin.AwlPlugin;
+import com.anlandnext.awl.plugin.Status;
 import java.util.Locale;
-import org.json.JSONObject;
 
 /** Separately installed dex: the host does not know touchpad or nested-service IDs. */
 public final class Entry implements AwlPlugin {
+    TouchpadService active; // one instance is this plugin's business: the host forwards every start
     public String id(){return "touchpad";}
     public String title(android.content.Context context){return Strings.get(context,"name");}
-    public void register(Registration r){
-        r.value("awl:touchpad:version",()->"1.0");
+    public void register(PluginApi r){
+        // Keys under awl:touchpad: reach this handler; anything but the version is left to shorter IDs.
+        r.getvar("awl:touchpad",(activity,key)->key.equals("awl:touchpad:version")?"1.0":null);
         r.settings("awl:touchpad:settings",Strings.get(r.context(),"name"),Entry::settings);
-        r.service("awl:touchpad",TouchpadService::new);
+        r.service("awl:touchpad",host->{
+            if(active!=null)throw new Status.Failure(Status.BUSY);
+            TouchpadService service=new TouchpadService(this,host);active=service;return service;
+        });
         if(r.preferences().getBoolean("touchpad_mode",false))
-            r.dependsOn("awl:nested-compsitor-services","awl:touchpad");
+            r.join("awl:touchpad","awl:nested-compsitor-services");
     }
     private static final class TouchpadService implements Service {
-        final Session host; PadView view; Handle mounted;
-        TouchpadService(Session host){this.host=host;}
-        public void start(JSONObject args){
+        final Entry owner; final Session host; PadView view; Handle mounted;
+        TouchpadService(Entry owner,Session host){this.owner=owner;this.host=host;}
+        public void start(){
             view=new PadView(host);
             // Ordinary Android View: full-screen here by choice, not an API constraint.
             mounted=host.view(view,new FrameLayout.LayoutParams(-1,-1));
         }
-        public void stop(){if(view!=null)view.cancel();if(mounted!=null)mounted.close();view=null;mounted=null;}
+        public void stop(){if(view!=null)view.cancel();if(mounted!=null)mounted.close();view=null;mounted=null;if(owner.active==this)owner.active=null;}
     }
     /**
      * Host-side position authority for the injected pointer. It never paints a

@@ -1,10 +1,10 @@
 # Activity 插件包
 
-插件系统只存在于 App/libawl。daemon 不加载插件包、不保存插件注册表或依赖图；
-对未知功能和键只做根窗口所有权校验、Binder 转发和 Wayland 回包。
+插件系统只存在于 App/libawl。daemon 不加载插件包、不保存插件注册表或服务集合；
+对未知 ID 和键只做根窗口所有权校验、Binder 转发和 Wayland 回包。
 独立产物 `awl-touchpad.awlplug` 通过 App 设置页导入，不打包到 APK/AAR。
 
-## 插件包格式与 API
+## 插件包格式
 
 `.awlplug` 是改名的 ZIP，安装时解压到 App 私有目录 `filesDir/awl-plugins/<id>/`：
 
@@ -33,24 +33,103 @@
 `System.loadLibrary("xxx")` 加载；宿主不自动加载，避免 JNI_OnLoad 绑定到宿主
 class loader。native 库和插件代码同进程、同权限，不是隔离沙箱。
 
+## API
+
 入口 `com.anlandnext.plugin.Entry`，公共无参数构造，实现
-`com.anlandnext.awl.plugin.AwlPlugin`，API 版本 1。宿主提供 API 类，插件包不打包 SDK。
-入口提供 id/title/apiVersion 和 register(Registration)。插件 ID 为 1–80 字节的
-字母、数字、点、下划线或横线，不能以点开头，并作为解压目录名。包总解压大小最多 64 MiB，
-manifest 最多 64 KiB；只接受 `classes.dex`、manifest 和 `lib/<abi>/*.so`，
-拒绝路径穿越、重复条目和未知文件。使用独立 DexClassLoader、宿主为 parent；
-API 不匹配、重复注册或环依赖拒绝导入。
-导入/删除对下一次 Activity resumed 或新 Activity 生效；不在线卸载正在执行的插件代码。
-插件目录中不属于 `.awlplug` 解压目录的旧格式文件（裸 `.dex`、`.a`/`.b`/`.c`
-等）和相关产物目录直接忽略，不显示加载错误。
-更新同 ID 替换插件目录，已运行实例继续使用自己的类加载器直到退出当前 ready 周期。
-更新同 ID 保留原有禁用状态；删除插件同时清除其禁用状态。
+`com.anlandnext.awl.plugin.AwlPlugin`，API 版本 2。宿主提供 API 类，插件包不打包 SDK。
+入口提供 id/title/apiVersion 和 register(PluginApi)。`PluginApi` 既是注册句柄，也是插件内部调用
+服务/变量接口的入口。
+
+```java
+interface AwlPlugin {
+    String id();
+    String title(Context context);
+    void register(PluginApi api) throws Exception;
+
+    interface PluginApi {
+        Context context();
+        SharedPreferences preferences();
+        void settings(String id, String title, SettingsPage page);
+        void getvar(String id, Getvar<Activity> handler);
+        void setvar(String id, Setvar<Activity> handler);
+        void getFd(String id, GetFd<Activity> handler);
+        void service(String id, ServiceFactory factory);
+        void join(String id, String setId);
+        /* 插件内部调用：与客户端请求走同一条路由 */
+        void start(String id) throws Status.Failure;
+        void stop(String id) throws Status.Failure;
+        String getvar(String key) throws Status.Failure;
+        void setvar(String key, String value) throws Status.Failure;
+        int getFd(String key) throws Status.Failure;
+    }
+    interface Getvar<H> { String get(H activity, String key) throws Exception; }
+    interface Setvar<H> { boolean set(H activity, String key, String value) throws Exception; }
+    interface GetFd<H> { int fd(H activity, String key) throws Exception; }
+}
+```
+
+ID 是 `awl` 或以 `awl:` 开头的字符串，1–128 字节的字母、数字、点、下划线、横线或冒号，
+不解析结构。同一 ID 可以只注册处理器（设置类插件）、只注册服务，或两者都有。
+
+### 键路由
+
+客户端的请求、字符串上限和状态见 [awl-feature-protocol-v1](awl_feature_protocol_v1.md)。
+键依次交给满足「键以 `ID + ":"` 开头」的 ID，ID 字符串长的优先，长度相同按注册顺序：
+`awl:a:b:c` 先试 `awl:a:b:`，未被消费再试 `awl:a:`，最后 `awl:`。匹配只做前缀比较，
+`awl:a:` 不匹配 `awl:ab:x`；注册 `awl` 可接收所有未被消费的键。
+
+处理器用返回值表示是否消费：`getvar` 返回非 null 字符串、`setvar` 返回 true、`getFd`
+返回非负 fd 即为消费，不再尝试更短的 ID；返回 null、false、-1 表示不处理，交给下一个 ID。
+全部不处理时客户端收到 `no_impl`。`no_impl` 只由这里的路由产生；守护进程和宿主只做转交，
+送不到时回 `error_not_ready`。
+
+- 处理器可以 `throw new Status.Failure(status)` 抛出任意状态（标准值，或插件自定义的 8 及以上），
+  原样到达客户端，不再尝试更短的 ID。服务未启动时通常抛 `Status.ERROR_NOT_READY`。
+- 处理器抛出其他异常或 LinkageError 时记录日志并返回 `error_runtime`。
+- 同一 ID 的同类处理器只能注册一次，重复注册拒绝导入。宿主保留 `awl:toast`，插件不能
+  注册它或它的子 ID（`awl:toast:…`）。
+- `getvar` 返回值最多 3072 UTF-8 字节、不含 NUL，超出按 `error_runtime`。
+
+所有 API 和回调在 UI 线程执行。单个请求的处理器超过 3 秒未返回时客户端收到
+`error_timeout`，迟到的结果被丢弃，其中的 fd 由宿主关闭。处理器必须快速返回：耗时工作由
+插件管理，放到自己的线程；需要耗时初始化的 fd 先返回、再在后台就绪，失败通过关闭 fd 表达。
+回调收到的 Activity 只在当前 ready 周期有效，插件不得缓存。
+
+服务运行与否不影响路由，处理器自行决定：例如服务未启动时抛出
+`Status.Failure(Status.ERROR_NOT_READY)`。
+
+### 服务
+
+`service(id, factory)` 注册真实服务；`service(id, null)` 只声明一个 ID，没有启动回调。同名第二个
+真实实现拒绝。所有插件注册完成后冻结表，再接受启停请求。使用完整 ID，不按字符串前缀推导关系；
+`awl:nested-compsitor-services` 保持此拼写。
+
+`join(id, setId)` 把 id 加入集合 setId：对 setId 的 `start`/`stop` 同时发给 id。集合不需要单独声明，
+就是被 join 的那个 ID；集合可以再加入别的集合，`start`/`stop` 沿 join 关系发给整棵树，每个 ID
+一次。一个 ID 既有 factory 又被别的 ID join 时两者都会收到。
+
+宿主保留集合 `awl:always-on-services`，每个 Activity 恢复周期在冻结注册表前预声明为空集合。
+插件用 `join("<service>", "awl:always-on-services")` 把服务加进去；宿主在 Activity 的 Surface
+成功 attach（对客户端 ready）后自己发起一次 `start`，客户端无需申请，下一次恢复并 attach 后
+再发一次。客户端对这个 ID 的请求按普通集合转发，没有特殊规则。插件不能为保留 ID 注册真实
+service，也不能把保留 ID 加入别的集合。
+
+### 插件内部调用
+
+插件保存 `register` 收到的 `PluginApi`，在处理器回调里调用 `start`、`stop`、`getvar`、`setvar`、
+`getFd`，与客户端请求走同一条路由，同一线程同步返回。成功时正常返回（`getvar` 返回值，`getFd`
+返回归调用方所有的 fd），状态不是 `success` 时抛出 `Status.Failure(status)`。`register` 执行
+期间调用抛 IllegalStateException。
+
+核心不处理依赖：插件需要别的服务，在自己的启动回调里调用 `start`，自行决定顺序、重试和失败
+处理；不要在自己的回调里再启动自己。
 
 ## 插件管理界面
 
 宿主设置页（Activity 插件）以列表展示已安装插件，每行显示插件标题、插件 ID 和
 设置页数量，禁用的插件标注「已禁用」；加载失败的插件包在列表下方以错误文本列出。
-列表顶部提供导入入口。
+列表顶部提供导入入口，文件由系统文件选择器（ACTION_OPEN_DOCUMENT）选取。宿主没有导出组件，
+不注册为 `.awlplug` 的打开方式。
 
 - 点击插件行进入该插件的设置页。插件注册多个设置页时，宿主先弹出页面选择；
   没有设置页的插件点击后提示无设置页。
@@ -58,63 +137,42 @@ API 不匹配、重复注册或环依赖拒绝导入。
 - 删除必须二次确认；确认后删除插件目录并清除禁用状态，列表立即刷新。
 - 禁用状态按插件 ID 保存在宿主 SharedPreferences（`awl.plugins` / `disabled`）。
   禁用的插件仍保留插件目录和列表条目，但构建注册表时跳过 register：其设置页、
-  value 和 service 全部不可用，依赖它的服务按虚拟节点处理。
+  处理器和服务全部不可用，它加入的集合里不再有这个成员。
 - 启用/禁用与导入/删除一样，对下一次 Activity ready 生效；已运行的实例不受影响。
   禁用当前正在执行的插件不会在线卸载其代码，退出当前 ready 周期后自然停止。
 
 每个 Activity ready 周期独立创建注册表。register 在 UI 线程执行，按插件 ID 排序。
 注册只声明，不创建控件或启动服务；注册过程须快速完成。每个插件注册事务原子合并：
-失败不污染其他插件。支持：
+失败不污染其他插件。
 
-- value(key, supplier)：只读字符串键值，UTF-8 最多 3072 字节。
-- settings(id, title, factory)：设置页 View 工厂；宿主展示入口并管理页面。
-- service(id, factory)：按需创建 Service，提供 start(JSON object)、stop、canStop。
-- dependsOn(service, dependency)：启动 service 前先启动 dependency。
+## 服务转发与释放
 
-Service 可选实现 `AwlPlugin.FdRequestHandler`（`int fd(String key)`），供客户端通过
-`request_fd` 获取服务 fd；未实现或返回 -1 表示不支持该关键字。
+单个服务：每次 `start(id)` 调用一次 `factory.create(session).start()`，插件抛什么状态就回什么
+状态（普通异常为 `error_runtime`）；每次 `stop(id)` 转发一次停止。宿主不去重、不计数、不判断是否
+已在运行：重复 start、并发 start 都原样交给插件，幂等与否、是否拒绝由插件决定（例如已在运行时抛
+`Status.Failure(Status.BUSY)`）。没有该 ID 返回 `no_impl`。
 
-依赖任一端不存在时创建虚拟服务节点。虚拟服务没有启动回调，但递归启动依赖，
-重复启动也是 noop。稍后注册真实服务只补上 factory，保留节点及依赖边；
-同名第二个真实实现拒绝。所有插件注册完成后冻结图，再接受启动请求。
-使用完整 ID，不按字符串前缀推导依赖；`awl:nested-compsitor-services` 保持此拼写。
+服务集合：`start` 按树的顺序对每个有 factory 的成员各调用一次启动，`stop` 按相反顺序各转发一次
+停止。全部成员回 `success` 或 `busy` 时集合回 `success`，只要有一个成员回了别的状态就回
+`error_generic`。失败的成员不影响其余成员被发送，已经启动成功的成员保持运行，不回滚。
 
-宿主保留虚拟服务 `awl:always-on-services`，每个 Activity 恢复周期在冻结注册表前预声明。
-插件用 `dependsOn("awl:always-on-services", "<service>")` 把服务挂到它下面；宿主在
-Activity 的 Surface 成功 attach（对客户端 ready）后自动执行
-`enable("awl:always-on-services", "{}")`，客户端无需申请。依赖按拓扑顺序启动，
-依赖参数为空 JSON 对象；启动失败回滚本次新启动的节点并记录日志，不影响其他服务。
-客户端对它的 enable 是幂等 noop，disable 返回 unsupported=3；pause/close 时与
-所有服务一样强制停止，下一次恢复并 attach 后自动重新启动。插件不能为保留 ID 注册真实 service。
+- 每次 start 对应插件的一个 Service 实例和独立 Session；实例的 `stop()` 被调用后 Session 关闭，
+  插件抛异常也执行兜底释放。
+- stop 找不到可转发的实例时不做任何事，回复 `success`。
 
-## 服务状态与释放
+暂停、Surface 丢失、根窗口改绑、Activity 销毁时，宿主按转发的相反顺序对仍存活的每个实例调用
+`stop()` 并关闭 Session，不经过插件同意。再次 ready 后除宿主自己转发的
+`awl:always-on-services` 外，应用需重新 start 自己的服务，不自动恢复上周期服务。
+Session 跟踪控件、键盘 hook 和注入的按下状态；插件不得缓存跨周期 Session，已关闭 Session
+拒绝操作。异常回调记录插件/服务 ID，不把异常传给 Binder 或 Wayland。
 
-每 Activity 每服务最多一个实例。enable 按依赖拓扑顺序启动，已经运行的节点 noop，
-不再次调用 start，不重复添加控件/hook。显式启动需求按服务 ID 去重，不累计引用数。
-依赖可共享：disable 只撤销该 ID 的显式需求，仍被其他显式服务依赖的节点保持运行。
-只作为依赖运行的服务不能单独停掉（busy）；canStop=false 的显式服务返回 unsupported。
-关闭父服务后不再被需要的依赖按逆拓扑停止。失败回滚本次新启动的节点，既有服务保留。
-依赖参数为空 JSON 对象，显式服务收到请求 args；重复 enable 不更新参数。
-不存在的 ID 返回 unknown_feature，不会因为普通 enable 自动创建虚拟节点。
+## fd
 
-暂停、Surface 丢失、根窗口改绑、Activity 销毁强制反序停止全部服务，清除显式需求；
-强制清理不受 canStop 限制。再次 ready 后除宿主自动启动的 `awl:always-on-services`
-外，应用需重新 enable 自己的服务，不自动恢复上周期服务。
-每个服务有独立 Session：控件、键盘 hook、注入的按下状态由宿主跟踪，
-stop 抛异常也执行兜底释放。插件不得缓存跨周期 Session；已关闭 Session 拒绝操作。
-异常回调记录插件/服务 ID 并返回 internal_error，不把异常传给 Binder 或 Wayland。
-
-## 服务 fd
-
-客户端先 enable 服务，再调用 `request_fd(serial, id, key)`；宿主只在服务处于运行
-状态时查询 handler。`FdRequestHandler.fd(key)` 返回非负 fd 时，宿主通过 Binder
-回复把 fd 交给 daemon，再以 `fd` 事件发给客户端；客户端拥有收到的 fd。
-handler 返回 -1 或服务未实现接口时返回 unsupported=3，不发送 fd。
-服务 ID 未知返回 unknown_feature=2，服务存在但未运行返回 unavailable=5，
-key 非法返回 invalid_args=4，handler 抛异常返回 internal_error=7。
-宿主取得 handler 返回 fd 的所有权，转发后关闭；需要保留自身副本的插件应先 dup。
-每次请求只交付一个 fd，不缓存；同一 features 对象仍有未完成请求时返回 busy=6。
-服务停止/暂停后 fd 不再可申请，客户端应重新 enable 后再次请求。
+客户端对某个键调用 `get_fd`，宿主按键路由找到处理器，取得它返回的 fd，通过 Binder
+回复交给 daemon，再以 `fd` 事件发给客户端；客户端拥有收到的 fd，负责关闭。
+宿主取得处理器返回 fd 的所有权，转发后关闭；需要保留自身副本的插件应先 dup。
+每次请求只交付一个 fd，不缓存；同一 features 对象仍有未完成请求时返回 busy。
+fd 的含义、生命周期和失效方式由提供它的插件定义。
 
 ## 控件与输入
 
@@ -135,11 +193,12 @@ Session 提供 Activity、插件 SharedPreferences、根内容尺寸、挂载控
 
 ## 首个插件：触摸板
 
-`awl:touchpad:version` 返回版本，`awl:touchpad` 注册真实服务。设置启用触摸板模式时
-声明 `dependsOn("awl:nested-compsitor-services", "awl:touchpad")`，目标不存在则变为虚拟服务。
-设置关闭时不声明依赖，仍允许应用显式启动 touchpad。默认模式关闭。
-客户端流程：绑定 awl_activity_protocol_v1，ready 后对该 root 获取 feature 对象，
-查询版本，再 enable("awl:nested-compsitor-services", "{}")；left 后视为服务已停止，
+触摸板在 `awl:touchpad` 上注册 getvar 处理器（`awl:touchpad:version` 返回版本）和真实服务。
+插件自己保证单实例：已在运行时再次 start 抛 `busy`。
+设置启用触摸板模式时 `join("awl:touchpad", "awl:nested-compsitor-services")`。
+设置关闭时不加入集合，仍允许应用显式启动 touchpad。
+默认模式关闭。客户端流程：绑定 awl_activity_protocol_v1，ready 后对该 root 获取 feature 对象，
+getvar 查询版本，再 start("awl:nested-compsitor-services")；left 后视为服务已停止，
 下次 ready 重新请求。宿主不根据 app_id 自动猜测 KWin，也不内置任何 nested 角色逻辑。
 
 触摸板状态机从 legacy 复制到独立插件包，支持移动、轻触、双指右键/滚动、拖拽、
@@ -157,15 +216,37 @@ Gradle Wrapper/工程，仅通过 `-PawlPluginSdk=/path/to/sdk.aar` 引用 SDK�
 原生字符串资源。构建检查各语言键齐全；单个 `classes.dex` 不携带 Android 二进制资源表。
 `./gradlew awlplug` 生成 `build/outputs/<project>.awlplug`：manifest 位于
 `src/main/AnlandPluginManifest.xml`，JNI 库放在 `src/main/jniLibs/<abi>/*.so`。
-验证依赖虚拟节点提升、重复启动、共享依赖、环检测、失败回滚、反序释放；
-真机通过设置入口导入 `.awlplug`，查版本、启动虚拟聚合服务、重复启动、触摸转换、
-关闭/暂停清理及恢复重新启动。
-服务 fd 验证未启用/未知服务、未实现 handler、handler 返回 -1、成功交付 fd 及停止后不可用。
+
+主机 JVM 测试 `tests/ServiceGraphTest.java` 和 `tests/KeyRoutesTest.java` 编译 SDK 的
+纯 Java 类运行，覆盖服务集合和键路由，不需要设备。真机通过设置入口导入 `.awlplug`，
+查版本、启动服务集合、重复启动、触摸转换、关闭/暂停清理及恢复重新启动。
+键路由验证最长 ID 优先、未消费时落到更短 ID、跨插件的嵌套 ID、全部未消费返回 no_impl、
+处理器抛出的状态原样到达、普通异常为 error_runtime，以及重复 ID 拒绝导入。
+fd 验证未启动服务的 error_not_ready、成功交付、宿主关闭转交后的副本及销毁后的清理。
 管理界面验证列表展示、点击进入设置、长按菜单、禁用后设置页与服务不可用、
 启用后恢复、删除二次确认与取消；独立测试插件包验证键盘过滤/消费和 控件清理；
 宿主无插件时保持普通输入。插件包验证 ABI 选择、manifest 严格解析、声明与
 `lib/<abi>/*.so` 一致性、路径穿越/未知条目拒绝和同 ID 替换；旧格式文件和
 非插件目录静默忽略。
-虚拟服务验证 `awl:always-on-services` 在 ready 后
-自动启动依赖、无需客户端请求、重复 enable noop、disable 返回 unsupported，
-以及启动失败回滚与下一次 Surface attach 时重新启动。
+服务集合验证 `awl:always-on-services` 在 ready 后
+自动转发给成员、无需客户端请求，以及集合的整树转发、全为 success/busy 时成功、
+有成员失败时回 error_generic 且不回滚，和下一次 Surface attach 时重新启动。
+
+## 验证结果
+
+2026-12-06，Xiaomi 2512BPNDAG（Android 17），三个插件包（touchpad、probe-first、probe-second）
+解压到宿主插件目录，触摸板模式已开启：
+
+- 插件设备测试连续多轮通过：最长 ID 优先与跨插件的嵌套 ID、未消费键 `no_impl`、插件状态原样到达、
+  服务未启动时 `error_not_ready`、服务 fd 交付、集合重复 start（成员回 busy）为 `success`、含拒绝
+  成员的集合为 `error_generic` 且已启动成员保持运行、单个服务重复 start 原样回 busy、always-on
+  集合在 ready 时自动启动成员并在下一次 ready 重新启动、插件内部调用（`getvar`/`start`/`stop`
+  走同一路由，busy 以 `Status.Failure` 抛出）、原生 Z 序透传、按键链 A→B→C 与消费、触摸板的
+  指针/按键/触摸转发、暂停清理与恢复。
+- 测试中修正了两处测试自身的问题：probe 插件替换按键时构造的 `KeyEvent` 扫描码为 0，而宿主按
+  扫描码转发，替换后的按键从未到达 Wayland；MIUI 桌面在窗口刚打开的转场期间会丢弃注入的触摸，
+  脚本改为 3 秒无响应就重试，点击次数的断言相应放宽为至少一次。
+
+未覆盖：设置页的导入（文件选择器）、列表、长按禁用/删除没有在真机上执行，插件是用 root 解包
+安装的；集合嵌套和 join 成环只有主机 JVM 测试覆盖，设备上的插件只用了一层集合；`PluginApi` 的
+`setvar` 和 `getFd` 内部调用没有在真机上调用。

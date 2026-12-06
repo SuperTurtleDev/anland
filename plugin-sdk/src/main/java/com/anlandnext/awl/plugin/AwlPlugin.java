@@ -6,38 +6,42 @@ import android.content.SharedPreferences;
 import android.view.KeyEvent;
 import android.view.View;
 import android.widget.FrameLayout;
-import java.util.function.Supplier;
-import org.json.JSONObject;
 
-/** API 1 for trusted, Activity-local .awlplug packages. All calls run on the UI thread. */
+/** API 2 for trusted, Activity-local .awlplug packages. All calls run on the UI thread. */
 public interface AwlPlugin {
-    int API_VERSION = 1;
+    int API_VERSION = 2;
     String id();
     String title(Context context);
     default int apiVersion() { return API_VERSION; }
-    void register(Registration registration) throws Exception;
+    /** Declarations only; the same object then routes the plugin's own calls. */
+    void register(PluginApi api) throws Exception;
 
-    interface Registration {
+    /** Registration handle and, once register has returned, the router as a client request sees it. */
+    interface PluginApi {
         Context context();
         SharedPreferences preferences();
-        void value(String key, Supplier<String> value);
         void settings(String id, String title, SettingsPage page);
+        /** Keys starting with "id:" are offered to the handler, longest id first; an unconsumed key falls to a shorter id. */
+        void getvar(String id, KeyRoutes.Getvar<Activity> handler);
+        void setvar(String id, KeyRoutes.Setvar<Activity> handler);
+        void getFd(String id, KeyRoutes.GetFd<Activity> handler);
+        /** A null factory only declares the id: it has no start of its own. */
         void service(String id, ServiceFactory factory);
-        /** Missing endpoints become virtual services; a later factory fills the node. */
-        void dependsOn(String service, String dependency);
+        /** Puts id into the set setId: a start or stop of the set is sent to id as well. */
+        void join(String id, String setId);
+        /** The routing a client request gets. Only inside handlers; any status but success is thrown. */
+        void start(String id) throws Status.Failure;
+        void stop(String id) throws Status.Failure;
+        String getvar(String key) throws Status.Failure;
+        void setvar(String key, String value) throws Status.Failure;
+        /** Descriptor owned by the caller. */
+        int getFd(String key) throws Status.Failure;
     }
     interface SettingsPage { View create(Activity activity, SharedPreferences preferences); }
     interface ServiceFactory { Service create(Session session) throws Exception; }
     interface Service {
-        void start(JSONObject args) throws Exception;
+        void start() throws Exception;
         void stop() throws Exception;
-        default boolean canStop() { return true; }
-    }
-    /** Optional Service capability reached through request_fd. The host takes
-     *  ownership of a non-negative descriptor and closes it after delivery;
-     *  -1 means no descriptor for this key (reported as unsupported). */
-    interface FdRequestHandler {
-        int fd(String key) throws Exception;
     }
     interface Handle extends AutoCloseable { @Override void close(); }
     /** Original/replacement KeyEvent passes on; null consumes. Events are borrowed. */

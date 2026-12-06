@@ -137,6 +137,6 @@ CI builds every push/PR and uploads the artifacts.
 
 GPL-3.0. Bundled third-party components (libwayland, bubblewrap, Xwayland, …) keep their own licenses.
 
-Named feature queries and Activity actions are available through [awl-feature-protocol-v1](docs/awl_feature_protocol_v1.md), including windowless version queries, root-window Toast requests and plugin service-fd requests.
+Named keys and Activity services are available through [awl-feature-protocol-v1](docs/awl_feature_protocol_v1.md): keys are routed by the longest matching plugin id, including windowless version queries, root-window Toast requests and plugin fds.
 
 [awl-activity-protocol-v1](docs/awl_activity_protocol_v1.md) reports actual Activity readiness for roots on the same connection and controls each root’s AWL EGL renderer independently of ANW and Activity services.

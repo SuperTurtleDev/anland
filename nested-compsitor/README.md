@@ -31,11 +31,12 @@ legacy 5.x device/scene APIs.
 
 1. Connect to `ANLAND_SOCKET`/`WAYLAND_DISPLAY` and present the root
    `xdg_toplevel` with a small shm start buffer.
-2. On Activity ready: request `awl:nested-compsitor-services`, disable the
+2. On Activity ready: start `awl:nested-compsitor-services`, disable the
    daemon AWL EGL renderer, create the ANW and start `pop`ing slots. The ANW
    Surface is above the (now disabled) root EGL Surface.
-3. Query `awl:hdr:enable`, `awl:hdr:hdrw` and `awl:hdr:hdrg` from the root
-   feature object and select the consumer format/HDR mode.
+3. `getvar` `awl:hdr:enable`, `awl:hdr:hdrw` and `awl:hdr:hdrg` from the root
+   feature object and select the consumer format/HDR mode. The values come from
+   a settings plugin registered under `awl:hdr`.
 4. On root refresh/size changes update the output mode; a size change retires
    the ANW (after the current lease is returned) and creates a new one.
 5. On Activity left or ANW ended: stop rendering, cancel the outstanding
