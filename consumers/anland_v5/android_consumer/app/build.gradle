@@ -21,7 +21,8 @@ def gitOutput = { List<String> cmd, String fallback ->
 }
 
 // Short commit id of the source tree the APK was built from.
-def gitCommitId = gitOutput(['git', 'rev-parse', '--short', 'HEAD'], "unknown")
+// The source ZIP is based on the 5.24 snapshot but has no .git metadata.
+def gitCommitId = gitOutput(['git', 'rev-parse', '--short', 'HEAD'], "archive")
 // Branch the APK was built from, so a build of the Gold branch says so in its
 // version rather than carrying a commit id nobody can place. Empty on a
 // detached HEAD -- which is what CI checks out -- so that case falls back to
@@ -30,7 +31,7 @@ def gitBranch = gitOutput(['git', 'branch', '--show-current'], "")
 def gitBuildId = gitBranch.isEmpty() ? gitCommitId : gitBranch
 // Most recent tag reachable from HEAD (e.g. "5.20"), used as the versionName
 // prefix so it tracks releases instead of a hardcoded number.
-def gitTag = gitOutput(['git', 'describe', '--tags', '--abbrev=0'], "unknown")
+def gitTag = gitOutput(['git', 'describe', '--tags', '--abbrev=0'], "5.24")
 // Number of commits reachable from HEAD, used as a monotonic versionCode.
 def gitCommitCount = gitOutput(['git', 'rev-list', '--count', 'HEAD'], "1") as Integer
 // "-dirty" when the working tree has uncommitted changes at build time.

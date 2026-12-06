@@ -3,7 +3,7 @@
     <background android:drawable="@drawable/ic_launcher_background" />
     <foreground>
         <inset xmlns:android="http://schemas.android.com/apk/res/android"
-            android:drawable="@drawable/ic_launcher_foreground"
-            android:inset="15%" />
+            android:drawable="@drawable/ic_launcher_round_foreground"
+            android:inset="0%" />
     </foreground>
 </adaptive-icon>
