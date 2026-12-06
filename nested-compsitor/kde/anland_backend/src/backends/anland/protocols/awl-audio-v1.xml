@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="awl_audio_protocol_v1">
+  <copyright>Copyright © 2026 Anland contributors. SPDX-License-Identifier: MIT</copyright>
+  <interface name="awl_audio_protocol_v1" version="1">
+    <description summary="window audio">See docs/awl_audio_protocol_v1.md for the normative PCM and lifetime contract.</description>
+    <enum name="error">
+      <entry name="invalid_surface" value="0" />
+      <entry name="invalid_direction" value="1" />
+      <entry name="not_ready" value="2" />
+      <entry name="failed_object" value="3" />
+    </enum>
+    <enum name="direction">
+      <entry name="output" value="0" />
+      <entry name="input" value="1" />
+    </enum>
+    <enum name="status">
+      <entry name="ok" value="0" />
+      <entry name="unavailable" value="1" />
+      <entry name="invalid_device" value="2" />
+      <entry name="unsupported_spec" value="3" />
+      <entry name="permission_denied" value="4" />
+      <entry name="busy" value="5" />
+      <entry name="internal_error" value="6" />
+    </enum>
+    <enum name="format">
+      <entry name="s16_le" value="1" />
+      <entry name="s24_3le" value="2" />
+      <entry name="s32_le" value="3" />
+      <entry name="f32_le" value="4" />
+    </enum>
+    <enum name="channel" bitfield="true">
+      <entry name="front_left" value="0x1" />
+      <entry name="front_right" value="0x2" />
+      <entry name="front_center" value="0x4" />
+      <entry name="low_frequency" value="0x8" />
+      <entry name="back_left" value="0x10" />
+      <entry name="back_right" value="0x20" />
+      <entry name="front_left_of_center" value="0x40" />
+      <entry name="front_right_of_center" value="0x80" />
+      <entry name="back_center" value="0x100" />
+      <entry name="side_left" value="0x200" />
+      <entry name="side_right" value="0x400" />
+      <entry name="top_center" value="0x800" />
+      <entry name="top_front_left" value="0x1000" />
+      <entry name="top_front_center" value="0x2000" />
+      <entry name="top_front_right" value="0x4000" />
+      <entry name="top_back_left" value="0x8000" />
+      <entry name="top_back_center" value="0x10000" />
+      <entry name="top_back_right" value="0x20000" />
+    </enum>
+    <request name="destroy" type="destructor" />
+    <request name="get_audio">
+      <arg name="audio" type="new_id" interface="awl_audio_window_v1" />
+      <arg name="surface" type="object" interface="wl_surface" />
+    </request>
+  </interface>
+  <interface name="awl_audio_window_v1" version="1">
+    <description summary="one window and its device snapshot">Input and output IDs are separate zero-based indices. Count replies contain only a count. Device query replies are ordered, ending in device_done.</description>
+    <request name="destroy" type="destructor" />
+    <request name="get_device_count">
+      <arg name="direction" type="uint" enum="awl_audio_protocol_v1.direction" />
+    </request>
+    <request name="get_device">
+      <arg name="direction" type="uint" enum="awl_audio_protocol_v1.direction" />
+      <arg name="device_id" type="uint" />
+    </request>
+    <request name="create_stream">
+      <arg name="stream" type="new_id" interface="awl_audio_stream_v1" />
+      <arg name="direction" type="uint" enum="awl_audio_protocol_v1.direction" />
+      <arg name="device_id" type="uint" />
+      <arg name="format" type="uint" enum="awl_audio_protocol_v1.format" />
+      <arg name="sample_rate" type="uint" />
+      <arg name="channel_mask" type="uint" enum="awl_audio_protocol_v1.channel" />
+    </request>
+    <event name="ready" />
+    <event name="failed">
+      <arg name="status" type="uint" enum="awl_audio_protocol_v1.status" />
+    </event>
+    <event name="device_count">
+      <arg name="count" type="uint" />
+    </event>
+    <event name="device">
+      <arg name="name" type="string" />
+      <arg name="android_type" type="uint" />
+    </event>
+    <event name="spec">
+      <arg name="format" type="uint" enum="awl_audio_protocol_v1.format" />
+      <arg name="sample_rate" type="uint" />
+      <arg name="channel_mask" type="uint" enum="awl_audio_protocol_v1.channel" />
+    </event>
+    <event name="device_done">
+      <arg name="status" type="uint" enum="awl_audio_protocol_v1.status" />
+    </event>
+  </interface>
+  <interface name="awl_audio_stream_v1" version="1">
+    <description summary="one raw PCM socket">The ready fd is a SOCK_STREAM socket. Input stays idle until start_stream. EOF, HUP or I/O errors are the only disconnect indication. No reconnection or silence injection.</description>
+    <request name="start_stream" />
+    <request name="destroy" type="destructor" />
+    <event name="ready">
+      <arg name="socket" type="fd" />
+    </event>
+    <event name="failed">
+      <arg name="status" type="uint" enum="awl_audio_protocol_v1.status" />
+    </event>
+  </interface>
+</protocol>

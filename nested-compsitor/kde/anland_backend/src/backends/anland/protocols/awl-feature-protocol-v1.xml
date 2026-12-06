@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="awl_feature_protocol_v1">
+  <copyright>Copyright © 2026 Anland contributors. SPDX-License-Identifier: MIT</copyright>
+  <interface name="awl_feature_protocol_v1" version="1">
+    <description summary="namespaced AWL values and Activity features">See docs/awl_feature_protocol_v1.md. Queries return strings; Activity operations use registered IDs and JSON object arguments.</description>
+    <enum name="error"><entry name="invalid_surface" value="0"/></enum>
+    <enum name="status">
+      <entry name="ok" value="0"/><entry name="unknown_key" value="1"/>
+      <entry name="unknown_feature" value="2"/><entry name="unsupported" value="3"/>
+      <entry name="invalid_args" value="4"/><entry name="unavailable" value="5"/>
+      <entry name="busy" value="6"/><entry name="internal_error" value="7"/>
+    </enum>
+    <request name="destroy" type="destructor"/>
+    <request name="query"><arg name="serial" type="uint"/><arg name="key" type="string"/></request>
+    <request name="get_activity"><arg name="features" type="new_id" interface="awl_activity_features_v1"/><arg name="root" type="object" interface="wl_surface"/></request>
+    <event name="value"><arg name="serial" type="uint"/><arg name="key" type="string"/><arg name="status" type="uint" enum="status"/><arg name="value" type="string"/></event>
+  </interface>
+  <interface name="awl_activity_features_v1" version="1">
+    <description summary="features bound to the client's root window">At most one Activity call is pending per object. Destruction discards replies, not side effects already submitted to Android.</description>
+    <request name="destroy" type="destructor"/>
+    <request name="enable"><arg name="serial" type="uint"/><arg name="id" type="string"/><arg name="args" type="string"/></request>
+    <request name="disable"><arg name="serial" type="uint"/><arg name="id" type="string"/><arg name="args" type="string"/></request>
+    <request name="query"><arg name="serial" type="uint"/><arg name="key" type="string"/></request>
+    <request name="request_fd"><arg name="serial" type="uint"/><arg name="id" type="string"/><arg name="key" type="string"/></request>
+    <event name="result"><arg name="serial" type="uint"/><arg name="id" type="string"/><arg name="status" type="uint" enum="awl_feature_protocol_v1.status"/></event>
+    <event name="value"><arg name="serial" type="uint"/><arg name="key" type="string"/><arg name="status" type="uint" enum="awl_feature_protocol_v1.status"/><arg name="value" type="string"/></event>
+    <event name="fd"><arg name="serial" type="uint"/><arg name="id" type="string"/><arg name="key" type="string"/><arg name="fd" type="fd"/></event>
+  </interface>
+</protocol>

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="awl_dmabuf_protocol_v1">
+  <copyright>Copyright © 2026 Anland contributors. SPDX-License-Identifier: MIT</copyright>
+  <interface name="awl_dmabuf_protocol_v1" version="1">
+    <description summary="root-scoped allocation table">See docs/awl_dmabuf_v1.md. Storage descriptors are sent once; producers transfer access by integer handle.</description>
+    <enum name="error">
+      <entry name="invalid_root" value="0"/>
+      <entry name="duplicate_table" value="1"/>
+      <entry name="busy" value="2"/>
+    </enum>
+    <request name="destroy" type="destructor"/>
+    <request name="get_table">
+      <arg name="table" type="new_id" interface="awl_dmabuf_table_v1"/>
+      <arg name="root" type="object" interface="wl_surface"/>
+    </request>
+  </interface>
+  <interface name="awl_dmabuf_table_v1" version="1">
+    <description summary="persistent handle mappings">closed releases a mapping, not an outstanding frame lease. Unknown metadata does not fail a stream.</description>
+    <request name="destroy" type="destructor"/>
+    <event name="created">
+      <arg name="handle" type="uint"/><arg name="width" type="uint"/><arg name="height" type="uint"/>
+      <arg name="drm_fourcc" type="uint"/><arg name="modifier_hi" type="uint"/><arg name="modifier_lo" type="uint"/>
+      <arg name="plane_count" type="uint"/><arg name="known" type="uint"/>
+    </event>
+    <event name="plane">
+      <arg name="handle" type="uint"/><arg name="index" type="uint"/>
+      <arg name="offset" type="uint"/><arg name="stride" type="uint"/><arg name="known" type="uint"/>
+    </event>
+    <event name="plane_fd">
+      <arg name="handle" type="uint"/><arg name="index" type="uint"/><arg name="dmabuf" type="fd"/>
+    </event>
+    <event name="created_done"><arg name="handle" type="uint"/></event>
+    <event name="closed"><arg name="handle" type="uint"/></event>
+  </interface>
+</protocol>
