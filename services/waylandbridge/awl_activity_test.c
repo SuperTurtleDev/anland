@@ -40,6 +40,7 @@ struct client {
     struct subscription sub;
     uint32_t global, serial;
     int configured, frame, toast;
+    int conf_w,conf_h; // last xdg_toplevel size the compositor configured
     int result[256], enabled[256];
     int fd_result[256], fd_value[256];
 };
@@ -114,7 +115,9 @@ static void configure(void *data,struct xdg_surface *xdg,uint32_t serial) {
     xdg_surface_ack_configure(xdg,serial);((struct client*)data)->configured=1;
 }
 static const struct xdg_surface_listener surface_listener={configure};
-static void size(void *data,struct xdg_toplevel *top,int32_t w,int32_t h,struct wl_array *states){}
+static void size(void *data,struct xdg_toplevel *top,int32_t w,int32_t h,struct wl_array *states){
+    struct client *c=data;c->conf_w=w;c->conf_h=h;
+}
 static void closed(void *data,struct xdg_toplevel *top){}
 static const struct xdg_toplevel_listener top_listener={.configure=size,.close=closed};
 static void feature_result(void *data,struct awl_activity_features_v1 *f,uint32_t serial,const char *id,uint32_t status) {
@@ -198,16 +201,16 @@ static const struct wl_callback_listener frame_listener={frame};
 static void request_frame(struct client *c) {
     struct wl_callback *cb=wl_surface_frame(c->root);wl_callback_add_listener(cb,&frame_listener,c);wl_surface_commit(c->root);
 }
-/* Standalone dex integration mode: native Android controls, chained hooks,
+/* Standalone dex integration mode: native Android controls, input hooks,
  * virtual dependencies and touchpad input are checked at the Wayland endpoint. */
-static int plugin_pointer_moves,plugin_buttons,plugin_touches,plugin_key_down,plugin_key_up;
+static int plugin_pointer_moves,plugin_buttons,plugin_touches,plugin_key_down,plugin_key_up,plugin_axes;
 static uint32_t plugin_last_key;
 static struct wl_seat *plugin_seat;
 static void pe(void*d,struct wl_pointer*p,uint32_t serial,struct wl_surface*s,wl_fixed_t x,wl_fixed_t y){}
 static void pl(void*d,struct wl_pointer*p,uint32_t serial,struct wl_surface*s){}
 static void pm(void*d,struct wl_pointer*p,uint32_t time,wl_fixed_t x,wl_fixed_t y){plugin_pointer_moves++;}
 static void pb(void*d,struct wl_pointer*p,uint32_t serial,uint32_t time,uint32_t button,uint32_t state){plugin_buttons++;}
-static void pa(void*d,struct wl_pointer*p,uint32_t time,uint32_t axis,wl_fixed_t value){}
+static void pa(void*d,struct wl_pointer*p,uint32_t time,uint32_t axis,wl_fixed_t value){plugin_axes++;}
 static void pf(void*d,struct wl_pointer*p){}
 static void ps(void*d,struct wl_pointer*p,uint32_t source){}
 static void pst(void*d,struct wl_pointer*p,uint32_t time,uint32_t axis){}
@@ -261,6 +264,16 @@ static int plugin_fd_call(struct client*c,const char *key){
     return c->fd_result[serial];
 }
 static void probe_stats(struct client*c,const char*key,int *starts,int *stops,int *clicks,int *keys){assert(sscanf(plugin_text(c,key),"%d,%d,%d,%d",starts,stops,clicks,keys)==4);}
+/** A setvar on the second plugin; the status must be success. */
+static void plugin_set(struct client*c,const char *key,const char *value){
+    c->toast=-1;awl_activity_features_v1_setvar(c->actions,12,key,value);
+    uint64_t end=now()+5000;while(c->toast<0&&now()<end)pump(c,25);
+    assert(c->toast==0);
+}
+/** Events the second plugin's input hook saw: keys, touch channel, generic motion. */
+static void input_stats(struct client*c,int *keys,int *touches,int *motions){assert(sscanf(plugin_text(c,"awl:probe-second:input"),"%d,%d,%d",keys,touches,motions)==3);}
+/** Lets queued input land before a count is compared with an earlier one. */
+static void settle(struct client*c){uint64_t end=now()+800;while(now()<end)pump(c,50);}
 static int plugin_test(void){
     struct client c;connect_client(&c);
     struct wl_registry *r=wl_display_get_registry(c.display);wl_registry_add_listener(r,&plugin_registry_l,NULL);assert(wl_display_roundtrip(c.display)>=0&&plugin_seat);
@@ -287,17 +300,79 @@ static int plugin_test(void){
     probe_stats(&c,"awl:probe-first:deep:stats",&starts,&stops,&clicks,&keys);assert(starts==1&&!stops);
     probe_stats(&c,"awl:probe-first:shared:stats",&starts,&stops,&clicks,&keys);assert(starts==1&&!stops);
     assert(plugin_status(&c,"awl:probe-first:deep:missing",1)==1);
+    // Insets: the content shrinks by the totals and comes back; zoom is the daemon's display zoom.
+    {int zoom=atoi(plugin_text(&c,"awl:probe-second:zoom"));assert(zoom>=50&&zoom<=300);
+     int w0=c.conf_w,h0=c.conf_h;assert(w0>0&&h0>0);
+     plugin_set(&c,"awl:probe-second:insets","40,50,60,70");
+     assert(!strcmp(plugin_text(&c,"awl:probe-second:insets"),"40,50,60,70")); // nothing else reserves: the totals are its own
+     uint64_t until=now()+15000;
+     while((c.conf_w>=w0||c.conf_h>=h0)&&now()<until)pump(&c,50);
+     assert(c.conf_w<w0&&c.conf_h<h0); // 100 px less width, 120 px less height, in Wayland's logical size
+     int w1=c.conf_w,h1=c.conf_h;
+     plugin_set(&c,"awl:probe-second:insets","0,0,0,0");
+     until=now()+15000;
+     while((c.conf_w!=w0||c.conf_h!=h0)&&now()<until)pump(&c,50);
+     assert(c.conf_w==w0&&c.conf_h==h0);
+     printf("plugin insets zoom=%d logical %dx%d -> %dx%d -> %dx%d\n",zoom,w0,h0,w1,h1,c.conf_w,c.conf_h);}
     printf("PLUGIN_CONTROLS_READY %llu\n",(unsigned long long)c.sub.id);
+    int ikeys,itouches,imotions,seen; // the second plugin's hook: what it saw per channel
     uint64_t end=now()+20000;
-    do{probe_stats(&c,"awl:probe-second:stats",&starts,&stops,&clicks,&keys);if(!clicks)pump(&c,50);}while(!clicks&&now()<end);
+    do{probe_stats(&c,"awl:probe-second:stats",&starts,&stops,&clicks,&keys);input_stats(&c,&ikeys,&itouches,&imotions);if(!clicks)pump(&c,50);}while(!clicks&&now()<end);
     assert(clicks>=1&&starts==1&&!plugin_touches); // at least one tap reached the lower button through the non-consuming control
+    assert(itouches>=2&&!imotions); // ...and through the touch hook, which passes it on
     probe_stats(&c,"awl:probe-first:stats",&starts,&stops,&clicks,&keys);assert(!clicks);
-    puts("PLUGIN_KEYS_READY");wait_count(&c,&plugin_key_up,1);assert(plugin_key_down==1&&plugin_last_key==46); // A -> B -> C
+    // Hooks run in registration order: ENTER passes both, TAB is consumed by the first.
+    // Hooks run in registration order: DPAD_LEFT passes both, PAGE_UP is consumed by the first.
+    // ENTER, SPACE and TAB are no good here: the input method bound to the window takes some of theirs first.
+    puts("PLUGIN_KEYS_READY");wait_count(&c,&plugin_key_up,1);assert(plugin_key_down==1&&plugin_last_key==0x69);
     puts("PLUGIN_CONSUME_READY");
     end=now()+20000;
     do{probe_stats(&c,"awl:probe-first:stats",&starts,&stops,&clicks,&keys);if(keys<4)pump(&c,50);}while(keys<4&&now()<end);
-    assert(keys==4&&plugin_key_down==1&&plugin_key_up==1);
-    probe_stats(&c,"awl:probe-second:stats",&starts,&stops,&clicks,&keys);assert(keys==2);
+    input_stats(&c,&ikeys,&itouches,&imotions);
+    printf("plugin keys first=%d second=%d wayland down=%d up=%d\n",keys,ikeys,plugin_key_down,plugin_key_up);
+    assert(keys==4&&plugin_key_down==1&&plugin_key_up==1); // Wayland never sees the consumed key...
+    assert(ikeys==2); // ...and neither does the hook registered after it
+    // Touch: a consumed tap never reaches the button under it.
+    probe_stats(&c,"awl:probe-second:stats",&starts,&stops,&clicks,&keys);int clicked=clicks;
+    input_stats(&c,&ikeys,&itouches,&imotions);seen=itouches;
+    plugin_set(&c,"awl:probe-second:hook","touch");puts("PLUGIN_TOUCH_HOOKED");
+    end=now()+20000;
+    do{input_stats(&c,&ikeys,&itouches,&imotions);if(itouches<seen+2)pump(&c,50);}while(itouches<seen+2&&now()<end);
+    assert(itouches>=seen+2); // the hook saw the tap...
+    settle(&c);
+    probe_stats(&c,"awl:probe-second:stats",&starts,&stops,&clicks,&keys);assert(clicks==clicked); // ...so the button did not click
+    puts("PLUGIN_TOUCH_CONSUMED");
+    // Generic motion: a wheel event passes to Wayland, and stops there when the hook consumes it.
+    plugin_set(&c,"awl:probe-second:hook","none");
+    int axes=plugin_axes;input_stats(&c,&ikeys,&itouches,&imotions);seen=imotions;
+    puts("PLUGIN_MOTION_PASS_READY");
+    end=now()+20000;
+    do{input_stats(&c,&ikeys,&itouches,&imotions);if(imotions<=seen||plugin_axes<=axes)pump(&c,50);}while((imotions<=seen||plugin_axes<=axes)&&now()<end);
+    assert(imotions>seen&&plugin_axes>axes);
+    plugin_set(&c,"awl:probe-second:hook","motion");
+    axes=plugin_axes;input_stats(&c,&ikeys,&itouches,&imotions);seen=imotions;
+    puts("PLUGIN_MOTION_CONSUME_READY");
+    end=now()+20000;
+    do{input_stats(&c,&ikeys,&itouches,&imotions);if(imotions<=seen)pump(&c,50);}while(imotions<=seen&&now()<end);
+    assert(imotions>seen); // seen by the hook...
+    settle(&c);assert(plugin_axes==axes); // ...and never forwarded
+    puts("PLUGIN_MOTION_CONSUMED");
+    // A pressed pointer shares the touch channel: motion only while the hook passes it.
+    plugin_set(&c,"awl:probe-second:hook","none");
+    int pointer=plugin_pointer_moves;input_stats(&c,&ikeys,&itouches,&imotions);seen=itouches;
+    puts("PLUGIN_MOUSE_PASS_READY");
+    end=now()+20000;
+    do{input_stats(&c,&ikeys,&itouches,&imotions);if(itouches<=seen||plugin_pointer_moves<=pointer)pump(&c,50);}while((itouches<=seen||plugin_pointer_moves<=pointer)&&now()<end);
+    assert(itouches>seen&&plugin_pointer_moves>pointer);
+    plugin_set(&c,"awl:probe-second:hook","touch");
+    pointer=plugin_pointer_moves;int held=plugin_buttons;seen=itouches;
+    puts("PLUGIN_MOUSE_CONSUME_READY");
+    end=now()+20000;
+    do{input_stats(&c,&ikeys,&itouches,&imotions);if(itouches<=seen)pump(&c,50);}while(itouches<=seen&&now()<end);
+    assert(itouches>seen);
+    settle(&c);assert(plugin_pointer_moves==pointer&&plugin_buttons==held);
+    puts("PLUGIN_MOUSE_CONSUMED");
+    plugin_set(&c,"awl:probe-second:hook","none");
     plugin_call(&c,"awl:probe-group",0,0);
     probe_stats(&c,"awl:probe-first:stats",&starts,&stops,&clicks,&keys);assert(stops==1);
     plugin_call(&c,"awl:probe-failing",1,3); // one member refuses: the set answers error_generic...
@@ -328,7 +403,7 @@ static int plugin_test(void){
     touches=plugin_touches;puts("PLUGIN_RESUMED_DIRECT");wait_count(&c,&plugin_touches,touches+1);
     plugin_call(&c,"awl:nested-compsitor-services",1,0);plugin_call(&c,"awl:nested-compsitor-services",0,0);
     xdg_toplevel_destroy(c.top);assert(wl_display_roundtrip(c.display)>=0);wl_display_disconnect(c.display);
-    puts("PASS plugin packages, service sets, always-on set, plugin API, native Z/passthrough, key chain, key routing and touchpad lifecycle");return 0;
+    puts("PASS plugin packages, service sets, always-on set, plugin API, native Z/passthrough, input hooks, key routing and touchpad lifecycle");return 0;
 }
 
 int main(int argc,char **argv) {

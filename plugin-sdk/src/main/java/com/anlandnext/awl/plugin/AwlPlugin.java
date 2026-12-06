@@ -4,12 +4,13 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.FrameLayout;
 
-/** API 2 for trusted, Activity-local .awlplug packages. All calls run on the UI thread. */
+/** API 3 for trusted, Activity-local .awlplug packages sharing one class loader. All calls run on the UI thread. */
 public interface AwlPlugin {
-    int API_VERSION = 2;
+    int API_VERSION = 3;
     String id();
     String title(Context context);
     default int apiVersion() { return API_VERSION; }
@@ -44,8 +45,12 @@ public interface AwlPlugin {
         void stop() throws Exception;
     }
     interface Handle extends AutoCloseable { @Override void close(); }
-    /** Original/replacement KeyEvent passes on; null consumes. Events are borrowed. */
-    interface KeyHook { KeyEvent onKey(KeyEvent event); }
+    /** Activity-style dispatch in registration order: true consumes before the View tree and the host, false passes on. Events are borrowed. */
+    interface InputHook {
+        default boolean dispatchKeyEvent(KeyEvent event) { return false; }
+        default boolean dispatchTouchEvent(MotionEvent event) { return false; }
+        default boolean onGenericMotionEvent(MotionEvent event) { return false; }
+    }
     interface Session {
         Activity activity();
         SharedPreferences preferences();
@@ -53,7 +58,11 @@ public interface AwlPlugin {
         int height();
         /** Ordinary Android child: native bounds, Z order, hit testing and touch dispatch. */
         Handle view(View view, FrameLayout.LayoutParams layout);
-        Handle keyboard(KeyHook hook);
+        Handle input(InputHook hook);
+        /** Reserves blank strips (pixels) around the Wayland content; returns the totals of every service per side {left, top, right, bottom}, this one last. */
+        int[] insets(int left, int top, int right, int bottom);
+        /** Display zoom in percent (100 = 1:1): Wayland logical size = pixels * 100 / zoom; 100 when the daemon is unreachable. */
+        int zoom();
         void pointerMotion(float x, float y, float dx, float dy);
         void pointerButton(int evdevButton, boolean pressed);
         void scroll(float vertical, float horizontal); // zero/zero ends finger scroll

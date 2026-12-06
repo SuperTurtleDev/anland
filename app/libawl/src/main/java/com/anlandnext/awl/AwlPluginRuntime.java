@@ -6,18 +6,20 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import com.anlandnext.awl.plugin.AwlPlugin;
 import com.anlandnext.awl.plugin.Status;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.IntSupplier;
 
 /** One root/ready period; no state is shared between Activity instances. */
 final class AwlPluginRuntime {
@@ -27,23 +29,29 @@ final class AwlPluginRuntime {
     private final View surface;
     private final Input input;
     private final Function<KeyEvent,Boolean> sendKey;
+    private final Consumer<int[]> hostInsets; // lays the Surface out from the totals of every session
+    private final IntSupplier zoom;
     private final AwlPlugins.Registry registry;
     private final List<Scope> scopes=new ArrayList<>();
     private final List<Hook> hooks=new ArrayList<>();
-    private final Map<String,Route> keys=new LinkedHashMap<>();
     private boolean closed;
     private boolean alwaysOn;
     private static final class Hook {
-        final Scope owner; final AwlPlugin.KeyHook callback;
-        Hook(Scope owner,AwlPlugin.KeyHook callback){this.owner=owner;this.callback=callback;}
+        final Scope owner; final AwlPlugin.InputHook callback;
+        Hook(Scope owner,AwlPlugin.InputHook callback){this.owner=owner;this.callback=callback;}
     }
-    private static final class Route {
-        final List<Hook> chain; final KeyEvent mapped;
-        Route(List<Hook> chain,KeyEvent mapped){this.chain=chain;this.mapped=mapped;}
-    }
-    AwlPluginRuntime(Activity activity,FrameLayout root,View surface,Input input,Function<KeyEvent,Boolean> sendKey){
+    AwlPluginRuntime(Activity activity,FrameLayout root,View surface,Input input,Function<KeyEvent,Boolean> sendKey,
+                     Consumer<int[]> hostInsets,IntSupplier zoom){
         this.activity=activity;this.root=root;this.surface=surface;this.input=input;this.sendKey=sendKey;
+        this.hostInsets=hostInsets;this.zoom=zoom;
         registry=AwlPlugins.registry(activity,(plugin,service)->{Scope scope=new Scope(plugin,service);scopes.add(scope);return scope;});
+    }
+    /** Sums what every session reserves per side, hands the totals to the host and returns them. */
+    private int[] applyInsets(){
+        int[] total=new int[4];
+        for(Scope scope:scopes)for(int side=0;side<4;side++)total[side]+=scope.reserved[side];
+        hostInsets.accept(total.clone());
+        return total;
     }
     /** Surface attached (daemon ready): start host-owned always-on services without a client request. */
     void startAlwaysOn(){
@@ -70,58 +78,40 @@ final class AwlPluginRuntime {
         }catch(Status.Failure e){return new AwlPlugins.Reply(e.status);}
         catch(RuntimeException | LinkageError e){Log.e("AwlPlugins","Service "+target,e);return new AwlPlugins.Reply(Status.ERROR_RUNTIME);}
     }
-    private static String keyId(KeyEvent e){return e.getDeviceId()+":"+e.getKeyCode()+":"+e.getScanCode();}
-    private KeyEvent filter(List<Hook> chain,KeyEvent event){
-        KeyEvent current=event;
-        for(Hook hook:chain){
-            if(current==null)break;
-            try{current=hook.callback.onKey(current);}
-            catch(RuntimeException | LinkageError e){Log.e("AwlPlugins","Key hook "+hook.owner.service,e);return null;}
-        }
-        return current;
-    }
+    /** True when handled: a hook consumed the event or the window took it. The list is a snapshot: a callback may register or remove hooks. */
     boolean dispatchKey(KeyEvent event){
         ui();if(closed)return sendKey.apply(event);
-        String id=keyId(event);Route route=keys.get(id);
-        if(event.getAction()==KeyEvent.ACTION_UP && route!=null){
-            keys.remove(id);filter(route.chain,event);
-            return route.mapped==null || sendKey.apply(KeyEvent.changeAction(route.mapped,KeyEvent.ACTION_UP));
-        }
-        if(event.getAction()==KeyEvent.ACTION_DOWN && route!=null){
-            filter(route.chain,event);return true; // Wayland owns repeat
-        }
-        List<Hook> chain=new ArrayList<>(hooks);
-        KeyEvent mapped=filter(chain,event);
-        if(event.getAction()==KeyEvent.ACTION_DOWN)keys.put(id,new Route(chain,mapped==null?null:new KeyEvent(mapped)));
-        return mapped==null || sendKey.apply(mapped);
+        for(Hook hook:new ArrayList<>(hooks))try{if(hook.callback.dispatchKeyEvent(event))return true;}
+        catch(RuntimeException | LinkageError e){Log.e("AwlPlugins","Key hook "+hook.owner.service,e);return true;}
+        return sendKey.apply(event);
     }
-    private void releaseKeys(Scope owner){
-        for(Map.Entry<String,Route> entry:new ArrayList<>(keys.entrySet())){
-            Route route=entry.getValue();
-            boolean affected=owner==null;for(Hook hook:route.chain)if(hook.owner==owner)affected=true;
-            if(!affected)continue;
-            if(route.mapped!=null)sendKey.apply(KeyEvent.changeAction(route.mapped,KeyEvent.ACTION_UP));
-            // Retain a consumed route so the physical UP cannot leak after hook removal.
-            keys.put(entry.getKey(),new Route(new ArrayList<>(),null));
-        }
+    /** True when a hook consumed the event, so nothing reaches the View tree. generic selects onGenericMotionEvent over dispatchTouchEvent. */
+    boolean dispatchMotion(MotionEvent event,boolean generic){
+        if(hooks.isEmpty())return false;
+        ui();if(closed)return false;
+        for(Hook hook:new ArrayList<>(hooks))try{
+            if(generic?hook.callback.onGenericMotionEvent(event):hook.callback.dispatchTouchEvent(event))return true;
+        }catch(RuntimeException | LinkageError e){Log.e("AwlPlugins","Motion hook "+hook.owner.service,e);return true;}
+        return false;
     }
     void focusLost(){
         ui();
-        android.view.MotionEvent cancel=android.view.MotionEvent.obtain(SystemClock.uptimeMillis(),SystemClock.uptimeMillis(),android.view.MotionEvent.ACTION_CANCEL,0,0,0);
+        MotionEvent cancel=MotionEvent.obtain(SystemClock.uptimeMillis(),SystemClock.uptimeMillis(),MotionEvent.ACTION_CANCEL,0,0,0);
         try{root.dispatchTouchEvent(cancel);}finally{cancel.recycle();}
-        releaseKeys(null);for(Scope s:new ArrayList<>(scopes))s.releaseInput();
+        for(Scope s:new ArrayList<>(scopes))s.releaseInput();
     }
     void close(){
         ui();if(closed)return;
-        releaseKeys(null);registry.graph.close();
+        registry.graph.close();
         for(Scope s:new ArrayList<>(scopes))s.close();
-        keys.clear();closed=true;
+        hooks.clear();closed=true;
     }
     final class Scope implements AwlPlugin.Session {
         final String plugin,service;
         private final List<AwlPlugin.Handle> handles=new ArrayList<>();
         private final Set<Integer> buttons=new LinkedHashSet<>(),contacts=new LinkedHashSet<>(),pressedKeys=new LinkedHashSet<>();
         private boolean gone,entered,scrolling;
+        private final int[] reserved={0,0,0,0}; // this session's insets: left, top, right, bottom
         private float x,y;
         Scope(String plugin,String service){this.plugin=plugin;this.service=service;}
         private void check(){ui();if(gone||closed)throw new IllegalStateException("Plugin session ended");}
@@ -134,11 +124,17 @@ final class AwlPluginRuntime {
             root.addView(view,layout);
             return track(()->{if(view.getParent()==root)root.removeView(view);});
         }
-        public AwlPlugin.Handle keyboard(AwlPlugin.KeyHook callback){
-            check();if(callback==null)throw new IllegalArgumentException("Missing key hook");
+        public AwlPlugin.Handle input(AwlPlugin.InputHook callback){
+            check();if(callback==null)throw new IllegalArgumentException("Missing input hook");
             Hook hook=new Hook(this,callback);hooks.add(hook);
-            return track(()->{releaseKeys(this);hooks.remove(hook);});
+            return track(()->hooks.remove(hook));
         }
+        public int[] insets(int left,int top,int right,int bottom){
+            check();if(left<0||top<0||right<0||bottom<0)throw new IllegalArgumentException("Negative inset");
+            reserved[0]=left;reserved[1]=top;reserved[2]=right;reserved[3]=bottom;
+            return applyInsets();
+        }
+        public int zoom(){check();return zoom.getAsInt();}
         private AwlPlugin.Handle track(Runnable cleanup){
             AwlPlugin.Handle handle=new AwlPlugin.Handle(){boolean done;public void close(){ui();if(!done){done=true;cleanup.run();handles.remove(this);}}};
             handles.add(handle);return handle;
@@ -179,6 +175,7 @@ final class AwlPluginRuntime {
             ui();if(gone)return;
             for(AwlPlugin.Handle handle:new ArrayList<>(handles))try{handle.close();}catch(RuntimeException e){Log.e("AwlPlugins","Remove control "+service,e);}
             releaseInput();gone=true;scopes.remove(this);
+            if((reserved[0]|reserved[1]|reserved[2]|reserved[3])!=0){Arrays.fill(reserved,0);applyInsets();}
         }
     }
 }

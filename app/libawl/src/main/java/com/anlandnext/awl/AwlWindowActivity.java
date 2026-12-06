@@ -118,7 +118,7 @@ public class AwlWindowActivity extends Activity {
         if (plugins == null && root != null && id >= 0 && audioResumed)
             plugins = new AwlPluginRuntime(this, root, sv,
                     (type,code,x,y,v1,v2,meta) -> AwlClient.input(id,type,code,x,y,v1,v2,meta),
-                    this::dispatchKeyToWindow);
+                    this::dispatchKeyToWindow, this::applyPluginInsets, this::displayZoom);
     }
     private void stopPlugins() { if (plugins != null) { plugins.close(); plugins = null; } }
     /** op: 0 stop, 1 start, 2 getvar, 3 getFd, 4 setvar (args is the value); the reply's fd belongs to the caller. */
@@ -130,7 +130,7 @@ public class AwlWindowActivity extends Activity {
     private CtrlBinder ctrl;
     private boolean audioResumed;
     private int lastW, lastH;
-    private int lastImeMargin = -1;
+    private final int[] lastMargins = {-1, -1, -1, -1};   /* SurfaceView margins applied last: left, top, right, bottom */
     private boolean attached;
     private boolean refreshListening;
     private boolean finishingByGone;   /* client closed the window / evicted, nothing left to report */
@@ -527,6 +527,8 @@ public class AwlWindowActivity extends Activity {
         }
 
         sv = new SurfaceView(this);
+        // Margins (keyboard, plugin insets) can move the SurfaceView without resizing it: input needs its live offset
+        sv.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> { if(id>=0) sv.getLocationInWindow(svOffset); });
         sv.getHolder().setFormat(android.graphics.PixelFormat.RGBX_8888);
         sv.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override public void surfaceCreated(SurfaceHolder holder) { }
@@ -578,6 +580,8 @@ public class AwlWindowActivity extends Activity {
         });
         root = new FrameLayout(this);
         root.setFitsSystemWindows(false);
+        // Margins are clamped to the root size: redo them when that changes (rotation, split screen)
+        root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> { if(r-l!=or-ol||b-t!=ob-ot)applyKeyboardLayout(); });
         root.addView(sv, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         root.addView(hiddenInput, new FrameLayout.LayoutParams(1, 1));
@@ -923,14 +927,29 @@ public class AwlWindowActivity extends Activity {
     private final android.content.SharedPreferences.OnSharedPreferenceChangeListener keyboardSettings =
         (preferences,key) -> { if("ime_mode".equals(key))runOnUiThread(this::applyKeyboardLayout); };
     private int imeBottom;
+    private int[] pluginInsets = {0, 0, 0, 0};   /* what every plugin service reserves per side */
 
     private void applyKeyboardLayout() {
         if(root==null||sv==null)return;
-        int margin=imeOverlayMode()?0:imeBottom;
-        margin=Math.min(margin,Math.max(0,root.getHeight()-1));
-        if(margin==lastImeMargin)return;lastImeMargin=margin;
-        FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)sv.getLayoutParams();lp.bottomMargin=margin;sv.setLayoutParams(lp);
+        int keyboard=imeOverlayMode()?0:imeBottom;
+        int w=Math.max(0,root.getWidth()-1),h=Math.max(0,root.getHeight()-1);
+        /* plugin insets per side plus the keyboard; the content never shrinks to nothing: 1 px stays */
+        int left=Math.min(pluginInsets[0],w);
+        int bottom=(int)Math.min((long)pluginInsets[3]+keyboard,h);
+        int[] margins={left,Math.min(pluginInsets[1],h-bottom),Math.min(pluginInsets[2],w-left),bottom};
+        boolean same=true;for(int i=0;i<4;i++)same&=margins[i]==lastMargins[i];
+        if(same)return;
+        System.arraycopy(margins,0,lastMargins,0,4);
+        FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)sv.getLayoutParams();
+        lp.leftMargin=margins[0];lp.topMargin=margins[1];lp.rightMargin=margins[2];lp.bottomMargin=margins[3];
+        sv.setLayoutParams(lp);
     }
+
+    /** Totals of every plugin service's insets, handed over by the plugin runtime on the UI thread. */
+    void applyPluginInsets(int[] totals){pluginInsets=totals;applyKeyboardLayout();}
+
+    /** Display zoom in percent as the daemon owns it; 1:1 when it cannot be read. */
+    private int displayZoom(){int zoom=AwlClient.config("zoom");return zoom>=50&&zoom<=300?zoom:100;}
     private void onImeShow(int hint, int purpose) {
         imeWanted = true;
         if (hint != imeHint || purpose != imePurpose) {
@@ -1881,6 +1900,17 @@ public class AwlWindowActivity extends Activity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent ev) {
         return plugins != null ? plugins.dispatchKey(ev) : dispatchKeyToWindow(ev);
+    }
+    /* Plugin input hooks see every event before the View tree and the host's own
+     *  handling, like the key hook; the touch channel carries touchscreen touches
+     *  and the motion of a pressed mouse/touchpad. */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        return (plugins != null && plugins.dispatchMotion(ev,false)) || super.dispatchTouchEvent(ev);
+    }
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent ev) {
+        return (plugins != null && plugins.dispatchMotion(ev,true)) || super.dispatchGenericMotionEvent(ev);
     }
     private boolean dispatchKeyToWindow(KeyEvent ev) {
         if (id < 0) return super.dispatchKeyEvent(ev);   /* awaiting */

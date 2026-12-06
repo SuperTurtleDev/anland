@@ -19,12 +19,15 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
+import java.io.IOException;
 import org.json.JSONObject;
 
 /** App-local .awlplug catalog. No plugin names or graph are sent to the daemon. */
@@ -179,39 +182,85 @@ public final class AwlPlugins {
         return dir.isDirectory() && !dir.getName().startsWith(".") &&
             (new File(dir,PluginPackage.MANIFEST).isFile() || new File(dir,PluginPackage.CLASSES).isFile());
     }
-    private static Installed load(Context context,File dir) throws Exception {
+    /** One plugin directory as shipped: its manifest and the classes its dex defines. */
+    private static final class Package {
+        final File dir; final PluginPackage.Manifest manifest; final File nativeDir; final Set<String> types;
+        Package(File dir,PluginPackage.Manifest manifest,File nativeDir,Set<String> types){
+            this.dir=dir;this.manifest=manifest;this.nativeDir=nativeDir;this.types=types;
+        }
+    }
+    private static Package read(File dir) throws Exception {
         PluginPackage.Manifest manifest=PluginPackage.readManifest(new File(dir,PluginPackage.MANIFEST));
-        File nativeDir=PluginPackage.nativeDir(dir,Build.SUPPORTED_ABIS,manifest);
-        DexClassLoader loader=new DexClassLoader(new File(dir,PluginPackage.CLASSES).getAbsolutePath(),
-            context.getCodeCacheDir().getAbsolutePath(),nativeDir==null?null:nativeDir.getAbsolutePath(),
-            AwlPlugin.class.getClassLoader());
-        Class<?> entry=loader.loadClass("com.anlandnext.plugin.Entry");
-        if(entry.getClassLoader()!=loader)throw new IllegalArgumentException("Plugin entry must be in its package");
+        return new Package(dir,manifest,PluginPackage.nativeDir(dir,Build.SUPPORTED_ABIS,manifest),
+            PluginPackage.dexTypes(new File(dir,PluginPackage.CLASSES)));
+    }
+    /** The plugin runtime: one loader for every package given, so their classes see each other. */
+    private static ClassLoader loader(Context context,List<Package> packages){
+        List<String> dexes=new ArrayList<>(),libraries=new ArrayList<>();
+        for(Package pkg:packages){
+            dexes.add(new File(pkg.dir,PluginPackage.CLASSES).getPath());
+            if(pkg.nativeDir!=null)libraries.add(pkg.nativeDir.getPath());
+        }
+        return new DexClassLoader(String.join(":",dexes),context.getCodeCacheDir().getPath(),
+            libraries.isEmpty()?null:String.join(":",libraries),AwlPlugin.class.getClassLoader());
+    }
+    private static Installed open(Context context,Package pkg,ClassLoader loader) throws Exception {
+        Class<?> entry=loader.loadClass(pkg.manifest.entry());
+        if(entry.getClassLoader()!=loader)throw new IllegalArgumentException("Plugin entry must be in its package: "+pkg.manifest.entry());
         AwlPlugin plugin=(AwlPlugin)entry.getDeclaredConstructor().newInstance();
         if(plugin.apiVersion()!=AwlPlugin.API_VERSION)throw new IllegalArgumentException("Unsupported plugin API");
         String id=plugin.id(),title=plugin.title(context);
         if(!validId(id) || title==null)throw new IllegalArgumentException("Invalid plugin identity");
-        return new Installed(dir,plugin,title);
+        return new Installed(pkg.dir,plugin,title);
+    }
+    /** Loads one package by itself: a disabled plugin is only listed, and the import check must not need other plugins. */
+    private static Installed load(Context context,File dir) throws Exception {
+        Package pkg=read(dir);return open(context,pkg,loader(context,Collections.singletonList(pkg)));
+    }
+    /** A class both packages define, or null: in one runtime the earlier one would shadow the later one. */
+    private static String duplicate(Set<String> types,Set<String> others){
+        for(String type:types)if(others.contains(type))return type;
+        return null;
+    }
+    private static String reason(Throwable error){
+        return error.getMessage()!=null?error.getMessage():error.getClass().getSimpleName();
     }
     static Registry registry(Context context,Sessions sessions){
         Registry registry=new Registry(sessions!=null && context instanceof Activity?(Activity)context:null);
         registry.graph.service(ALWAYS_ON,null);registry.builtin();
         Set<String> disabled=disabledIds(context);
         File[] files=directory(context).listFiles();
-        if(files!=null){Arrays.sort(files);for(File file:files)try{
-            if(!pluginDirectory(file))continue; // legacy files, oat and other artifacts
-            Installed installed=load(context,file);String id=installed.plugin.id();
-            if(!file.getName().equals(id))throw new IllegalArgumentException("Plugin ID/directory mismatch");
-            if(disabled.contains(id)){
-                registry.catalog.entries.add(new Entry(id,installed.title,true,Collections.emptyList()));
-            }else{
+        // Enabled packages share one runtime; a class a package shares with an earlier one keeps the later one out of it.
+        Map<String,Package> runtime=new LinkedHashMap<>();
+        Map<String,String> owners=new HashMap<>(),errors=new TreeMap<>();
+        if(files!=null){
+            Arrays.sort(files);
+            for(File file:files)if(pluginDirectory(file))try{
+                Package pkg=read(file);
+                if(disabled.contains(file.getName())){ // listed only, never part of the runtime
+                    Installed listed=load(context,file);
+                    if(!file.getName().equals(listed.plugin.id()))throw new IllegalArgumentException("Plugin ID/directory mismatch");
+                    registry.catalog.entries.add(new Entry(listed.plugin.id(),listed.title,true,Collections.emptyList()));
+                    continue;
+                }
+                String clash=duplicate(pkg.types,owners.keySet());
+                if(clash!=null)errors.put(file.getName(),"Duplicate class "+clash+" with "+owners.get(clash));
+                else{for(String type:pkg.types)owners.put(type,file.getName());runtime.put(file.getName(),pkg);}
+            }catch(Exception | LinkageError e){Log.e(TAG,"Read "+file.getName(),e);errors.put(file.getName(),reason(e));}
+            ClassLoader shared=runtime.isEmpty()?null:loader(context,new ArrayList<>(runtime.values()));
+            for(Map.Entry<String,Package> pending:runtime.entrySet())try{
+                Installed installed=open(context,pending.getValue(),shared);
+                String id=installed.plugin.id();
+                if(!pending.getKey().equals(id))throw new IllegalArgumentException("Plugin ID/directory mismatch");
                 registry.add(context,installed,sessions);
                 List<Page> pages=new ArrayList<>();
                 for(Page page:registry.pages.values())if(page.pluginId.equals(id))pages.add(page);
                 registry.catalog.entries.add(new Entry(id,installed.title,false,Collections.unmodifiableList(pages)));
-            }
-        }catch(Exception | LinkageError e){Log.e(TAG,"Load "+file.getName(),e);registry.catalog.errors.add(file.getName()+": "+e.getMessage());}}
-        registry.graph.freeze();registry.routes.freeze();registry.ready();return registry;
+            }catch(Exception | LinkageError e){Log.e(TAG,"Load "+pending.getKey(),e);errors.put(pending.getKey(),reason(e));}
+        }
+        registry.graph.freeze();registry.routes.freeze();registry.ready();
+        for(Map.Entry<String,String> error:errors.entrySet())registry.catalog.errors.add(error.getKey()+": "+error.getValue());
+        return registry;
     }
     public static Catalog catalog(Context context){return registry(context,null).catalog;}
     /** Extracts and validates an .awlplug archive before replacing the plugin directory. */
@@ -219,12 +268,19 @@ public final class AwlPlugins {
         File staging=new File(directory(context),".staging-"+UUID.randomUUID());
         try {
             PluginPackage.extract(input,staging,Build.SUPPORTED_ABIS);
-            Installed candidate=load(context,staging);
+            Package pkg=read(staging);
+            Installed candidate=open(context,pkg,loader(context,Collections.singletonList(pkg)));
             String id=candidate.plugin.id();
             Registry check=new Registry(null);
             File[] files=directory(context).listFiles();
             if(files!=null){Arrays.sort(files);for(File file:files){
                 if(!pluginDirectory(file)||file.getName().equals(id))continue;
+                // Every installed plugin keeps its classes once this one is enabled, disabled or not.
+                Set<String> types;
+                try{types=PluginPackage.dexTypes(new File(file,PluginPackage.CLASSES));}
+                catch(IllegalArgumentException | IOException unreadable){continue;}
+                String clash=duplicate(pkg.types,types);
+                if(clash!=null)throw new IllegalArgumentException("Duplicate class "+clash+" with "+file.getName());
                 check.add(context,load(context,file),null);
             }}
             check.add(context,candidate,null);check.graph.freeze();check.routes.freeze();

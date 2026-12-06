@@ -1,4 +1,4 @@
-package com.anlandnext.plugin;
+package com.anlandnext.plugin.touchpad;
 
 import android.app.Activity;
 import android.content.SharedPreferences;

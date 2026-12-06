@@ -11,9 +11,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.nio.charset.StandardCharsets;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -37,13 +39,19 @@ public final class PluginPackage {
     private static final Pattern LIBRARY = Pattern.compile("[A-Za-z0-9_.-]+\\.so");
     private static final Pattern LIB_DIR = Pattern.compile("lib/[A-Za-z0-9_-]+");
     private static final Pattern LIB_FILE = Pattern.compile("lib/[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+\\.so");
+    /** Binary class name: dot-separated Java identifiers, inner classes joined with $. */
+    private static final Pattern ENTRY = Pattern.compile("[A-Za-z_$][A-Za-z0-9_$]*(?:[.$][A-Za-z_$][A-Za-z0-9_$]*)*");
+    private static final int MAX_ENTRY = 240;
 
-    /** Declared JNI libraries, in manifest order. */
+    /** Entry class and declared JNI libraries, in manifest order. */
     public static final class Manifest {
+        private final String entry;
         private final List<String> libraries;
-        Manifest(List<String> libraries) {
+        Manifest(String entry, List<String> libraries) {
+            this.entry = entry;
             this.libraries = Collections.unmodifiableList(new ArrayList<>(libraries));
         }
+        public String entry() { return entry; }
         public List<String> libraries() { return libraries; }
     }
 
@@ -130,7 +138,12 @@ public final class PluginPackage {
             Element root = document.getDocumentElement();
             if (root == null || !"anland-plugin".equals(root.getTagName()))
                 throw new IllegalArgumentException("Manifest root must be anland-plugin");
-            noAttributes(root);
+            NamedNodeMap declared = root.getAttributes();
+            if (declared.getLength() != 1 || declared.item(0) == null || !"entry".equals(declared.item(0).getNodeName()))
+                throw new IllegalArgumentException("anland-plugin requires only an entry attribute");
+            String entry = declared.item(0).getNodeValue();
+            if (entry == null || entry.length() > MAX_ENTRY || !ENTRY.matcher(entry).matches())
+                throw new IllegalArgumentException("Invalid plugin entry: " + entry);
             List<String> libraries = new ArrayList<>();
             Set<String> unique = new HashSet<>();
             boolean jni = false;
@@ -161,7 +174,7 @@ public final class PluginPackage {
                     libraries.add(name);
                 }
             }
-            return new Manifest(libraries);
+            return new Manifest(entry, libraries);
         } catch (IllegalArgumentException e) {
             throw e;
         } catch (Exception e) {
@@ -215,18 +228,62 @@ public final class PluginPackage {
     }
 
     private static void checkDex(File file) throws IOException {
-        byte[] header = new byte[8];
+        dexTypes(file);
+    }
+
+    /**
+     * Descriptors (Ljava/lang/String;) of the classes a dex file defines, not the
+     * ones it merely references: every plugin references the SDK, so only defined
+     * classes can collide between two packages.
+     */
+    public static Set<String> dexTypes(File file) throws IOException {
+        if (!file.isFile() || file.length() > MAX_UNCOMPRESSED)
+            throw new IllegalArgumentException("Invalid " + CLASSES);
+        byte[] data = new byte[(int) file.length()];
         try (InputStream in = new FileInputStream(file)) {
             int offset = 0;
-            while (offset < header.length) {
-                int n = in.read(header, offset, header.length - offset);
-                if (n < 0) break;
+            while (offset < data.length) {
+                int n = in.read(data, offset, data.length - offset);
+                if (n < 0) throw new IOException("Truncated " + CLASSES);
                 offset += n;
             }
-            if (offset != header.length || header[0] != 'd' || header[1] != 'e' ||
-                    header[2] != 'x' || header[3] != '\n' || header[7] != 0)
-                throw new IllegalArgumentException("Invalid " + CLASSES);
         }
+        if (data.length < 112 || data[0] != 'd' || data[1] != 'e' || data[2] != 'x' || data[3] != '\n' ||
+            data[7] != 0 || u4(data, 36) != 112 || u4(data, 40) != 0x12345678)
+            throw new IllegalArgumentException("Invalid " + CLASSES);
+        long strings = u4(data, 56), stringIds = u4(data, 60), types = u4(data, 64), typeIds = u4(data, 68);
+        long classes = u4(data, 96), classDefs = u4(data, 100);
+        if (stringIds + 4L * strings > data.length || typeIds + 4L * types > data.length ||
+            classDefs + 32L * classes > data.length)
+            throw new IllegalArgumentException("Invalid dex tables");
+        Set<String> names = new LinkedHashSet<>();
+        for (long i = 0; i < classes; i++) {
+            long type = u4(data, (int) (classDefs + 32 * i));
+            if (type >= types) throw new IllegalArgumentException("Invalid dex class");
+            long descriptor = u4(data, (int) (typeIds + 4 * type));
+            if (descriptor >= strings) throw new IllegalArgumentException("Invalid dex class");
+            names.add(dexString(data, u4(data, (int) (stringIds + 4 * descriptor))));
+        }
+        return names;
+    }
+
+    private static long u4(byte[] data, int offset) {
+        return (data[offset] & 0xffL) | (data[offset + 1] & 0xffL) << 8 |
+            (data[offset + 2] & 0xffL) << 16 | (data[offset + 3] & 0xffL) << 24;
+    }
+
+    /** string_data_item: uleb128 length, then NUL-terminated MUTF-8. Descriptors are ASCII, so the bytes are kept as they are. */
+    private static String dexString(byte[] data, long offset) {
+        if (offset < 112 || offset >= data.length) throw new IllegalArgumentException("Invalid dex string");
+        int at = (int) offset;
+        while (true) {
+            if (at >= data.length) throw new IllegalArgumentException("Invalid dex string");
+            if ((data[at++] & 0x80) == 0) break;
+        }
+        int end = at;
+        while (end < data.length && data[end] != 0) end++;
+        if (end == data.length) throw new IllegalArgumentException("Invalid dex string");
+        return new String(data, at, end - at, StandardCharsets.ISO_8859_1);
     }
 
     private static String entryName(ZipEntry entry) {
