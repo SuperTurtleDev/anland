@@ -16,14 +16,25 @@ legacy 5.x device/scene APIs.
 ### Backend shape
 
 - `AnlandBackend`: owns the `WaylandClient`, the single `AnlandOutput`, the
-  render device and the `AnlandInputBackend`. It creates the ANW only after
+  render device, the `AnlandInputBackend`, the PipeWire `AudioEngine` /
+  `CameraEngine`, and `AnlandTextInput`. It creates the ANW only after
   the Activity is ready and destroys/recreates it on a root-size change.
 - `AnlandOutput` / `AnlandEglLayer`: one output, one primary layer. The layer
   imports the ANW DMA-BUFs lazily by low handle index and renders the scene
   into the current slot.
 - `wayland/anland_wayland.*`: root `xdg_toplevel`, `awl_activity`,
-  `awl_feature`, `awl_anw` and the root `awl_dmabuf` table. Handle decoding is
+  `awl_feature`, `awl_anw`, the root `awl_dmabuf` table, `awl_audio`,
+  `awl_camera`, and `zwp_text_input_v3`. Handle decoding is
   O(1): `instance = (handle >> 8) & 0xffff`, `index = handle & 0xff`.
+- `anland_audio.*`: persistent PipeWire `anland-speaker` (`Audio/Sink`) and
+  `anland-mic` (`Audio/Source`) nodes bridged to `awl_audio_protocol_v1`
+  `SOCK_STREAM` PCM sockets on demand (skip with `ANLAND_DISABLE_AUDIO=1`).
+- `anland_camera.*`: dynamic PipeWire `anland-camera-<id>` (`Video/Source`)
+  nodes bridged to `awl_camera_protcol_v1` sealed SHM `poll_frame` capture
+  on demand (skip with `ANLAND_DISABLE_CAMERA=1`).
+- `anland_text_input.*`: bridges host `zwp_text_input_v3` events to KWin's
+  focused Wayland/Xwayland clients and mirrors KWin text-input enable/cursor
+  rectangle state back to Android.
 - `AnlandInputDevice`: `wl_seat` v5 pointer/keyboard/touch translated to KWin
   input events; absolute motion is mapped into the output's logical space.
 
@@ -80,11 +91,24 @@ mount, selects the anland backend with `ANLAND_SOCKET`, and execs
 `dbus-run-session startplasma-wayland`. KWin manages its own Xwayland; do not
 run the `anlandx` mini-wm session in the same Activity.
 
-### First-version scope
+### Current scope & verification
 
-Verified: KDE Plasma desktop in one Android window, full-screen pointer
-mapping, ANW resize/recreate, the acquire/render fence split, and the
-`awl:hdr:*` key plumbing. Text input/IME, audio and camera are not wired in
-this version. The container used for validation also packaged a prebuilt
-KWin object tree; a clean `dpkg-buildpackage` rebuild should be used before
-distributing binaries.
+Design contract for audio, camera and text input: [MEDIA_IME_INTEGRATION.md](MEDIA_IME_INTEGRATION.md).
+
+Verified on host:
+- `anland_wayland.cpp`, `anland_audio.cpp`, `anland_camera.cpp`, `anland_text_input.cpp`,
+  and `anland_backend.cpp` compile cleanly with `-Wall -Wextra -Werror` against
+  KWin 6.8.3 / Qt6 / KF6 / PipeWire 1.6 / Wayland headers.
+- `kde/anland_backend/tests/run_media_ime_test.sh`: passes unit tests (device/spec
+  selection, sealed SHM memfd), end-to-end mock-server tests for `awl_audio_protocol_v1`,
+  `awl_camera_protcol_v1`, and `zwp_text_input_v3`, and PipeWire `AudioEngine` /
+  `CameraEngine` lifecycle + EOF disconnect tests.
+
+On-device verification status:
+- Verified on Android 16 + Ubuntu 26.04 arm64 container (`kwin 6.6.7` rebuilt via
+  `kde/ubuntu2604_v6/build.sh`): KDE Plasma desktop in `AwlWindowActivity`
+  (`3392x2400`), PipeWire `Anland remote speaker` (`Audio/Sink`), `Anland remote
+  microphone` (`Audio/Source`), and enumerated `Anland Back Camera (0)` /
+  `Anland Front Camera (1)` (`Video/Source`) nodes registered live in WirePlumber.
+- Previously verified: full-screen pointer mapping, ANW resize/recreate, the
+  acquire/render fence split, and the `awl:hdr:*` key plumbing.

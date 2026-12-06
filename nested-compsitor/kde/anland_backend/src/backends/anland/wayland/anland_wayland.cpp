@@ -1,5 +1,7 @@
 // anland_wayland.cpp — Wayland/ANW transport for the anland KWin backend.
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "anland_wayland.h"
 
 #include <wayland-client.h>
@@ -8,6 +10,9 @@
 #include "awl-dmabuf-v1-client-protocol.h"
 #include "awl-activity-protocol-v1-client-protocol.h"
 #include "awl-feature-protocol-v1-client-protocol.h"
+#include "awl-audio-v1-client-protocol.h"
+#include "awl-camera-v1-client-protocol.h"
+#include "text-input-unstable-v3-client-protocol.h"
 
 #include <array>
 #include <cerrno>
@@ -73,6 +78,62 @@ struct WaylandClient::Impl {
     awl_dmabuf_protocol_v1 *dmabufManager = nullptr;
     awl_dmabuf_table_v1 *table = nullptr;
     awl_anw_v1 *anw = nullptr;
+
+    // Audio protocol state (awl_audio_protocol_v1).
+    awl_audio_protocol_v1 *audioManager = nullptr;
+    awl_audio_window_v1 *audioWindow = nullptr;
+    bool audioReady = false;
+    std::deque<AudioDirection> audioCountQueue;
+    std::deque<std::pair<AudioDirection, uint32_t>> audioDeviceQueue;
+    AudioDevice audioPendingDev;
+    bool audioHasPendingDev = false;
+    std::vector<AudioDevice> audioOutputs;
+    std::vector<AudioDevice> audioInputs;
+    struct AudioStreamState {
+        Impl *impl = nullptr;
+        AudioDirection dir = AudioDirection::Output;
+        awl_audio_stream_v1 *proxy = nullptr;
+        bool ready = false;
+        AudioSpec spec;
+    };
+    AudioStreamState audioStreams[2];
+
+    // Camera protocol state (awl_camera_protcol_v1).
+    awl_camera_protcol_v1 *cameraManager = nullptr;
+    awl_camera_service_v1 *cameraService = nullptr;
+    bool cameraServiceReady = false;
+    std::vector<CameraInfo> cameras;
+    std::deque<uint32_t> camInfoQueue;
+    std::deque<uint32_t> camSpecsQueue;
+    CameraInfo pendingCamInfo;
+    bool hasPendingCamInfo = false;
+    std::vector<CameraSpec> pendingCamSpecs;
+    awl_camera_stream_v1 *cameraStream = nullptr;
+    uint32_t cameraStreamId = 0;
+    bool cameraStreamReady = false;
+    bool cameraPollPending = false;
+    CameraLayout cameraLayout;
+
+    // Text input / IME state (zwp_text_input_v3).
+    zwp_text_input_manager_v3 *textInputManager = nullptr;
+    zwp_text_input_v3 *textInput = nullptr;
+    bool textInputEntered = false;
+    bool textInputDesiredEnabled = false;
+    uint32_t textInputHint = 0;
+    uint32_t textInputPurpose = 0;
+    int32_t textInputCursorX = 0;
+    int32_t textInputCursorY = 0;
+    int32_t textInputCursorW = 0;
+    int32_t textInputCursorH = 0;
+    bool pendingPreeditValid = false;
+    std::string pendingPreedit;
+    int32_t pendingPreeditBegin = 0;
+    int32_t pendingPreeditEnd = 0;
+    bool pendingCommitValid = false;
+    std::string pendingCommit;
+    bool pendingDeleteValid = false;
+    uint32_t pendingDeleteBefore = 0;
+    uint32_t pendingDeleteAfter = 0;
 
     wl_surface *surface = nullptr;
     xdg_surface *xdgSurface = nullptr;
@@ -150,6 +211,71 @@ struct WaylandClient::Impl {
     void fail(const char *what) {
         error = what ? what : "wayland error";
     }
+
+    void resetTextPending() {
+        pendingPreeditValid = false;
+        pendingPreedit.clear();
+        pendingPreeditBegin = 0;
+        pendingPreeditEnd = 0;
+        pendingCommitValid = false;
+        pendingCommit.clear();
+        pendingDeleteValid = false;
+        pendingDeleteBefore = 0;
+        pendingDeleteAfter = 0;
+    }
+
+    void closeAudioStreamLocked(AudioDirection dir) {
+        int idx = dir == AudioDirection::Output ? 0 : 1;
+        auto &st = audioStreams[idx];
+        if (st.proxy) {
+            awl_audio_stream_v1_destroy(st.proxy);
+            st.proxy = nullptr;
+        }
+        st.ready = false;
+        st.spec = {};
+    }
+
+    void closeAudioEndpointLocked() {
+        closeAudioStreamLocked(AudioDirection::Output);
+        closeAudioStreamLocked(AudioDirection::Input);
+        if (audioWindow) {
+            awl_audio_window_v1_destroy(audioWindow);
+            audioWindow = nullptr;
+        }
+        audioReady = false;
+        audioCountQueue.clear();
+        audioDeviceQueue.clear();
+        audioOutputs.clear();
+        audioInputs.clear();
+        audioPendingDev = {};
+        audioHasPendingDev = false;
+    }
+
+    void closeCameraStreamLocked() {
+        if (cameraStream) {
+            awl_camera_stream_v1_destroy_stream(cameraStream);
+            cameraStream = nullptr;
+        }
+        cameraStreamReady = false;
+        cameraPollPending = false;
+        cameraStreamId = 0;
+        cameraLayout = {};
+    }
+
+    void closeCameraServiceLocked() {
+        closeCameraStreamLocked();
+        if (cameraService) {
+            awl_camera_service_v1_destroy(cameraService);
+            cameraService = nullptr;
+        }
+        cameraServiceReady = false;
+        cameras.clear();
+        camInfoQueue.clear();
+        camSpecsQueue.clear();
+        pendingCamInfo = {};
+        hasPendingCamInfo = false;
+        pendingCamSpecs.clear();
+    }
 };
 
 void rootBufferRelease(void *data, wl_buffer *buffer) {
@@ -218,6 +344,8 @@ namespace {
 WaylandClient::Impl *impl(void *data) { return static_cast<WaylandClient::Impl *>(data); }
 
 extern const wl_seat_listener seatListener;
+void ensureTextInput(WaylandClient::Impl *i);
+void applyTextInputState(WaylandClient::Impl *i);
 
 // ---------------- registry ----------------
 void registryGlobal(void *data, wl_registry *registry, uint32_t name, const char *interface, uint32_t version) {
@@ -233,6 +361,7 @@ void registryGlobal(void *data, wl_registry *registry, uint32_t name, const char
     } else if (std::strcmp(interface, wl_seat_interface.name) == 0) {
         i->seat = static_cast<wl_seat *>(wl_registry_bind(registry, name, &wl_seat_interface, version < 5 ? version : 5));
         wl_seat_add_listener(i->seat, &seatListener, i);
+        ensureTextInput(i);
     } else if (std::strcmp(interface, awl_activity_protocol_v1_interface.name) == 0) {
         i->activity = static_cast<awl_activity_protocol_v1 *>(wl_registry_bind(registry, name, &awl_activity_protocol_v1_interface, 1));
     } else if (std::strcmp(interface, awl_feature_protocol_v1_interface.name) == 0) {
@@ -241,6 +370,13 @@ void registryGlobal(void *data, wl_registry *registry, uint32_t name, const char
         i->anwManager = static_cast<awl_anw_protcol_v1 *>(wl_registry_bind(registry, name, &awl_anw_protcol_v1_interface, 1));
     } else if (std::strcmp(interface, awl_dmabuf_protocol_v1_interface.name) == 0) {
         i->dmabufManager = static_cast<awl_dmabuf_protocol_v1 *>(wl_registry_bind(registry, name, &awl_dmabuf_protocol_v1_interface, 1));
+    } else if (std::strcmp(interface, awl_audio_protocol_v1_interface.name) == 0) {
+        i->audioManager = static_cast<awl_audio_protocol_v1 *>(wl_registry_bind(registry, name, &awl_audio_protocol_v1_interface, 1));
+    } else if (std::strcmp(interface, awl_camera_protcol_v1_interface.name) == 0) {
+        i->cameraManager = static_cast<awl_camera_protcol_v1 *>(wl_registry_bind(registry, name, &awl_camera_protcol_v1_interface, 1));
+    } else if (std::strcmp(interface, zwp_text_input_manager_v3_interface.name) == 0) {
+        i->textInputManager = static_cast<zwp_text_input_manager_v3 *>(wl_registry_bind(registry, name, &zwp_text_input_manager_v3_interface, 1));
+        ensureTextInput(i);
     }
 }
 
@@ -517,7 +653,392 @@ void featureResult(void *data, awl_activity_features_v1 *, uint32_t, const char 
     i->featurePending = false;
     sendNextFeatureOp(i);
 }
-const awl_activity_features_v1_listener featureListener = {featureResult, featureValue};
+void featureFd(void *data, awl_activity_features_v1 *, uint32_t, const char *, int32_t fd) {
+    if (fd >= 0) close(fd);
+    auto *i = impl(data);
+    i->featurePending = false;
+    sendNextFeatureOp(i);
+}
+const awl_activity_features_v1_listener featureListener = {featureResult, featureValue, featureFd};
+
+// ---------------- text input v3 ----------------
+void textInputEnter(void *data, zwp_text_input_v3 *, wl_surface *surface) {
+    auto *i = impl(data);
+    if (surface && i->surface && surface != i->surface) return;
+    i->textInputEntered = true;
+    i->resetTextPending();
+    if (i->textInputDesiredEnabled) {
+        applyTextInputState(i);
+    }
+    if (i->owner->input.textInputEnter) i->owner->input.textInputEnter();
+}
+
+void textInputLeave(void *data, zwp_text_input_v3 *, wl_surface *) {
+    auto *i = impl(data);
+    i->textInputEntered = false;
+    i->resetTextPending();
+    if (i->owner->input.textInputLeave) i->owner->input.textInputLeave();
+}
+
+void textInputPreedit(void *data, zwp_text_input_v3 *, const char *text, int32_t cursorBegin, int32_t cursorEnd) {
+    auto *i = impl(data);
+    i->pendingPreeditValid = true;
+    i->pendingPreedit = text ? text : "";
+    i->pendingPreeditBegin = cursorBegin;
+    i->pendingPreeditEnd = cursorEnd;
+}
+
+void textInputCommitString(void *data, zwp_text_input_v3 *, const char *text) {
+    auto *i = impl(data);
+    i->pendingCommitValid = true;
+    i->pendingCommit = text ? text : "";
+}
+
+void textInputDeleteSurrounding(void *data, zwp_text_input_v3 *, uint32_t beforeLength, uint32_t afterLength) {
+    auto *i = impl(data);
+    i->pendingDeleteValid = true;
+    i->pendingDeleteBefore = beforeLength;
+    i->pendingDeleteAfter = afterLength;
+}
+
+void textInputDone(void *data, zwp_text_input_v3 *, uint32_t) {
+    auto *i = impl(data);
+    const bool hasDelete = i->pendingDeleteValid;
+    const uint32_t delBefore = i->pendingDeleteBefore;
+    const uint32_t delAfter = i->pendingDeleteAfter;
+    const bool hasCommit = i->pendingCommitValid;
+    std::string commit = std::move(i->pendingCommit);
+    const bool hasPreedit = i->pendingPreeditValid;
+    std::string preedit = std::move(i->pendingPreedit);
+    const int32_t preBegin = i->pendingPreeditBegin;
+    const int32_t preEnd = i->pendingPreeditEnd;
+    i->resetTextPending();
+
+    if (hasDelete && i->owner->input.textDeleteSurrounding) {
+        i->owner->input.textDeleteSurrounding(delBefore, delAfter);
+    }
+    if (hasCommit && i->owner->input.textCommit) {
+        i->owner->input.textCommit(commit);
+    }
+    if (i->owner->input.textPreedit) {
+        if (hasPreedit) i->owner->input.textPreedit(preedit, preBegin, preEnd);
+        else i->owner->input.textPreedit(std::string(), 0, 0);
+    }
+}
+
+const zwp_text_input_v3_listener textInputListener = {
+    textInputEnter,
+    textInputLeave,
+    textInputPreedit,
+    textInputCommitString,
+    textInputDeleteSurrounding,
+    textInputDone,
+};
+
+void ensureTextInput(WaylandClient::Impl *i) {
+    if (!i || !i->textInputManager || !i->seat || i->textInput) return;
+    i->textInput = zwp_text_input_manager_v3_get_text_input(i->textInputManager, i->seat);
+    if (i->textInput) {
+        zwp_text_input_v3_add_listener(i->textInput, &textInputListener, i);
+    }
+}
+
+void applyTextInputState(WaylandClient::Impl *i) {
+    if (!i || !i->textInput) return;
+    if (i->textInputDesiredEnabled) {
+        zwp_text_input_v3_enable(i->textInput);
+        zwp_text_input_v3_set_content_type(i->textInput, i->textInputHint, i->textInputPurpose);
+        if (i->textInputCursorW > 0 || i->textInputCursorH > 0) {
+            zwp_text_input_v3_set_cursor_rectangle(i->textInput,
+                                                   i->textInputCursorX,
+                                                   i->textInputCursorY,
+                                                   i->textInputCursorW,
+                                                   i->textInputCursorH);
+        }
+    } else {
+        zwp_text_input_v3_disable(i->textInput);
+    }
+    zwp_text_input_v3_commit(i->textInput);
+}
+
+// ---------------- audio ----------------
+void maybeFinishAudioEnumeration(WaylandClient::Impl *i) {
+    if (!i->audioReady || !i->audioCountQueue.empty() || !i->audioDeviceQueue.empty()) return;
+    if (i->owner->onAudioDevicesReady) {
+        auto outputs = i->audioOutputs;
+        auto inputs = i->audioInputs;
+        i->owner->onAudioDevicesReady(outputs, inputs);
+    }
+}
+
+void audioWindowReady(void *data, awl_audio_window_v1 *win) {
+    auto *i = impl(data);
+    if (win != i->audioWindow) return;
+    i->audioReady = true;
+    i->audioOutputs.clear();
+    i->audioInputs.clear();
+    i->audioCountQueue.clear();
+    i->audioDeviceQueue.clear();
+    i->audioPendingDev = {};
+    i->audioHasPendingDev = false;
+
+    i->audioCountQueue.push_back(AudioDirection::Output);
+    awl_audio_window_v1_get_device_count(win, static_cast<uint32_t>(AudioDirection::Output));
+    i->audioCountQueue.push_back(AudioDirection::Input);
+    awl_audio_window_v1_get_device_count(win, static_cast<uint32_t>(AudioDirection::Input));
+}
+
+void audioWindowFailed(void *data, awl_audio_window_v1 *win, uint32_t status) {
+    auto *i = impl(data);
+    if (win != i->audioWindow) return;
+    i->closeAudioEndpointLocked();
+    if (i->owner->onAudioEndpointFailed) i->owner->onAudioEndpointFailed(status);
+}
+
+void audioDeviceCount(void *data, awl_audio_window_v1 *win, uint32_t count) {
+    auto *i = impl(data);
+    if (win != i->audioWindow || i->audioCountQueue.empty()) return;
+    AudioDirection dir = i->audioCountQueue.front();
+    i->audioCountQueue.pop_front();
+    for (uint32_t id = 0; id < count; ++id) {
+        i->audioDeviceQueue.emplace_back(dir, id);
+        awl_audio_window_v1_get_device(win, static_cast<uint32_t>(dir), id);
+    }
+    maybeFinishAudioEnumeration(i);
+}
+
+void audioDeviceInfo(void *data, awl_audio_window_v1 *win, const char *name, uint32_t androidType) {
+    auto *i = impl(data);
+    if (win != i->audioWindow) return;
+    i->audioPendingDev = {};
+    i->audioPendingDev.name = name ? name : "";
+    i->audioPendingDev.androidType = androidType;
+    i->audioHasPendingDev = true;
+}
+
+void audioDeviceSpec(void *data, awl_audio_window_v1 *win, uint32_t format, uint32_t rate, uint32_t mask) {
+    auto *i = impl(data);
+    if (win != i->audioWindow || !i->audioHasPendingDev) return;
+    i->audioPendingDev.specs.push_back({format, rate, mask});
+}
+
+void audioDeviceDone(void *data, awl_audio_window_v1 *win, uint32_t status) {
+    auto *i = impl(data);
+    if (win != i->audioWindow || i->audioDeviceQueue.empty()) return;
+    auto [dir, id] = i->audioDeviceQueue.front();
+    i->audioDeviceQueue.pop_front();
+    if (status == 0 && i->audioHasPendingDev) {
+        i->audioPendingDev.id = id;
+        i->audioPendingDev.direction = dir;
+        if (dir == AudioDirection::Output) i->audioOutputs.push_back(std::move(i->audioPendingDev));
+        else i->audioInputs.push_back(std::move(i->audioPendingDev));
+    }
+    i->audioPendingDev = {};
+    i->audioHasPendingDev = false;
+    maybeFinishAudioEnumeration(i);
+}
+
+const awl_audio_window_v1_listener audioWindowListener = {
+    audioWindowReady,
+    audioWindowFailed,
+    audioDeviceCount,
+    audioDeviceInfo,
+    audioDeviceSpec,
+    audioDeviceDone,
+};
+
+void audioStreamReady(void *data, awl_audio_stream_v1 *stream, int32_t fd) {
+    auto *st = static_cast<WaylandClient::Impl::AudioStreamState *>(data);
+    if (!st || !st->impl || st->proxy != stream) {
+        if (fd >= 0) close(fd);
+        return;
+    }
+    if (fd >= 0) {
+        int fl = fcntl(fd, F_GETFL, 0);
+        if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+    }
+    st->ready = true;
+    const AudioDirection dir = st->dir;
+    const AudioSpec spec = st->spec;
+    auto *owner = st->impl->owner;
+    if (owner->onAudioStreamReady) {
+        owner->onAudioStreamReady(dir, fd, spec);
+    } else if (fd >= 0) {
+        close(fd);
+    }
+}
+
+void audioStreamFailed(void *data, awl_audio_stream_v1 *stream, uint32_t status) {
+    auto *st = static_cast<WaylandClient::Impl::AudioStreamState *>(data);
+    if (!st || !st->impl || st->proxy != stream) return;
+    auto *i = st->impl;
+    const AudioDirection dir = st->dir;
+    i->closeAudioStreamLocked(dir);
+    if (i->owner->onAudioStreamFailed) i->owner->onAudioStreamFailed(dir, status);
+}
+
+const awl_audio_stream_v1_listener audioStreamListener = {
+    audioStreamReady,
+    audioStreamFailed,
+};
+
+// ---------------- camera ----------------
+void maybeFinishCameraEnumeration(WaylandClient::Impl *i) {
+    if (!i->cameraServiceReady || !i->camInfoQueue.empty() || !i->camSpecsQueue.empty()) return;
+    if (i->owner->onCamerasReady) {
+        auto snapshot = i->cameras;
+        i->owner->onCamerasReady(snapshot);
+    }
+}
+
+void cameraServiceReady(void *data, awl_camera_service_v1 *svc) {
+    auto *i = impl(data);
+    if (svc != i->cameraService) return;
+    i->cameraServiceReady = true;
+    i->cameras.clear();
+    i->camInfoQueue.clear();
+    i->camSpecsQueue.clear();
+    i->pendingCamInfo = {};
+    i->hasPendingCamInfo = false;
+    i->pendingCamSpecs.clear();
+    awl_camera_service_v1_get_camera_count(svc);
+}
+
+void cameraServiceFailed(void *data, awl_camera_service_v1 *svc, uint32_t status) {
+    auto *i = impl(data);
+    if (svc != i->cameraService) return;
+    i->closeCameraServiceLocked();
+    if (i->owner->onCameraServiceFailed) i->owner->onCameraServiceFailed(status);
+}
+
+void cameraCount(void *data, awl_camera_service_v1 *svc, uint32_t count) {
+    auto *i = impl(data);
+    if (svc != i->cameraService) return;
+    i->cameras.clear();
+    i->cameras.resize(count);
+    for (uint32_t id = 0; id < count; ++id) {
+        i->cameras[id].id = id;
+        i->camInfoQueue.push_back(id);
+        awl_camera_service_v1_get_camera(svc, id);
+        i->camSpecsQueue.push_back(id);
+        awl_camera_service_v1_get_output_specs(svc, id);
+    }
+    maybeFinishCameraEnumeration(i);
+}
+
+void cameraInfoEvent(void *data, awl_camera_service_v1 *svc, const char *androidId, uint32_t facing,
+                     uint32_t orientation, uint32_t hwLevel, uint32_t flash, uint32_t maxW, uint32_t maxH) {
+    auto *i = impl(data);
+    if (svc != i->cameraService) return;
+    i->pendingCamInfo = {};
+    i->pendingCamInfo.androidId = androidId ? androidId : "";
+    i->pendingCamInfo.facing = facing;
+    i->pendingCamInfo.orientation = orientation;
+    i->pendingCamInfo.hardwareLevel = hwLevel;
+    i->pendingCamInfo.flashAvailable = flash;
+    i->pendingCamInfo.maxWidth = maxW;
+    i->pendingCamInfo.maxHeight = maxH;
+    i->hasPendingCamInfo = true;
+}
+
+void cameraDoneEvent(void *data, awl_camera_service_v1 *svc, uint32_t status) {
+    auto *i = impl(data);
+    if (svc != i->cameraService || i->camInfoQueue.empty()) return;
+    uint32_t id = i->camInfoQueue.front();
+    i->camInfoQueue.pop_front();
+    if (status == 0 && i->hasPendingCamInfo && id < i->cameras.size()) {
+        auto &dst = i->cameras[id];
+        dst.androidId = std::move(i->pendingCamInfo.androidId);
+        dst.facing = i->pendingCamInfo.facing;
+        dst.orientation = i->pendingCamInfo.orientation;
+        dst.hardwareLevel = i->pendingCamInfo.hardwareLevel;
+        dst.flashAvailable = i->pendingCamInfo.flashAvailable;
+        dst.maxWidth = i->pendingCamInfo.maxWidth;
+        dst.maxHeight = i->pendingCamInfo.maxHeight;
+    }
+    i->pendingCamInfo = {};
+    i->hasPendingCamInfo = false;
+    maybeFinishCameraEnumeration(i);
+}
+
+void cameraOutputSpecEvent(void *data, awl_camera_service_v1 *svc, uint32_t format,
+                           uint32_t width, uint32_t height, uint32_t fpsMin, uint32_t fpsMax) {
+    auto *i = impl(data);
+    if (svc != i->cameraService) return;
+    i->pendingCamSpecs.push_back({format, width, height, fpsMin, fpsMax});
+}
+
+void cameraSpecsDoneEvent(void *data, awl_camera_service_v1 *svc, uint32_t status) {
+    auto *i = impl(data);
+    if (svc != i->cameraService || i->camSpecsQueue.empty()) return;
+    uint32_t id = i->camSpecsQueue.front();
+    i->camSpecsQueue.pop_front();
+    if (status == 0 && id < i->cameras.size()) {
+        i->cameras[id].specs = std::move(i->pendingCamSpecs);
+    }
+    i->pendingCamSpecs.clear();
+    maybeFinishCameraEnumeration(i);
+}
+
+const awl_camera_service_v1_listener cameraServiceListener = {
+    cameraServiceReady,
+    cameraServiceFailed,
+    cameraCount,
+    cameraInfoEvent,
+    cameraDoneEvent,
+    cameraOutputSpecEvent,
+    cameraSpecsDoneEvent,
+};
+
+void cameraStreamTorchResult(void *data, awl_camera_stream_v1 *stream, uint32_t status) {
+    auto *i = impl(data);
+    if (stream != i->cameraStream) return;
+    if (i->owner->onCameraTorchResult) i->owner->onCameraTorchResult(status);
+}
+
+void cameraStreamReady(void *data, awl_camera_stream_v1 *stream) {
+    auto *i = impl(data);
+    if (stream != i->cameraStream) return;
+    i->cameraStreamReady = true;
+    const uint32_t id = i->cameraStreamId;
+    const CameraLayout layout = i->cameraLayout;
+    if (i->owner->onCameraStreamReady) i->owner->onCameraStreamReady(id, layout);
+}
+
+void cameraStreamFailed(void *data, awl_camera_stream_v1 *stream, uint32_t status) {
+    auto *i = impl(data);
+    if (stream != i->cameraStream) return;
+    const uint32_t id = i->cameraStreamId;
+    i->closeCameraStreamLocked();
+    if (i->owner->onCameraStreamFailed) i->owner->onCameraStreamFailed(id, status);
+}
+
+void cameraStreamLayout(void *data, awl_camera_stream_v1 *stream, uint32_t format, uint32_t width, uint32_t height,
+                        uint32_t size, uint32_t strideY, uint32_t strideU, uint32_t strideV,
+                        uint32_t offsetU, uint32_t offsetV) {
+    auto *i = impl(data);
+    if (stream != i->cameraStream) return;
+    i->cameraLayout = {format, width, height, size, strideY, strideU, strideV, offsetU, offsetV};
+}
+
+void cameraStreamResult(void *data, awl_camera_stream_v1 *stream, uint32_t serial, uint32_t status,
+                        uint32_t sequence, uint32_t tsHi, uint32_t tsLo) {
+    auto *i = impl(data);
+    if (stream != i->cameraStream) return;
+    i->cameraPollPending = false;
+    const uint64_t ts = (static_cast<uint64_t>(tsHi) << 32) | tsLo;
+    if (i->owner->onCameraFrameResult) i->owner->onCameraFrameResult(serial, status, sequence, ts);
+}
+
+// Event order matches awl-camera-v1.xml: torch_result, ready, failed, layout, result.
+const awl_camera_stream_v1_listener cameraStreamListener = {
+    cameraStreamTorchResult,
+    cameraStreamReady,
+    cameraStreamFailed,
+    cameraStreamLayout,
+    cameraStreamResult,
+};
 
 void activityReady(void *data, awl_activity_protocol_v1 *, wl_surface *root, uint32_t hi, uint32_t lo, uint32_t egl) {
     auto *i = impl(data);
@@ -549,6 +1070,8 @@ void activityLeft(void *data, awl_activity_protocol_v1 *, uint32_t hi, uint32_t 
     auto *i = impl(data);
     if (hi != i->rootHi || lo != i->rootLo) return;
     i->ready = false;
+    i->closeAudioEndpointLocked();
+    i->closeCameraServiceLocked();
     if (i->features) {
         awl_activity_features_v1_destroy(i->features);
         i->features = nullptr;
@@ -638,7 +1161,13 @@ const awl_anw_v1_listener anwListener = {anwReady, anwConfigured, anwPopped, anw
 
 } // namespace
 
-WaylandClient::WaylandClient() : m_impl(std::make_unique<Impl>()) { m_impl->owner = this; }
+WaylandClient::WaylandClient() : m_impl(std::make_unique<Impl>()) {
+    m_impl->owner = this;
+    m_impl->audioStreams[0].impl = m_impl.get();
+    m_impl->audioStreams[0].dir = AudioDirection::Output;
+    m_impl->audioStreams[1].impl = m_impl.get();
+    m_impl->audioStreams[1].dir = AudioDirection::Input;
+}
 WaylandClient::~WaylandClient() { disconnect(); }
 
 bool WaylandClient::connect(const char *displayName) {
@@ -700,6 +1229,24 @@ bool WaylandClient::connect(const char *displayName) {
 
 void WaylandClient::disconnect() {
     if (!m_impl) return;
+    m_impl->closeAudioEndpointLocked();
+    m_impl->closeCameraServiceLocked();
+    if (m_impl->textInput) {
+        zwp_text_input_v3_destroy(m_impl->textInput);
+        m_impl->textInput = nullptr;
+    }
+    if (m_impl->textInputManager) {
+        zwp_text_input_manager_v3_destroy(m_impl->textInputManager);
+        m_impl->textInputManager = nullptr;
+    }
+    if (m_impl->audioManager) {
+        awl_audio_protocol_v1_destroy(m_impl->audioManager);
+        m_impl->audioManager = nullptr;
+    }
+    if (m_impl->cameraManager) {
+        awl_camera_protcol_v1_destroy(m_impl->cameraManager);
+        m_impl->cameraManager = nullptr;
+    }
     if (m_impl->anw) {
         awl_anw_v1_destroy(m_impl->anw);
         m_impl->anw = nullptr;
@@ -771,6 +1318,9 @@ void WaylandClient::disconnect() {
     m_impl->resizePending = false;
     m_impl->featureOps.clear();
     m_impl->featurePending = false;
+    m_impl->textInputEntered = false;
+    m_impl->textInputDesiredEnabled = false;
+    m_impl->resetTextPending();
 }
 
 bool WaylandClient::connected() const { return m_impl && m_impl->display; }
@@ -925,5 +1475,148 @@ int WaylandClient::hdrEnabled() const { return m_impl ? m_impl->hdrEnabled : -1;
 int WaylandClient::hdrWhiteNits() const { return m_impl ? m_impl->hdrWhite : -1; }
 int WaylandClient::hdrContentGainPercent() const { return m_impl ? m_impl->hdrGain : -1; }
 const char *WaylandClient::lastError() const { return m_impl ? m_impl->error.c_str() : "no client"; }
+
+// ---------------- audio public API ----------------
+bool WaylandClient::hasAudioProtocol() const { return m_impl && m_impl->audioManager; }
+bool WaylandClient::audioEndpointReady() const { return m_impl && m_impl->audioWindow && m_impl->audioReady; }
+
+bool WaylandClient::openAudioEndpoint() {
+    if (!m_impl || !m_impl->audioManager || !m_impl->surface) return false;
+    m_impl->closeAudioEndpointLocked();
+    m_impl->audioWindow = awl_audio_protocol_v1_get_audio(m_impl->audioManager, m_impl->surface);
+    if (!m_impl->audioWindow) {
+        m_impl->fail("get_audio failed");
+        return false;
+    }
+    awl_audio_window_v1_add_listener(m_impl->audioWindow, &audioWindowListener, m_impl.get());
+    return true;
+}
+
+void WaylandClient::closeAudioEndpoint() {
+    if (!m_impl) return;
+    m_impl->closeAudioEndpointLocked();
+}
+
+bool WaylandClient::openAudioStream(AudioDirection dir, uint32_t deviceId, const AudioSpec &spec) {
+    if (!m_impl || !m_impl->audioWindow || !m_impl->audioReady) return false;
+    int idx = dir == AudioDirection::Output ? 0 : 1;
+    m_impl->closeAudioStreamLocked(dir);
+    auto &st = m_impl->audioStreams[idx];
+    st.dir = dir;
+    st.spec = spec;
+    st.ready = false;
+    st.proxy = awl_audio_window_v1_create_stream(
+        m_impl->audioWindow,
+        static_cast<uint32_t>(dir),
+        deviceId,
+        spec.format,
+        spec.sampleRate,
+        spec.channelMask);
+    if (!st.proxy) {
+        m_impl->fail("audio create_stream failed");
+        return false;
+    }
+    awl_audio_stream_v1_add_listener(st.proxy, &audioStreamListener, &st);
+    return true;
+}
+
+bool WaylandClient::startAudioInputStream() {
+    if (!m_impl) return false;
+    auto &st = m_impl->audioStreams[1];
+    if (!st.proxy || !st.ready) return false;
+    awl_audio_stream_v1_start_stream(st.proxy);
+    return true;
+}
+
+void WaylandClient::closeAudioStream(AudioDirection dir) {
+    if (!m_impl) return;
+    m_impl->closeAudioStreamLocked(dir);
+}
+
+// ---------------- camera public API ----------------
+bool WaylandClient::hasCameraProtocol() const { return m_impl && m_impl->cameraManager; }
+bool WaylandClient::cameraServiceReady() const { return m_impl && m_impl->cameraService && m_impl->cameraServiceReady; }
+bool WaylandClient::cameraStreamReady() const { return m_impl && m_impl->cameraStream && m_impl->cameraStreamReady; }
+bool WaylandClient::cameraPollPending() const { return m_impl && m_impl->cameraPollPending; }
+
+bool WaylandClient::openCameraService() {
+    if (!m_impl || !m_impl->cameraManager || !m_impl->surface) return false;
+    m_impl->closeCameraServiceLocked();
+    m_impl->cameraService = awl_camera_protcol_v1_start_service(m_impl->cameraManager, m_impl->surface);
+    if (!m_impl->cameraService) {
+        m_impl->fail("camera start_service failed");
+        return false;
+    }
+    awl_camera_service_v1_add_listener(m_impl->cameraService, &cameraServiceListener, m_impl.get());
+    return true;
+}
+
+void WaylandClient::closeCameraService() {
+    if (!m_impl) return;
+    m_impl->closeCameraServiceLocked();
+}
+
+bool WaylandClient::openCameraStream(uint32_t cameraId, const CameraSpec &spec) {
+    if (!m_impl || !m_impl->cameraService || !m_impl->cameraServiceReady) return false;
+    m_impl->closeCameraStreamLocked();
+    m_impl->cameraStreamId = cameraId;
+    m_impl->cameraStream = awl_camera_service_v1_create_stream(
+        m_impl->cameraService,
+        cameraId,
+        spec.format,
+        spec.width,
+        spec.height,
+        spec.fpsMin,
+        spec.fpsMax);
+    if (!m_impl->cameraStream) {
+        m_impl->fail("camera create_stream failed");
+        return false;
+    }
+    awl_camera_stream_v1_add_listener(m_impl->cameraStream, &cameraStreamListener, m_impl.get());
+    return true;
+}
+
+bool WaylandClient::pollCameraFrame(uint32_t serial, int shmFd) {
+    if (!m_impl || !m_impl->cameraStream || !m_impl->cameraStreamReady || m_impl->cameraPollPending || shmFd < 0) {
+        return false;
+    }
+    m_impl->cameraPollPending = true;
+    awl_camera_stream_v1_poll_frame(m_impl->cameraStream, serial, shmFd);
+    return true;
+}
+
+bool WaylandClient::setCameraTorch(bool on) {
+    if (!m_impl || !m_impl->cameraStream || !m_impl->cameraStreamReady) return false;
+    if (on) awl_camera_stream_v1_torch_on(m_impl->cameraStream);
+    else awl_camera_stream_v1_torch_off(m_impl->cameraStream);
+    return true;
+}
+
+void WaylandClient::closeCameraStream() {
+    if (!m_impl) return;
+    m_impl->closeCameraStreamLocked();
+}
+
+// ---------------- text input public API ----------------
+bool WaylandClient::hasTextInputProtocol() const { return m_impl && m_impl->textInput; }
+bool WaylandClient::textInputEntered() const { return m_impl && m_impl->textInputEntered; }
+
+void WaylandClient::setTextInputEnabled(bool enabled,
+                                        uint32_t contentHint,
+                                        uint32_t contentPurpose,
+                                        int32_t cursorX,
+                                        int32_t cursorY,
+                                        int32_t cursorW,
+                                        int32_t cursorH) {
+    if (!m_impl) return;
+    m_impl->textInputDesiredEnabled = enabled;
+    m_impl->textInputHint = contentHint;
+    m_impl->textInputPurpose = contentPurpose;
+    m_impl->textInputCursorX = cursorX;
+    m_impl->textInputCursorY = cursorY;
+    m_impl->textInputCursorW = cursorW;
+    m_impl->textInputCursorH = cursorH;
+    applyTextInputState(m_impl.get());
+}
 
 } // namespace anland

@@ -27,6 +27,7 @@ typedef struct ANativeWindowBuffer {
 
 /* perform() ops / API ids (AOSP system/window.h) */
 enum {
+    ANW_WINDOW_MAGIC   = 0x5f776e64, /* ANDROID_NATIVE_MAKE_MAGIC('_','w','n','d') */
     ANW_API_CONNECT    = 13,
     ANW_API_DISCONNECT = 14,
     ANW_API_CPU        = 2,

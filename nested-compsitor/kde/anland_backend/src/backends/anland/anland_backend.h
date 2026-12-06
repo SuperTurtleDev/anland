@@ -10,6 +10,8 @@
 */
 #pragma once
 
+#include "anland_audio.h"
+#include "anland_camera.h"
 #include "core/outputbackend.h"
 #include "wayland/anland_wayland.h"
 
@@ -27,6 +29,7 @@ namespace KWin
 class AnlandOutput;
 class AnlandEglLayer;
 class AnlandInputDevice;
+class AnlandTextInput;
 class DrmDevice;
 class EglDisplay;
 #ifdef ANLAND_KWIN_67
@@ -108,13 +111,63 @@ private:
     void releaseLayerBuffers();
     void importLayerBuffers();
 
+    // Audio helpers (Wayland/main thread).
+    void onAudioDevicesReady(const std::vector<anland::AudioDevice> &outputs,
+                             const std::vector<anland::AudioDevice> &inputs);
+    void onAudioStreamDemandChanged(anland::AudioDirection dir, bool streaming);
+    void onAudioStreamReady(anland::AudioDirection dir, int fd, const anland::AudioSpec &spec);
+    void onAudioStreamFailed(anland::AudioDirection dir, uint32_t status);
+    void onAudioStreamDisconnected(anland::AudioDirection dir);
+    void maybeOpenAudioStream(anland::AudioDirection dir);
+
+    // Camera helpers (Wayland/main thread).
+    void onCamerasReady(const std::vector<anland::CameraInfo> &cameras);
+    void onCameraStartRequested(uint32_t cameraId, const anland::CameraSpec &spec);
+    void onCameraStopRequested(uint32_t cameraId);
+    void onCameraStreamReady(uint32_t cameraId, const anland::CameraLayout &layout);
+    void onCameraStreamFailed(uint32_t cameraId, uint32_t status);
+    void onCameraFrameResult(uint32_t serial, uint32_t status, uint32_t sequence, uint64_t timestampNs);
+    void stopActiveCameraStream();
+
+    // Text input / IME helpers (Wayland/main thread).
+    void ensureTextInputBridge();
+    void syncTextInputToHost();
+    void onHostTextCommit(const std::string &text);
+    void onHostTextPreedit(const std::string &text, int32_t cursorBegin, int32_t cursorEnd);
+    void onHostTextDeleteSurrounding(uint32_t beforeLength, uint32_t afterLength);
+
     std::unique_ptr<anland::WaylandClient> m_client;
+    std::unique_ptr<anland::AudioEngine> m_audioEngine;
+    std::unique_ptr<anland::CameraEngine> m_cameraEngine;
+    std::unique_ptr<AnlandTextInput> m_textInput;
     QString m_displayName;
     uint32_t m_serial = 1;
     int m_currentIndex = -1;
     uint32_t m_currentHandle = 0;
     bool m_frameAwaiting = false;
     bool m_inFallback = true;
+
+    bool m_hasAudioOutTarget = false;
+    uint32_t m_audioOutDevId = 0;
+    anland::AudioSpec m_audioOutSpec{};
+    bool m_hasAudioInTarget = false;
+    uint32_t m_audioInDevId = 0;
+    anland::AudioSpec m_audioInSpec{};
+    bool m_audioOutOpening = false;
+    bool m_audioInOpening = false;
+    bool m_audioOutActive = false;
+    bool m_audioInActive = false;
+
+    bool m_cameraOpening = false;
+    bool m_cameraActive = false;
+    uint32_t m_activeCameraId = 0;
+    anland::CameraLayout m_activeCameraLayout{};
+    anland::CameraShmBuffer m_cameraShm;
+    uint32_t m_cameraPollSerial = 1;
+
+    bool m_textInputBridgeReady = false;
+    bool m_hostTextInputEnabled = false;
+    bool m_hostPreeditActive = false;
 
 #ifndef ANLAND_KWIN_68
 #ifdef ANLAND_KWIN_67

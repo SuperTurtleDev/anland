@@ -103,6 +103,12 @@ allow awl_daemon binder_device chr_file { read write open getattr ioctl map }
 allow surfaceflinger awl_daemon fd use
 allow system_server awl_daemon fd use
 allow hal_graphics_composer_default awl_daemon fd use
+# 嵌套合成器（droidspacesd）经 ANW queue_fenced 提交的 sync_file acquire fence fd
+# 同样经 APK(BLAST consumer) → SurfaceFlinger → HWC 消费
+allow untrusted_app_29 droidspacesd fd use
+allow untrusted_app droidspacesd fd use
+allow surfaceflinger droidspacesd fd use
+allow hal_graphics_composer_default droidspacesd fd use
 # 客户端/调试域 ↔ daemon（Chrome 在 droidspacesd 域里，其 dmabuf 由 daemon 导入）
 allow droidspacesd awl_daemon fd use
 allow awl_daemon droidspacesd fd use

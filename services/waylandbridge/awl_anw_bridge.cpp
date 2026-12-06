@@ -6,6 +6,7 @@
 #include <android/binder_parcel.h>
 #include <memory>
 #include <android/hardware_buffer.h>
+#include <android/log.h>
 #include <dlfcn.h>
 #include <sys/eventfd.h>
 #include <poll.h>
@@ -154,16 +155,29 @@ struct Worker {
             if(!api.valid()){r.status=4;return;}
             if(!listen()){r.status=1;return;}
             r.status=awl_anw_host_call(host,ANW_OPEN,instance,host_args,r.geometry,reinterpret_cast<void**>(&window),callback);
-            if(r.status)return;
+            if(r.status){__android_log_print(ANDROID_LOG_WARN,"anland-anw","host ANW_OPEN failed status=%d",r.status);return;}
             auto *w=reinterpret_cast<anw_window*>(window);
-            if(w->common.version!=sizeof(anw_window) || !w->perform){r.status=4;return;}
-            if(w->perform(w,ANW_API_CONNECT,ANW_API_CPU)){r.status=5;return;}
+            if(w->common.magic!=ANW_WINDOW_MAGIC || w->common.version<static_cast<int>(sizeof(anw_window)) || !w->perform){
+                __android_log_print(ANDROID_LOG_WARN,"anland-anw","invalid ANativeWindow magic=0x%x version=%d expected>=%zu perform=%p",
+                    w->common.magic,w->common.version,sizeof(anw_window),(void*)w->perform);
+                r.status=4;return;
+            }
+            if(int err=w->perform(w,ANW_API_CONNECT,ANW_API_CPU)){
+                __android_log_print(ANDROID_LOG_WARN,"anland-anw","API_CONNECT failed err=%d",err);
+                r.status=5;return;
+            }
             connected=true;
             uint64_t usage=AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER|AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
             if(api.usage(window,usage) || api.timeout(window,250000000LL) ||
-                ANativeWindow_setBuffersGeometry(window,0,0,selected_hal))r.status=4;
+                ANativeWindow_setBuffersGeometry(window,0,0,selected_hal)){
+                __android_log_print(ANDROID_LOG_WARN,"anland-anw","setUsage/timeout/geometry failed hal=%d",selected_hal);
+                r.status=4;
+            }
             const int dataspaces[]={ADATASPACE_SRGB,ADATASPACE_DISPLAY_P3,ADATASPACE_BT2020_PQ,ADATASPACE_BT2020_HLG};
-            if(!r.status && ANativeWindow_setBuffersDataSpace(window,dataspaces[g[1]]))r.status=4;
+            if(!r.status && ANativeWindow_setBuffersDataSpace(window,dataspaces[g[1]])){
+                __android_log_print(ANDROID_LOG_WARN,"anland-anw","setBuffersDataSpace failed ds=%d",dataspaces[g[1]]);
+                r.status=4;
+            }
             return;
         }
         if(command==ANW_GEOMETRY) {
