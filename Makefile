@@ -76,6 +76,7 @@ native: check-tools
 	cp -f "$(BUILD)/out/libawlcamtest.so" "$(OUT)/"
 	cp -f "$(BUILD)/out/libawlanwtest.so" "$(OUT)/"
 	cp -f "$(BUILD)/out/libawlfeaturetest.so" "$(OUT)/"
+	cp -f "$(BUILD)/out/libawlactivitytest.so" "$(OUT)/"
 	cp -f "$(BUILD)/out/libawlscreentest.so" "$(OUT)/"
 	ls -la "$(OUT)/waylandbridge" "$(OUT)/libawlshm.so"
 

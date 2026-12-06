@@ -372,6 +372,19 @@ foreach(kind server-header client-header private-code)
 endforeach()
 
 
+# Activity lifecycle and EGL control.
+set(ACTIVITY_XML ${CMAKE_CURRENT_SOURCE_DIR}/protocols/awl-activity-protocol-v1.xml)
+foreach(kind server-header client-header private-code)
+  if(kind STREQUAL "private-code")
+    set(activity_file awl-activity-protocol-v1.c)
+  else()
+    string(REPLACE "-header" "-protocol.h" activity_suffix ${kind})
+    set(activity_file awl-activity-protocol-v1-${activity_suffix})
+  endif()
+  add_custom_command(OUTPUT ${AWL_GENERATED}/${activity_file}
+    COMMAND ${WAYLAND_SCANNER} ${kind} ${ACTIVITY_XML} ${AWL_GENERATED}/${activity_file}
+    DEPENDS ${ACTIVITY_XML})
+endforeach()
 # Feature values and Activity actions.
 set(FEATURE_XML ${CMAKE_CURRENT_SOURCE_DIR}/protocols/awl-feature-protocol-v1.xml)
 foreach(kind server-header client-header private-code)
@@ -407,6 +420,9 @@ add_executable(waylandbridge
   awl_data_device.c
   awl_viewport.c
   awl_xwayland.c
+  awl_activity.c
+  ${AWL_GENERATED}/awl-activity-protocol-v1.c
+  ${AWL_GENERATED}/awl-activity-protocol-v1-server-protocol.h
   awl_feature.c
   ${AWL_GENERATED}/awl-feature-protocol-v1.c
   ${AWL_GENERATED}/awl-feature-protocol-v1-server-protocol.h
@@ -489,6 +505,8 @@ set_target_properties(awlaudio PROPERTIES OUTPUT_NAME libawlaudio.so
   COMPILE_OPTIONS "-Wno-unused-parameter")
 
 add_executable(awl_anw_test awl_anw_test.c
+  ${AWL_GENERATED}/awl-activity-protocol-v1.c
+  ${AWL_GENERATED}/awl-activity-protocol-v1-client-protocol.h
   ${AWL_GENERATED}/xdg-shell-protocol.c
   ${AWL_GENERATED}/xdg-shell-client-protocol.h
   ${AWL_GENERATED}/awl-dmabuf-v1-protocol.c
@@ -526,4 +544,19 @@ add_executable(awlfeaturetest awl_feature_test.c
   ${AWL_GENERATED}/awl-feature-protocol-v1-client-protocol.h)
 target_link_libraries(awlfeaturetest PRIVATE wayland-client-static)
 set_target_properties(awlfeaturetest PROPERTIES OUTPUT_NAME libawlfeaturetest.so
+  RUNTIME_OUTPUT_DIRECTORY ${AWL_OUT} COMPILE_OPTIONS "-Wno-unused-parameter;-UNDEBUG")
+
+add_executable(awlactivitytest awl_activity_test.c
+  ${AWL_GENERATED}/xdg-shell-protocol.c
+  ${AWL_GENERATED}/xdg-shell-client-protocol.h
+  ${AWL_GENERATED}/awl-activity-protocol-v1.c
+  ${AWL_GENERATED}/awl-activity-protocol-v1-client-protocol.h
+  ${AWL_GENERATED}/awl-feature-protocol-v1.c
+  ${AWL_GENERATED}/awl-feature-protocol-v1-client-protocol.h
+  ${AWL_GENERATED}/awl-audio-v1-protocol.c
+  ${AWL_GENERATED}/awl-audio-v1-client-protocol.h
+  ${AWL_GENERATED}/awl-camera-v1-protocol.c
+  ${AWL_GENERATED}/awl-camera-v1-client-protocol.h)
+target_link_libraries(awlactivitytest PRIVATE wayland-client-static)
+set_target_properties(awlactivitytest PROPERTIES OUTPUT_NAME libawlactivitytest.so
   RUNTIME_OUTPUT_DIRECTORY ${AWL_OUT} COMPILE_OPTIONS "-Wno-unused-parameter;-UNDEBUG")

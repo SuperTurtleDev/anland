@@ -537,7 +537,8 @@ public class AwlWindowActivity extends Activity {
                 }
             }
             @Override public void surfaceDestroyed(SurfaceHolder holder) {
-                /* the daemon already detached at PAUSE; here we only clear the fact flag */
+                if (attached) AwlClient.pause(id, host);
+                if (ctrl != null) { ctrl.audio.setActive(false); ctrl.camera.setActive(false); ctrl.anw.setActive(false); }
                 attached = false;
                 stopRefreshListener();
             }
@@ -628,6 +629,10 @@ public class AwlWindowActivity extends Activity {
      *  paused or its process dead, daemon restarted, stale card tapped) —
      *  no placeholder instance and no dead card left behind */
     private void sendSurface(SurfaceHolder holder, int w, int h) {
+        lastW = w;
+        lastH = h;
+        if (!audioResumed) return; // Surface callbacks can precede onResume.
+        if (ctrl != null) { ctrl.audio.setActive(true); ctrl.camera.setActive(true); ctrl.anw.setActive(true); }
         int rc = AwlClient.surface(id, w, h, holder.getSurface(), ctrl, host);
         attached = rc == 0;
         lastW = w;

@@ -9,7 +9,8 @@
 #include <stdint.h>
 
 /* attach: create GL resources (calling thread, concurrency-safe) + spawn the
- * window's dedicated render thread; detach(NULL): stop+join the render thread
+ * window's dedicated render thread; returns success only after its MakeCurrent
+ * succeeds. detach(NULL): stop+join the render thread
  * then release GL — strictly ordered with that window's rendering */
 int  awl_renderer_attach(uint64_t id, ANativeWindow* nw);   /* NULL=detach */
 

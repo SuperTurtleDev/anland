@@ -311,6 +311,8 @@ struct awl_surface {
     /* plain ints (real values / addressable — never bit-fields). These also
      * physically separate the two flag words — do not move them. */
     int pend_acquire_fd;                /* -1 = none */
+    uint64_t activity_generation; /* protected by awl_activity.c lock */
+    bool activity_ready, activity_egl; /* protected by awl_activity.c lock */
     atomic_int attached;                /* root only: an Android window is attached (renderer
                                           * alive). Commit-time drain is skipped while 0 so a
                                           * minimized window's client parks on buffer starvation
@@ -608,6 +610,7 @@ void awl_camera_setup(void);
 void awl_anw_setup(void);
 void awl_screen_setup(void);
 void awl_feature_setup(void);
+void awl_activity_setup(void);
 void awl_screen_root_created(struct wl_client *client, struct awl_surface *surface, int *width, int *height);
 void awl_screen_surface_gone(uint64_t root);
 void awl_dmabuf_table_setup(void);

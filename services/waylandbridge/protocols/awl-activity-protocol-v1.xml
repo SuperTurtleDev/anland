@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="awl_activity_protocol_v1">
+  <interface name="awl_activity_protocol_v1" version="1">
+    <description summary="Activity readiness and per-root EGL control">
+      Binding subscribes to ready/left for root windows of this Wayland connection,
+      including a snapshot of currently ready roots. No window is needed to bind.
+      Readiness requires resumed services and actual renderer thread initialization,
+      except when the client explicitly disabled EGL. It is not foreground attach.
+      See docs/awl_activity_protocol_v1.md for lifecycle and ownership details.
+    </description>
+    <enum name="status">
+      <entry name="ok" value="0"/>
+      <entry name="invalid_root" value="1"/>
+      <entry name="unavailable" value="2"/>
+      <entry name="invalid_args" value="3"/>
+      <entry name="busy" value="4"/>
+      <entry name="failed" value="5"/>
+    </enum>
+    <request name="destroy" type="destructor">
+      <description summary="stop listening">Does not restore EGL or cancel submitted operations.</description>
+    </request>
+    <request name="set_egl">
+      <description summary="enable or disable the root's AWL EGL renderer">
+        enabled is 0 or 1. Only a ready root owned by this connection is accepted.
+        One pending request per object; additional requests return busy. Operations
+        are asynchronous and pinned to the current Activity attachment generation.
+        Disabling EGL keeps Activity services and ANW alive and does not send left.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="root_hi" type="uint"/>
+      <arg name="root_lo" type="uint"/>
+      <arg name="enabled" type="uint"/>
+    </request>
+    <event name="ready">
+      <description summary="root Activity services are ready">
+        Sent once per ready period and replayed on bind. The root ID is a 64-bit
+        daemon ID, not the wl_surface object ID. egl_enabled is 0 or 1.
+      </description>
+      <arg name="root" type="object" interface="wl_surface"/>
+      <arg name="root_hi" type="uint"/>
+      <arg name="root_lo" type="uint"/>
+      <arg name="egl_enabled" type="uint"/>
+    </event>
+    <event name="left">
+      <description summary="root Activity is no longer ready">
+        Includes pause, Surface loss, replacement, death and root teardown.
+        A resumed Activity can later become ready again using the same root ID.
+      </description>
+      <arg name="root_hi" type="uint"/>
+      <arg name="root_lo" type="uint"/>
+    </event>
+    <event name="egl_result">
+      <description summary="completion of set_egl">
+        enabled is the resulting state on success and zero on failure. Failure
+        does not describe the current state. Match requests using serial.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="root_hi" type="uint"/>
+      <arg name="root_lo" type="uint"/>
+      <arg name="status" type="uint" enum="status"/>
+      <arg name="enabled" type="uint"/>
+    </event>
+  </interface>
+</protocol>

@@ -8,6 +8,7 @@
 #include "awl-anw-v1-client-protocol.h"
 #include "awl-dmabuf-v1-client-protocol.h"
 #include "awl_anw_format.h"
+#include "awl-activity-protocol-v1-client-protocol.h"
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <linux/dma-buf.h>
@@ -25,6 +26,10 @@
 #include <time.h>
 #include <unistd.h>
 
+static struct awl_activity_protocol_v1 *activity;
+static int test_egl, activity_ready, egl_done;
+static uint64_t activity_root;
+static uint32_t egl_status, egl_enabled;
 static struct wl_display *display;
 static struct wl_compositor *compositor;
 static struct wl_shm *shm;
@@ -85,7 +90,25 @@ static void wait_flag(int *flag) {
 }
 static void ping(void *d, struct xdg_wm_base *w, uint32_t serial) { xdg_wm_base_pong(w, serial); }
 static const struct xdg_wm_base_listener wm_l = {ping};
+static void activity_ready_event(void *d,struct awl_activity_protocol_v1 *a,struct wl_surface *root,uint32_t hi,uint32_t lo,uint32_t enabled) {
+    if(root!=surface)exit(1);
+    activity_root=((uint64_t)hi<<32)|lo;activity_ready=1;
+}
+static void activity_left_event(void *d,struct awl_activity_protocol_v1 *a,uint32_t hi,uint32_t lo){activity_ready=0;}
+static void activity_result(void *d,struct awl_activity_protocol_v1 *a,uint32_t serial,uint32_t hi,uint32_t lo,uint32_t status,uint32_t enabled) {
+    egl_status=status;egl_enabled=enabled;egl_done=1;
+}
+static const struct awl_activity_protocol_v1_listener activity_l={activity_ready_event,activity_left_event,activity_result};
+static void activity_egl(int enabled) {
+    egl_done=0;awl_activity_protocol_v1_set_egl(activity,1,activity_root>>32,activity_root,enabled);wait_flag(&egl_done);
+    if(egl_status || egl_enabled!=(uint32_t)enabled || !activity_ready || ended_count)die("EGL control affected ANW/Activity");
+    printf("AWL EGL %s; ANW remains live\n",enabled?"on":"off");
+}
 static void global(void *d, struct wl_registry *r, uint32_t name, const char *iface, uint32_t v) {
+    if (test_egl && !strcmp(iface,"awl_activity_protocol_v1")) {
+        activity=wl_registry_bind(r,name,&awl_activity_protocol_v1_interface,1);
+        awl_activity_protocol_v1_add_listener(activity,&activity_l,NULL);
+    }
     if (!strcmp(iface, "wl_compositor")) compositor = wl_registry_bind(r, name, &wl_compositor_interface, 4);
     if (!strcmp(iface, "wl_shm")) shm = wl_registry_bind(r, name, &wl_shm_interface, 1);
     if (!strcmp(iface, "xdg_wm_base")) {
@@ -266,8 +289,9 @@ static void drain_returns(void) {
 int main(int argc,char **argv) {
     const char *mode=argc>1?argv[1]:"display";int seconds=argc>2?atoi(argv[2]):3;
     if(strcmp(mode,"display") && strcmp(mode,"fence") && strcmp(mode,"cancel") && strcmp(mode,"idle") &&
-       strcmp(mode,"held") && strcmp(mode,"root") && strcmp(mode,"disconnect") && strcmp(mode,"reject"))return 1;
-    int use_fence=!strcmp(mode,"fence"), lifecycle=!strcmp(mode,"idle")||!strcmp(mode,"held")||!strcmp(mode,"root");
+       strcmp(mode,"held") && strcmp(mode,"root") && strcmp(mode,"disconnect") && strcmp(mode,"reject") && strcmp(mode,"egl-off"))return 1;
+    test_egl=!strcmp(mode,"egl-off");
+    int use_fence=test_egl||!strcmp(mode,"fence"), lifecycle=!strcmp(mode,"idle")||!strcmp(mode,"held")||!strcmp(mode,"root");
     if(argc>3) {
         explicit_format=1;
         const char *names[]={"argb8888","abgr8888","xbgr8888","abgr2101010"};
@@ -290,6 +314,7 @@ int main(int argc,char **argv) {
     xdg_surface_add_listener(xs,&xs_l,NULL);toplevel=xdg_surface_get_toplevel(xs);xdg_toplevel_add_listener(toplevel,&tl_l,NULL);
     xdg_toplevel_set_title(toplevel,"AWL ANW direct DMA-BUF test");xdg_toplevel_set_app_id(toplevel,"com.anlandtest.anw");
     wl_surface_commit(surface);wait_flag(&mapped);table=awl_dmabuf_protocol_v1_get_table(storage,surface);awl_dmabuf_table_v1_add_listener(table,&table_l,NULL);
+    if(test_egl){if(!activity)die("activity protocol missing");wait_flag(&activity_ready);}
     for(int i=0;i<30;++i){query_caps();if(!caps_status)break;run_for(150);}
     if(caps_status){fprintf(stderr,"capabilities unavailable=%d\n",caps_status);return 1;}
     int advertised=0;
@@ -318,6 +343,7 @@ int main(int argc,char **argv) {
     int skipped=0;uint64_t until=now_ms()+seconds*1000,total_latency=0,max_latency=0;
     if(strcmp(mode,"idle")){start_pop();wait_response();}
     query_caps();if(caps_status || ended_count)die("query affected active ANW");
+    if(test_egl)activity_egl(0);
     if(!strcmp(mode,"disconnect")) {
         wl_display_disconnect(display);printf("PASS disconnected with leased buffer\n");return 0;
     }
@@ -348,6 +374,7 @@ int main(int argc,char **argv) {
     }
     if(acquired){return_buffer(1,acquire_fd);acquire_fd=-1;}
     drain_returns();
+    if(test_egl)activity_egl(1);
     awl_anw_v1_destroy(anw);wl_display_roundtrip(display);
     int failed=closed_count!=mapped_count||(!skipped&&!lifecycle&&(frames<5||!reused));
     awl_dmabuf_table_v1_destroy(table);if(toplevel)xdg_toplevel_destroy(toplevel);if(xs)xdg_surface_destroy(xs);if(surface)wl_surface_destroy(surface);wl_buffer_destroy(pixels);

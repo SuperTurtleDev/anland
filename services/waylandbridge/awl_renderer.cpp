@@ -81,6 +81,7 @@ struct wl_window {
     std::thread th;
     std::mutex m;
     std::condition_variable cv;
+    bool startup_complete = false, startup_ok = false;
     bool stop = false;
     bool render_req = false;
 };
@@ -255,7 +256,25 @@ int awl_renderer_attach(uint64_t id, ANativeWindow* nw) {
         }
         w->cur_vw = ANativeWindow_getWidth(nw);
         w->cur_vh = ANativeWindow_getHeight(nw);
-        w->th = std::thread(render_thread_loop, w);   /* dedicated render thread */
+        try { w->th = std::thread(render_thread_loop, w); }
+        catch (...) {
+            window_teardown_gl(w);
+            ANativeWindow_release(w->nw);
+            delete w;
+            return -1;
+        }
+        {
+            std::unique_lock<std::mutex> lk(w->m);
+            w->cv.wait(lk, [&] { return w->startup_complete; });
+            if (!w->startup_ok) {
+                lk.unlock();
+                w->th.join();
+                window_teardown_gl(w);
+                ANativeWindow_release(w->nw);
+                delete w;
+                return -1;
+            }
+        }
         std::lock_guard<std::mutex> lk(g_map_lock);
         g_windows[id] = w;
         return 0;
@@ -507,10 +526,18 @@ static void render_thread_loop(wl_window* w) {
              (unsigned long long)w->id, eglGetError());
         std::lock_guard<std::mutex> lk(w->m);
         w->stop = true;
+        w->startup_complete = true;
+        w->cv.notify_all();
         return;
     }
     /* vsync throttling: high-frequency commits from desync child layers (bubble) must not become unthrottled frame swaps */
     eglSwapInterval(dpy, 1);
+    {
+        std::lock_guard<std::mutex> lk(w->m);
+        w->startup_ok = w->startup_complete = true;
+        w->cv.notify_all();
+    }
+    LOGI("window %llu render thread started", (unsigned long long)w->id);
     for (;;) {
         std::unique_lock<std::mutex> lk(w->m);
         w->cv.wait(lk, [&] { return w->stop || w->render_req; });

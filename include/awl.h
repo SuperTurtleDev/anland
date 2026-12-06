@@ -170,6 +170,10 @@ void awl_output_refresh(int32_t refresh_mhz);
  * size (the original full-screen path). Called from awl_window_resize; any
  * thread; unknown window = no-op. */
 void awl_renderer_window_resized(uint64_t id);
+/* Activity readiness is separate from foreground attachment. Any thread. */
+void awl_activity_state(uint64_t id, int ready, int egl_enabled, uint64_t generation);
+/* Starts an async renderer switch; returns an owned completion socket or -1. */
+int awl_activity_set_egl_start(uint64_t id, int enabled, uint64_t generation);
 void awl_window_close(uint64_t id);                          /* xdg close */
 int  awl_xwayland_window_serial(uint64_t id, uint64_t* serial);  /* Xwayland
     * window association serial (WL_SURFACE_SERIAL; 1 = an Xwayland window

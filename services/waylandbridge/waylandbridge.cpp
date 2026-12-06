@@ -218,6 +218,9 @@ enum {
 /* ---------------- window state table ---------------- */
 
 struct awl_win_state {
+    ANativeWindow *native_window = nullptr; // retained across an explicit EGL disable
+    bool egl_enabled = true;
+    uint64_t activity_generation = 0;
     /* 1-bit group: every access is under g_state_lock (bit-field writes are
      * word-wide read-modify-write — one shared word needs one common lock) */
     bool attached : 1;    /* Activity holds a surface (render target exists) */
@@ -248,6 +251,10 @@ struct awl_win_state {
     int32_t cap_rect[4] = {0, 0, 0, 0};   /* confine region, view pixels */
 };
 
+/* Lifecycle only, never frame submission. Serialize attach/pause/death/EGL
+ * changes through readiness publication. Never acquire while holding g_state_lock. */
+static std::recursive_mutex g_activity_lock;
+static uint64_t g_activity_generation = 0; // under g_activity_lock
 static std::mutex g_state_lock;
 static std::map<uint64_t, awl_win_state> g_wins;
 
@@ -300,6 +307,8 @@ static void evt_dispatch(uid_t owner, uint64_t id, transaction_code_t code, cons
  * reset → focus-loss event outside the lock (awl_window_set_activated
  * goes through rwl+ev_lock+socket flush; must not hold g_state_lock). */
 static void detach_window(uint64_t id) {
+    std::lock_guard<std::recursive_mutex> life(g_activity_lock);
+    awl_activity_state(id, 0, 0, 0);
     bool had_kbd = false;
     bool sched_drop = false;      /* was attached → restore the client's cgroups */
     bool sched_none_left = false; /* this detach emptied the attach set → self falls back */
@@ -311,6 +320,11 @@ static void detach_window(uint64_t id) {
         if (it != g_wins.end()) {
             sched_drop = it->second.attached;
             it->second.attached = false;
+            it->second.activity_generation = ++g_activity_generation;
+            if (it->second.native_window) {
+                ANativeWindow_release(it->second.native_window);
+                it->second.native_window = nullptr;
+            }
             had_kbd = it->second.kbd_focus;
             it->second.kbd_focus = false;
             /* the control channel peer (CtrlBinder) dies with detach; drop the reference */
@@ -508,6 +522,56 @@ extern "C" int awl_feature_start(uint64_t root,int enabled,const char *id,const 
             send(fd,&status,sizeof(status),MSG_NOSIGNAL);close(fd);
         }).detach();
     } catch(...) {close(sockets[0]);close(sockets[1]);AIBinder_decStrong(ctrl);return -1;}
+    return sockets[0];
+}
+
+/* Protocol dispatch never waits for EGL teardown/startup. A generation pins
+ * the request to the exact ready period; worker owns no Wayland pointers. */
+extern "C" int awl_activity_set_egl_start(uint64_t id, int enabled, uint64_t generation) {
+    {
+        std::lock_guard<std::mutex> lk(g_state_lock);
+        auto it = g_wins.find(id);
+        if (it == g_wins.end() || !it->second.attached || !it->second.native_window) return -1;
+        if (it->second.activity_generation != generation) return -1;
+    }
+    int sockets[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, sockets)) return -1;
+    try {
+        std::thread([id, enabled, generation, fd = sockets[1]] {
+            uint32_t status = 2; // unavailable
+            {
+                std::lock_guard<std::recursive_mutex> life(g_activity_lock);
+                ANativeWindow *nw = nullptr;
+                bool previous = false;
+                {
+                    std::lock_guard<std::mutex> lk(g_state_lock);
+                    auto it = g_wins.find(id);
+                    if (it != g_wins.end() && it->second.attached &&
+                        it->second.activity_generation == generation) {
+                        nw = it->second.native_window;
+                        previous = it->second.egl_enabled;
+                    }
+                }
+                if (nw) { // lifecycle lock keeps native_window and state alive
+                    status = 0;
+                    if (previous != !!enabled) {
+                        if (awl_renderer_attach(id, enabled ? nw : nullptr)) status = 5;
+                        else {
+                            {
+                                std::lock_guard<std::mutex> lk(g_state_lock);
+                                g_wins.at(id).egl_enabled = !!enabled;
+                            }
+                            awl_window_attached(id, enabled);
+                            awl_activity_state(id, 1, enabled, generation); // update snapshot, no ready/left pair
+                            if (enabled) awl_renderer_request_render(id);
+                        }
+                    }
+                }
+            }
+            send(fd, &status, sizeof(status), MSG_NOSIGNAL);
+            close(fd);
+        }).detach();
+    } catch (...) { close(sockets[0]); close(sockets[1]); return -1; }
     return sockets[0];
 }
 
@@ -733,6 +797,7 @@ static void evt_watchdog_fn(void) {
 }
 
 static void on_token_died(void* cookie) {
+    std::lock_guard<std::recursive_mutex> life(g_activity_lock);
     death_link* dl = (death_link*)cookie;
     std::vector<uint64_t> ids;
     {
@@ -950,6 +1015,7 @@ static bool g_cfg_auto_attach = false;
 
 static void cb_window_created(void* user, uint64_t id, int32_t pref_w, int32_t pref_h,
                               const char* title, int is_popup) {
+    std::lock_guard<std::recursive_mutex> life(g_activity_lock);
     LOGI("window %llu created %dx%d popup=%d '%s'",
          (unsigned long long)id, pref_w, pref_h, is_popup, title ? title : "");
     {
@@ -979,6 +1045,8 @@ static void cb_window_created(void* user, uint64_t id, int32_t pref_w, int32_t p
 }
 
 static void cb_window_destroyed(void* user, uint64_t id) {
+    std::lock_guard<std::recursive_mutex> life(g_activity_lock);
+    awl_activity_state(id, 0, 0, 0);
     LOGI("window %llu destroyed", (unsigned long long)id);
     /* the window still resolves here (callback fires before the logic layer
      * unlinks the surface) — snapshot the owner for the destroy event; a
@@ -995,6 +1063,7 @@ static void cb_window_destroyed(void* user, uint64_t id) {
             ctrl = it->second.ctrl;
             it->second.ctrl = nullptr;    /* ownership transferred to this send */
             sched_drop = it->second.attached;
+            if (it->second.native_window) ANativeWindow_release(it->second.native_window);
             free(it->second.ime_text);
             free(it->second.title);
         }
@@ -1767,6 +1836,7 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
         return STATUS_OK;
     }
     case AWL_T_SURFACE: {
+        std::lock_guard<std::recursive_mutex> life(g_activity_lock);
         int64_t id64; int32_t w, h;
         if (AParcel_readInt64(in, &id64) != STATUS_OK ||
             AParcel_readInt32(in, &w) != STATUS_OK ||
@@ -1833,17 +1903,25 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
             if (!known) dl->ids.push_back(id);
         }
 
+        bool egl_enabled;
+        uint64_t generation;
+        {
+            std::lock_guard<std::mutex> lk(g_state_lock);
+            egl_enabled = g_wins.at(id).egl_enabled;
+        }
+        awl_activity_state(id, 0, 0, 0);
         /* re-attach: the backend internally tears down the old entry with
          * the same id first (rebuilt after pause/evict; concurrent SURFACE
          * can't leak via overwrite either) */
-        if (awl_renderer_attach(id, anw) != 0) {
+        if (awl_renderer_attach(id, egl_enabled ? anw : nullptr) != 0) {
             LOGE("SURFACE %llu: backend attach failed", (unsigned long long)id);
             ANativeWindow_release(anw);
+            if (token) AIBinder_decStrong(token);
+            detach_window(id);
             AParcel_writeInt32(out, -1);
             return STATUS_OK;
         }
-        ANativeWindow_release(anw);          /* backend holds its own reference */
-        awl_window_attached(id, 1);          /* logic layer: commit-time queue drains resume (mailbox) */
+        awl_window_attached(id, egl_enabled);          /* logic layer: commit-time queue drains resume (mailbox) */
 
         /* single atomic decision point (mutually exclusive with cb_window_destroyed / concurrent SURFACE) */
         AIBinder* evicted = nullptr;
@@ -1873,6 +1951,9 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
                     ws.ctrl = token;
                     AIBinder_incStrong(token);
                 }
+                if (ws.native_window) ANativeWindow_release(ws.native_window);
+                ws.native_window = anw; // takes readFromParcel reference
+                generation = ws.activity_generation = ++g_activity_generation;
                 ws.attached = true;
                 if (host) ws.host = host;
                 /* link convergence: the id stays only on this token's chain (stale members pruned from other chains) */
@@ -1886,6 +1967,7 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
                 for (death_link* dl : retire) retire_link_locked(dl);
             }
         }
+        if (token) AIBinder_decStrong(token); // readStrongBinder reference
         if (evicted) {
             LOGI("SURFACE %llu: evicting old holder host=%lld", (unsigned long long)id,
                  (long long)host);
@@ -1896,6 +1978,7 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
             evt_dispatch(awl_window_client_uid(id), id, AWL_E_DETACHED, nullptr);
         }
         if (gone) {
+            ANativeWindow_release(anw);
             awl_renderer_attach(id, nullptr);   /* rollback (outside the lock; join holds no lock) */
             LOGE("SURFACE %llu: window destroyed during attach → rollback",
                  (unsigned long long)id);
@@ -1920,6 +2003,7 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
         awl_window_resize(id, w, h);         /* Android fully owns sizing (initial + subsequent) */
         xwm_resize_window(id, w, h);         /* Xwayland window: sync initial size to the X side */
         awl_renderer_request_render(id);          /* render a first frame */
+        awl_activity_state(id, token != nullptr, egl_enabled, generation);
         evt_dispatch(awl_window_client_uid(id), id, AWL_E_ATTACHED, nullptr);
         LOGI("SURFACE %llu %dx%d → attached (host=%lld)",
              (unsigned long long)id, w, h, (long long)host);
@@ -2108,6 +2192,7 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
         AParcel_readInt64(in, &id64);
         int64_t host = 0;
         (void)AParcel_readInt64(in, &host);   /* trailing optional (same as SURFACE) */
+        std::lock_guard<std::recursive_mutex> life(g_activity_lock);
         /* ownership pass before the lock (window_ok takes the logic layer's
          * rwl; a rejected pause is simply dropped — the oneway caller reads
          * no reply) */
