@@ -163,7 +163,7 @@ service，也不能把保留 ID 加入别的集合。
 暂停、Surface 丢失、根窗口改绑、Activity 销毁时，宿主按转发的相反顺序对仍存活的每个实例调用
 `stop()` 并关闭 Session，不经过插件同意。再次 ready 后除宿主自己转发的
 `awl:always-on-services` 外，应用需重新 start 自己的服务，不自动恢复上周期服务。
-Session 跟踪控件、键盘 hook 和注入的按下状态；插件不得缓存跨周期 Session，已关闭 Session
+Session 跟踪控件、输入 hook 和注入的按下状态；插件不得缓存跨周期 Session，已关闭 Session
 拒绝操作。异常回调记录插件/服务 ID，不把异常传给 Binder 或 Wayland。
 
 ## fd
@@ -176,7 +176,7 @@ fd 的含义、生命周期和失效方式由提供它的插件定义。
 
 ## 控件与输入
 
-Session 提供 Activity、插件 SharedPreferences、根内容尺寸、挂载控件、键盘 hook 和输入
+Session 提供 Activity、插件 SharedPreferences、根内容尺寸、挂载控件、输入 hook 和输入
 注入。插件挂载普通 Android View/ViewGroup，自己指定 FrameLayout.LayoutParams、大小、
 位置、elevation/translationZ，不要求全屏。控件与 SurfaceView 同属 Activity 内容树，
 使用 Android 原生 Z 序、命中测试、onTouchEvent/onInterceptTouchEvent 和返回值决定
@@ -185,11 +185,37 @@ Session 提供 Activity、插件 SharedPreferences、根内容尺寸、挂载控
 
 挂载返回可关闭句柄；Session 结束自动移除控件（Android 取消正在进行的触摸目标）。
 所有 API/回调在 UI 线程；耗时工作由插件管理，结束时必须自行取消。
-多个插件可同时注册键盘 hook，严格按注册顺序传递上一个 hook 输出的事件：原事件表示
-透传、替换事件表示过滤、null 表示消费并停止本次传递。已消费的事件不再送到 Wayland。
-按下时记住最终映射和处理链，释放使用相同链并补齐映射后的 key-up；hook 卸载/失焦
-补齐已转发或注入的 release，防止粘键。注入直达本根窗口现有输入桥，不重新进入 hook，
-不使用 Android 全局输入注入。所有注入状态由 Session 跟踪，在强制关闭时兜底释放。
+
+### 输入 hook
+
+插件用 `Session.input(hook)` 注册，写法和 Activity 相同。三个方法都是默认实现，不写的等于
+透传：
+
+```java
+interface InputHook {
+    default boolean dispatchKeyEvent(KeyEvent event) { return false; }
+    default boolean dispatchTouchEvent(MotionEvent event) { return false; }
+    default boolean onGenericMotionEvent(MotionEvent event) { return false; }
+}
+```
+
+- 宿主在 Activity 的分发入口调用它们，先于 View 树和宿主自己的输入处理。`dispatchKeyEvent`
+  收到每个按键事件，`dispatchTouchEvent` 收到每个触摸通道事件（触摸屏触摸，以及鼠标/触摸板
+  按住时的移动），`onGenericMotionEvent` 收到每个通用运动事件（悬停移动、鼠标/触摸板按键、
+  滚动、指针捕获下的原始触摸板流，以及其他来源）。绑定到窗口的输入法先于 Activity 收到按键，
+  它消费的按键不会到达 hook，这一点和 Activity 自己的 `dispatchKeyEvent` 相同。
+- 多个 hook 按注册顺序依次调用。返回 `true` 表示消费：后面的 hook、View 树和宿主都收不到
+  这个事件，也不转发给 Wayland。返回 `false` 表示透传给下一个 hook；全部透传时宿主的处理
+  与没有插件时相同。
+- hook 只能消费或放行，不能替换事件。事件是借用的：不得修改、回收，不得在返回后继续使用。
+- 回调在 UI 线程同步执行，必须快速返回。抛出异常或 LinkageError 时记录日志并按消费处理。
+- 宿主不记录 hook 的路由状态，不配对按下和释放。hook 放行了一个按下、之后又消费了对应的
+  释放时，Wayland 侧的按键或指针按键保持按下，直到失焦或指针离开窗口。要拦截某个手势的
+  插件应从它的按下开始整体消费。
+- `input` 返回可关闭句柄，关闭即移除；Session 结束自动移除。
+
+注入直达本根窗口现有输入桥，不重新进入 hook，不使用 Android 全局输入注入。所有注入状态
+由 Session 跟踪，在强制关闭时兜底释放。
 
 ## 首个插件：触摸板
 
@@ -224,8 +250,8 @@ Gradle Wrapper/工程，仅通过 `-PawlPluginSdk=/path/to/sdk.aar` 引用 SDK�
 处理器抛出的状态原样到达、普通异常为 error_runtime，以及重复 ID 拒绝导入。
 fd 验证未启动服务的 error_not_ready、成功交付、宿主关闭转交后的副本及销毁后的清理。
 管理界面验证列表展示、点击进入设置、长按菜单、禁用后设置页与服务不可用、
-启用后恢复、删除二次确认与取消；独立测试插件包验证键盘过滤/消费和 控件清理；
-宿主无插件时保持普通输入。插件包验证 ABI 选择、manifest 严格解析、声明与
+启用后恢复、删除二次确认与取消；独立测试插件包验证输入 hook 在按键、触摸、通用运动三个
+通道上的消费与透传、注册顺序，以及 控件清理；宿主无插件时保持普通输入。插件包验证 ABI 选择、manifest 严格解析、声明与
 `lib/<abi>/*.so` 一致性、路径穿越/未知条目拒绝和同 ID 替换；旧格式文件和
 非插件目录静默忽略。
 服务集合验证 `awl:always-on-services` 在 ready 后
@@ -237,16 +263,23 @@ fd 验证未启动服务的 error_not_ready、成功交付、宿主关闭转交�
 2026-12-06，Xiaomi 2512BPNDAG（Android 17），三个插件包（touchpad、probe-first、probe-second）
 解压到宿主插件目录，触摸板模式已开启：
 
-- 插件设备测试连续多轮通过：最长 ID 优先与跨插件的嵌套 ID、未消费键 `no_impl`、插件状态原样到达、
-  服务未启动时 `error_not_ready`、服务 fd 交付、集合重复 start（成员回 busy）为 `success`、含拒绝
-  成员的集合为 `error_generic` 且已启动成员保持运行、单个服务重复 start 原样回 busy、always-on
-  集合在 ready 时自动启动成员并在下一次 ready 重新启动、插件内部调用（`getvar`/`start`/`stop`
-  走同一路由，busy 以 `Status.Failure` 抛出）、原生 Z 序透传、按键链 A→B→C 与消费、触摸板的
-  指针/按键/触摸转发、暂停清理与恢复。
-- 测试中修正了两处测试自身的问题：probe 插件替换按键时构造的 `KeyEvent` 扫描码为 0，而宿主按
-  扫描码转发，替换后的按键从未到达 Wayland；MIUI 桌面在窗口刚打开的转场期间会丢弃注入的触摸，
-  脚本改为 3 秒无响应就重试，点击次数的断言相应放宽为至少一次。
+- 插件设备测试连续多轮通过（当时按键 hook 还是替换事件的旧模型）：最长 ID 优先与跨插件的嵌套 ID、
+  未消费键 `no_impl`、插件状态原样到达、服务未启动时 `error_not_ready`、服务 fd 交付、集合重复
+  start（成员回 busy）为 `success`、含拒绝成员的集合为 `error_generic` 且已启动成员保持运行、
+  单个服务重复 start 原样回 busy、always-on 集合在 ready 时自动启动成员并在下一次 ready 重新启动、
+  插件内部调用（`getvar`/`start`/`stop` 走同一路由，busy 以 `Status.Failure` 抛出）、原生 Z 序
+  透传、触摸板的指针/按键/触摸转发、暂停清理与恢复。
+- 测试中修正了一处测试自身的问题：MIUI 桌面在窗口刚打开的转场期间会丢弃注入的触摸，脚本改为
+  3 秒无响应就重试，点击次数的断言相应放宽为至少一次。
+- 输入 hook（`InputHook`）改完后，整条插件设备测试**没有跑通**，测试代码没有提交：
+  - 真机上看到的：两个 hook 按注册顺序收到 ESCAPE 的按下和释放，放行后宿主把它转发到 Wayland
+    （扫描码 0x01）；第一个 hook 消费的键，第二个 hook 和 Wayland 都收不到。
+  - 宿主没有申请输入法，但窗口获得焦点后系统仍把输入法会话绑定到它（`dumpsys input_method`：
+    `mBoundToMethod=true`、`mInputShown=false`，这台设备上是 GBoard），按键先经过输入法再到
+    Activity。ENTER、SPACE 的按下稳定被它拿走，TAB 排在 ESCAPE 后面时丢一个事件（3 轮都是）；
+    换成 DPAD_LEFT / PAGE_UP 的那一轮 DPAD_LEFT 没有成对转发到 Wayland，没有继续查。
+  - 触摸、通用运动、鼠标触摸通道三个通道的消费与透传还没有执行到。
 
-未覆盖：设置页的导入（文件选择器）、列表、长按禁用/删除没有在真机上执行，插件是用 root 解包
-安装的；集合嵌套和 join 成环只有主机 JVM 测试覆盖，设备上的插件只用了一层集合；`PluginApi` 的
-`setvar` 和 `getFd` 内部调用没有在真机上调用。
+未覆盖：输入 hook 三个通道的真机验证（见上）；设置页的导入（文件选择器）、列表、长按禁用/删除
+没有在真机上执行，插件是用 root 解包安装的；集合嵌套和 join 成环只有主机 JVM 测试覆盖，设备上的
+插件只用了一层集合；`PluginApi` 的 `setvar` 和 `getFd` 内部调用没有在真机上调用。

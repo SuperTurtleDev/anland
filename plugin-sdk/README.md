@@ -28,4 +28,8 @@ handlers the same `PluginApi` routes the plugin's own `start`, `stop`, `getvar`,
 `setvar` and `getFd` calls; the host handles no dependencies. The longest
 matching id is asked first; a handler that returns null, false or -1 leaves the
 key to a shorter id. Throw `Status.Failure(status)` for a definitive status.
-Handlers run on the UI thread and must return quickly. See `../docs/activity_plugins.md`.
+Handlers run on the UI thread and must return quickly. Inside a running service,
+`session.input(hook)` registers Activity-style `dispatchKeyEvent`, `dispatchTouchEvent`
+and `onGenericMotionEvent` callbacks; they run in registration order before the View
+tree and the host, `true` consumes the event and `false` passes it on. See
+`../docs/activity_plugins.md`.

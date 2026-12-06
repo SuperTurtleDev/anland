@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.FrameLayout;
 
@@ -44,8 +45,12 @@ public interface AwlPlugin {
         void stop() throws Exception;
     }
     interface Handle extends AutoCloseable { @Override void close(); }
-    /** Original/replacement KeyEvent passes on; null consumes. Events are borrowed. */
-    interface KeyHook { KeyEvent onKey(KeyEvent event); }
+    /** Activity-style dispatch in registration order: true consumes before the View tree and the host, false passes on. Events are borrowed. */
+    interface InputHook {
+        default boolean dispatchKeyEvent(KeyEvent event) { return false; }
+        default boolean dispatchTouchEvent(MotionEvent event) { return false; }
+        default boolean onGenericMotionEvent(MotionEvent event) { return false; }
+    }
     interface Session {
         Activity activity();
         SharedPreferences preferences();
@@ -53,7 +58,7 @@ public interface AwlPlugin {
         int height();
         /** Ordinary Android child: native bounds, Z order, hit testing and touch dispatch. */
         Handle view(View view, FrameLayout.LayoutParams layout);
-        Handle keyboard(KeyHook hook);
+        Handle input(InputHook hook);
         void pointerMotion(float x, float y, float dx, float dy);
         void pointerButton(int evdevButton, boolean pressed);
         void scroll(float vertical, float horizontal); // zero/zero ends finger scroll

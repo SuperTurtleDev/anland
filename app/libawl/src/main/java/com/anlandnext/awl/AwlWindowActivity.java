@@ -1882,6 +1882,17 @@ public class AwlWindowActivity extends Activity {
     public boolean dispatchKeyEvent(KeyEvent ev) {
         return plugins != null ? plugins.dispatchKey(ev) : dispatchKeyToWindow(ev);
     }
+    /* Plugin input hooks see every event before the View tree and the host's own
+     *  handling, like the key hook; the touch channel carries touchscreen touches
+     *  and the motion of a pressed mouse/touchpad. */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        return (plugins != null && plugins.dispatchMotion(ev,false)) || super.dispatchTouchEvent(ev);
+    }
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent ev) {
+        return (plugins != null && plugins.dispatchMotion(ev,true)) || super.dispatchGenericMotionEvent(ev);
+    }
     private boolean dispatchKeyToWindow(KeyEvent ev) {
         if (id < 0) return super.dispatchKeyEvent(ev);   /* awaiting */
         int kc = ev.getKeyCode();
