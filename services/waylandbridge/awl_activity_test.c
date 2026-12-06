@@ -41,6 +41,7 @@ struct client {
     uint32_t global, serial;
     int configured, frame, toast;
     int result[256], enabled[256];
+    int fd_result[256], fd_value[256];
 };
 static uint64_t now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec*1000ull+t.tv_nsec/1000000; }
 static void pump(struct client *c, int ms) {
@@ -117,14 +118,21 @@ static void size(void *data,struct xdg_toplevel *top,int32_t w,int32_t h,struct 
 static void closed(void *data,struct xdg_toplevel *top){}
 static const struct xdg_toplevel_listener top_listener={.configure=size,.close=closed};
 static void feature_result(void *data,struct awl_activity_features_v1 *f,uint32_t serial,const char *id,uint32_t status) {
-    ((struct client*)data)->toast=(int)status; printf("toast %u\n",status);
+    struct client*c=data;c->toast=(int)status;
+    if(serial<256&&c->fd_result[serial]==-1)c->fd_result[serial]=(int)status;
+    printf("toast %u\n",status);
 }
 static int plugin_query_status;
 static char plugin_query_text[3073];
 static void plugin_value(void *data,struct awl_activity_features_v1 *f,uint32_t serial,const char *key,uint32_t status,const char *value) {
     plugin_query_status=status;snprintf(plugin_query_text,sizeof(plugin_query_text),"%s",value);
 }
-static const struct awl_activity_features_v1_listener feature_listener={feature_result,plugin_value};
+static void plugin_fd(void *data,struct awl_activity_features_v1 *f,uint32_t serial,const char *id,const char *key,int32_t fd) {
+    struct client*c=data;assert(serial<256&&fd>=0&&c->fd_result[serial]==-1);
+    c->fd_value[serial]=fd;c->fd_result[serial]=0;
+    printf("fd %u %s %s %d\n",serial,id,key,fd);
+}
+static const struct awl_activity_features_v1_listener feature_listener={feature_result,plugin_value,plugin_fd};
 static void audio_ready(void *data,struct awl_audio_window_v1 *a){((struct client*)data)->audio_ready=1;}
 static void audio_failed(void *data,struct awl_audio_window_v1 *a,uint32_t status){fprintf(stderr,"audio failed %u\n",status);abort();}
 static void audio_count(void *data,struct awl_audio_window_v1 *a,uint32_t count){assert(count>0);((struct client*)data)->output_count=count;}
@@ -238,12 +246,28 @@ static void plugin_call(struct client*c,const char *id,int enable,int expected){
     else awl_activity_features_v1_disable(c->actions,11,id,"{}");
     uint64_t end=now()+5000;while(c->toast<0&&now()<end)pump(c,25);assert(c->toast==expected);
 }
+static int plugin_last_fd;
+static int plugin_fd_call(struct client*c,const char *id,const char *key){
+    static uint32_t next=20;uint32_t serial=next++;assert(serial<256);
+    c->fd_result[serial]=-1;c->fd_value[serial]=-1;
+    awl_activity_features_v1_request_fd(c->actions,serial,id,key);
+    uint64_t end=now()+5000;while(c->fd_result[serial]<0&&now()<end)pump(c,25);
+    assert(c->fd_result[serial]>=0);
+    plugin_last_fd=c->fd_result[serial]==0?c->fd_value[serial]:-1;
+    return c->fd_result[serial];
+}
 static void probe_stats(struct client*c,const char*key,int *starts,int *stops,int *clicks,int *keys){assert(sscanf(plugin_query(c,key),"%d,%d,%d,%d",starts,stops,clicks,keys)==4);}
 static int plugin_test(void){
     struct client c;connect_client(&c);
     struct wl_registry *r=wl_display_get_registry(c.display);wl_registry_add_listener(r,&plugin_registry_l,NULL);assert(wl_display_roundtrip(c.display)>=0&&plugin_seat);
     create_root(&c);assert(!strcmp(plugin_query(&c,"awl:touchpad:version"),"1.0"));
+    assert(plugin_fd_call(&c,"awl:probe-first","probe")==5); // known but not enabled
+    assert(plugin_fd_call(&c,"awl:no-such-service","probe")==2);
     plugin_call(&c,"awl:probe-group",1,0);plugin_call(&c,"awl:probe-group",1,0);
+    assert(plugin_fd_call(&c,"awl:probe-first","probe")==0);
+    char fd_byte;assert(plugin_last_fd>=0&&read(plugin_last_fd,&fd_byte,1)==1&&fd_byte==0);
+    close(plugin_last_fd);
+    assert(plugin_fd_call(&c,"awl:probe-first","bad")==3); // handler returns -1
     int starts,stops,clicks,keys;probe_stats(&c,"awl:probe-first:stats",&starts,&stops,&clicks,&keys);assert(starts==1&&!stops);
     printf("PLUGIN_CONTROLS_READY %llu\n",(unsigned long long)c.sub.id);
     uint64_t end=now()+20000;
@@ -261,6 +285,7 @@ static int plugin_test(void){
     int touches=plugin_touches;puts("PLUGIN_CONTROLS_REMOVED");wait_count(&c,&plugin_touches,touches+1);
     plugin_call(&c,"awl:nested-compsitor-services",1,0);plugin_call(&c,"awl:nested-compsitor-services",1,0);
     int moves=plugin_pointer_moves,buttons=plugin_buttons;touches=plugin_touches;
+    assert(plugin_fd_call(&c,"awl:touchpad","probe")==3); // no FdRequestHandler
     puts("PLUGIN_TOUCHPAD_READY");end=now()+20000;
     while((plugin_pointer_moves<=moves || plugin_buttons<buttons+2)&&now()<end)pump(&c,50);
     assert(plugin_pointer_moves>moves&&plugin_buttons==buttons+2&&plugin_touches==touches);

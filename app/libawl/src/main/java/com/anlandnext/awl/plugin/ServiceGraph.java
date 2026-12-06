@@ -12,6 +12,8 @@ import java.util.Set;
 public final class ServiceGraph {
     public interface Running {
         default boolean canStop() { return true; }
+        /** Optional service fd; -1 = no handler or unknown key. */
+        default int fd(String key) throws Exception { return -1; }
         void stop(); // adapter guarantees resource cleanup, even if plugin stop throws
     }
     public interface Factory { Running start(String args) throws Exception; }
@@ -65,6 +67,11 @@ public final class ServiceGraph {
     public void freeze() { order(nodes.keySet()); frozen=true; }
     public boolean contains(String id) { return nodes.containsKey(id); }
     public boolean isRunning(String id) { return active.containsKey(id); }
+    /** Running service fd for key, or -1 when not running/unsupported. */
+    public int fd(String id, String key) throws Exception {
+        Running running = active.get(id);
+        return running == null ? -1 : running.fd(key);
+    }
     public int enable(String id,String args) {
         if(!frozen)throw new IllegalStateException("Registration is incomplete");
         if(!nodes.containsKey(id))return 2;

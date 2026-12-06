@@ -41,6 +41,9 @@
 - service(id, factory)：按需创建 Service，提供 start(JSON object)、stop、canStop。
 - dependsOn(service, dependency)：启动 service 前先启动 dependency。
 
+Service 可选实现 `AwlPlugin.FdRequestHandler`（`int fd(String key)`），供客户端通过
+`request_fd` 获取服务 fd；未实现或返回 -1 表示不支持该关键字。
+
 依赖任一端不存在时创建虚拟服务节点。虚拟服务没有启动回调，但递归启动依赖，
 重复启动也是 noop。稍后注册真实服务只补上 factory，保留节点及依赖边；
 同名第二个真实实现拒绝。所有插件注册完成后冻结图，再接受启动请求。
@@ -70,6 +73,18 @@ Activity 的 Surface 成功 attach（对客户端 ready）后自动执行
 每个服务有独立 Session：控件、键盘 hook、注入的按下状态由宿主跟踪，
 stop 抛异常也执行兜底释放。插件不得缓存跨周期 Session；已关闭 Session 拒绝操作。
 异常回调记录插件/服务 ID 并返回 internal_error，不把异常传给 Binder 或 Wayland。
+
+## 服务 fd
+
+客户端先 enable 服务，再调用 `request_fd(serial, id, key)`；宿主只在服务处于运行
+状态时查询 handler。`FdRequestHandler.fd(key)` 返回非负 fd 时，宿主通过 Binder
+回复把 fd 交给 daemon，再以 `fd` 事件发给客户端；客户端拥有收到的 fd。
+handler 返回 -1 或服务未实现接口时返回 unsupported=3，不发送 fd。
+服务 ID 未知返回 unknown_feature=2，服务存在但未运行返回 unavailable=5，
+key 非法返回 invalid_args=4，handler 抛异常返回 internal_error=7。
+宿主取得 handler 返回 fd 的所有权，转发后关闭；需要保留自身副本的插件应先 dup。
+每次请求只交付一个 fd，不缓存；同一 features 对象仍有未完成请求时返回 busy=6。
+服务停止/暂停后 fd 不再可申请，客户端应重新 enable 后再次请求。
 
 ## 控件与输入
 
@@ -112,6 +127,7 @@ Gradle Wrapper/工程，仅通过 `-PawlPluginSdk=/path/to/sdk.aar` 引用 SDK�
 原生字符串资源。构建检查各语言键齐全；单 dex 不携带 Android 二进制资源表。验证依赖虚拟节点提升、
 重复启动、共享依赖、环检测、失败回滚、反序释放；真机通过设置入口导入独立 dex，
 查版本、启动虚拟聚合服务、重复启动、触摸转换、关闭/暂停清理及恢复重新启动。
+服务 fd 验证未启用/未知服务、未实现 handler、handler 返回 -1、成功交付 fd 及停止后不可用。
 管理界面验证列表展示、点击进入设置、长按菜单、禁用后设置页与服务不可用、
 启用后恢复、删除二次确认与取消；独立测试 dex 验证键盘过滤/消费和 控件清理；
 宿主无插件时保持普通输入。虚拟服务验证 `awl:always-on-services` 在 ready 后

@@ -38,7 +38,11 @@ static int wait_result(uint32_t s){uint64_t end=now()+7000;while(results[s]<0 &&
 static void result(void *data,struct awl_activity_features_v1 *f,uint32_t s,const char *id,uint32_t status) {
     assert(s>0 && s<512 && results[s]==-1);results[s]=status;printf("result %u %s %u\n",s,id,status);
 }
-static const struct awl_activity_features_v1_listener feature_listener={result};
+static void fd_event(void *data,struct awl_activity_features_v1 *f,uint32_t s,const char *id,const char *key,int32_t fd) {
+    if(fd>=0)close(fd);fprintf(stderr,"unexpected fd %u %s %s\n",s,id,key);abort();
+}
+static const struct awl_activity_features_v1_listener feature_listener={
+    .result=result,.fd=fd_event};
 static void value(void *data,struct awl_feature_protocol_v1 *f,uint32_t s,const char *key,uint32_t status,const char *v) {
     assert(s>0 && s<512 && results[s]==-1);results[s]=status;
     if(!strcmp(key,"awl:version") && !status){assert(*v);snprintf(version,sizeof(version),"%s",v);}
@@ -69,6 +73,9 @@ static int call(struct awl_activity_features_v1 *f,const char *id,const char *ar
     if(enabled)awl_activity_features_v1_enable(f,s,id,args);else awl_activity_features_v1_disable(f,s,id,args);
     return wait_result(s);
 }
+static int fd_call(struct awl_activity_features_v1 *f,const char *id,const char *key) {
+    uint32_t s=serial();awl_activity_features_v1_request_fd(f,s,id,key);return wait_result(s);
+}
 int main(int argc,char **argv) {
     alarm(60);setvbuf(stdout,NULL,_IOLBF,0);for(int i=0;i<512;i++)results[i]=-1;
     display=wl_display_connect(NULL);assert(display);
@@ -93,6 +100,9 @@ int main(int argc,char **argv) {
     assert(call(features,"awl:toast","{\"text\":\"not mapped\"}",1)==5);
     assert(call(features,"awl:toast","{}",0)==3);
     assert(call(features,"awl:missing","{}",1)==5);
+    assert(fd_call(features,"awl:missing","probe")==5);
+    assert(fd_call(features,"","probe")==4);
+    assert(fd_call(features,"awl:missing","")==4);
     wl_surface_commit(root);uint64_t deadline=now()+5000;while(!configured && now()<deadline)pump(50);assert(configured);
     int fd=memfd_create("feature-root",MFD_CLOEXEC);assert(fd>=0 && !ftruncate(fd,320*240*4));
     uint32_t *pixels=mmap(NULL,320*240*4,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);assert(pixels!=MAP_FAILED);
@@ -110,11 +120,19 @@ int main(int argc,char **argv) {
     memcpy(long_text,"{\"text\":\"",9);strcpy(long_text+1034,"\"}");
     assert(call(features,"awl:toast",long_text,1)==4);
     assert(call(features,big_key,"{}",1)==4);
+    assert(fd_call(features,"awl:missing","probe")==2);
+    assert(fd_call(features,"awl:always-on-services","probe")==3); // virtual service, no FdRequestHandler
+    assert(fd_call(features,"awl:always-on-services",big_key)==4);
+    assert(fd_call(features,big_key,"probe")==4);
     uint32_t a=serial(),b=serial(),q=serial();
     awl_activity_features_v1_enable(features,a,"awl:toast","{\"text\":\"AWL feature long\",\"duration\":\"long\"}");
     awl_activity_features_v1_enable(features,b,"awl:toast","{\"text\":\"busy\"}");
     awl_feature_protocol_v1_query(manager,q,"awl:version");
     assert(wait_result(a)==0);assert(wait_result(b)==6);assert(wait_result(q)==0);
+    uint32_t f=serial(),t=serial();
+    awl_activity_features_v1_request_fd(features,f,"awl:always-on-services","probe");
+    awl_activity_features_v1_enable(features,t,"awl:toast","{\"text\":\"busy fd\"}");
+    assert(wait_result(f)==3);assert(wait_result(t)==6);
     if(argc>1 && !strcmp(argv[1],"external")) {
         puts("WAIT_EXTERNAL");deadline=now()+5000;while(now()<deadline)pump(50);
         assert(call(features,"awl:toast","{\"text\":\"paused\"}",1)==5);

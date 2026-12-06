@@ -15,3 +15,5 @@ AAR on their application classpath.
 
 Entry: `com.anlandnext.plugin.Entry implements AwlPlugin`. See
 `../docs/activity_plugins.md` and the independently buildable `../plugins/touchpad`.
+A `Service` may additionally implement `AwlPlugin.FdRequestHandler` to answer
+`request_fd`; returning -1 means the key is unsupported.

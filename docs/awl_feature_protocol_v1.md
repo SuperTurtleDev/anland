@@ -17,7 +17,11 @@ awl_activity_features_v1:
   destroy()
   enable(uint serial, string id, string args)
   disable(uint serial, string id, string args)
+  query(uint serial, string key)
+  request_fd(uint serial, string id, string key)
   event result(uint serial, string id, uint status)
+  event value(uint serial, string key, uint status, string value)
+  event fd(uint serial, string id, string key, fd fd)
 ```
 
 query 不要求窗口或 Activity。每次请求返回一个 value，未知键返回 unknown_key 和空值。
@@ -34,7 +38,8 @@ Wayland dispatch 不等待 Binder/UI；查询和其他窗口继续处理。
 
 status：ok=0、unknown_key=1、unknown_feature=2、unsupported=3、invalid_args=4、
 unavailable=5、busy=6、internal_error=7。错误是普通返回事件，不断开客户端。
-unknown_feature 表示没有此功能；unsupported 表示已知功能不支持所请求的 enable/disable。
+unknown_feature 表示没有此功能；unsupported 表示已知功能不支持所请求的 enable/disable，
+或服务未实现 FdRequestHandler / 不支持所请求的 fd 关键字。
 
 ## 首批键与功能
 
@@ -55,6 +60,19 @@ Toast。text 为必填非空字符串，最多 1024 UTF-8 字节；duration 可�
 `disable(..., "awl:toast", "{}")` 固定返回 unsupported，不取消先前 Toast。
 其他状态型功能若支持 disable，应在该功能文档明确状态、参数及生命周期。
 
+## 服务 fd
+
+`request_fd(serial, id, key)` 向已启用（enable 成功）的插件服务申请一个文件描述符。
+id 是服务 ID，key 是传给服务的 1–128 UTF-8 字节关键字；两者区分大小写。
+服务实例可选实现 `FdRequestHandler.fd(String key)`。成功时客户端收到
+`fd(serial, id, key, fd)` 事件并拥有该 fd，负责读写与关闭。
+`FdRequestHandler` 返回 -1 或服务未实现该接口时返回 result status=unsupported=3，
+不发送 fd 事件。服务 ID 不存在返回 unknown_feature=2；服务存在但未运行
+（未 enable 或已停止）返回 unavailable=5；参数非法返回 invalid_args=4；
+处理异常返回 internal_error=7。每次请求只交付一个 fd，不缓存；同一对象仍有
+未完成请求时返回 busy=6。宿主取得 handler 返回的 fd 所有权，写入 Binder 回复后关闭；
+handler 需要保留自己的副本时应先 dup。
+
 ## 生命周期与资源
 
 manager destroy 不销毁已创建的 features。destroy features / 客户端断线关闭事件监听和临时 fd，
@@ -70,7 +88,9 @@ manager destroy 不销毁已创建的 features。destroy features / 客户端断
 
 Bionic 客户端验证无窗口 version 查询、未知键、toast 能力、未就绪/恢复宿主调用、
 Unicode 文本、short/long、关闭不支持、未知功能、错误参数、并发 busy、请求中 destroy、
-根窗口销毁后的 unavailable。安装构建后的 APK/daemon，验证文本 Toast 和标准根窗口仍正常。
+根窗口销毁后的 unavailable；request_fd 验证未就绪、未知服务、未实现 handler、
+handler 返回 -1、非法 id/key 与并发 busy。安装构建后的 APK/daemon，验证文本 Toast、
+服务 fd 和标准根窗口仍正常。
 
 ## 验证结果（2026-12-05）
 
@@ -91,7 +111,9 @@ Unicode 文本、short/long、关闭不支持、未知功能、错误参数、�
 未知 enable/disable 不再在 daemon 中拒绝，而是转发给所选 Activity，由插件注册表处理。
 未就绪/不存在的根窗口返回 unavailable；已就绪但 Activity 无此键/功能时返回
 unknown_key/unknown_feature。每个 manager 或 features 对象最多一个异步请求，额外请求 busy。
-已提交请求固定当次宿主 Binder，不跟随根窗口更换到新宿主。详见 activity_plugins.md。
+`request_fd` 沿用同一转发与并发规则：启用后的服务由插件注册表查找 handler，
+未实现或返回 -1 时返回 unsupported=3。已提交请求固定当次宿主 Binder，
+不跟随根窗口更换到新宿主。详见 activity_plugins.md。
 `awl:always-on-services` 是宿主保留的虚拟服务，Activity 的 Surface 成功 attach
 （对客户端 ready）后自动启动，不需要客户端申请；客户端 enable 幂等返回 ok，
 disable 返回 unsupported=3。

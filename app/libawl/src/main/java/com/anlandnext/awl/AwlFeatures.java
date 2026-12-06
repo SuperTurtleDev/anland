@@ -1,6 +1,7 @@
 package com.anlandnext.awl;
 
 import android.os.Parcel;
+import android.os.ParcelFileDescriptor;
 import android.util.Log;
 import android.widget.Toast;
 import java.nio.charset.StandardCharsets;
@@ -14,15 +15,20 @@ import org.json.JSONTokener;
 /** Fixed host actions plus Activity-local dex registrations. */
 final class AwlFeatures {
     private static final class Reply {
-        final int status; final String value;
-        Reply(int status){this(status,"");}
-        Reply(int status,String value){this.status=status;this.value=value;}
+        final int status; final String value; final int fd;
+        Reply(int status){this(status,"",-1);}
+        Reply(int status,String value){this(status,value,-1);}
+        Reply(int status,int fd){this(status,"",fd);}
+        Reply(int status,String value,int fd){this.status=status;this.value=value;this.fd=fd;}
     }
     static void transact(AwlWindowActivity activity, BooleanSupplier available, Parcel in, Parcel out) {
         int op=in.readInt();String id=in.readString(),args=in.readString();
-        if(id==null || id.isEmpty() || bytes(id)>128 || args==null || bytes(args)>3072 || op<0 || op>2){out.writeInt(4);return;}
+        String key=op==3?in.readString():"";
+        if(id==null || id.isEmpty() || bytes(id)>128 || args==null || bytes(args)>3072 || op<0 || op>3){out.writeInt(4);return;}
+        if(op==3 && (key==null || key.isEmpty() || bytes(key)>128)){out.writeInt(4);return;}
         final JSONObject config;
-        try{
+        if(op==3)config=null;
+        else try{
             JSONTokener parser=new JSONTokener(args);Object parsed=parser.nextValue();
             if(!(parsed instanceof JSONObject) || parser.nextClean()!=0){out.writeInt(4);return;}
             config=(JSONObject)parsed;
@@ -34,6 +40,7 @@ final class AwlFeatures {
                     String value=id.equals("awl:toast")?"{\"enable\":true,\"disable\":false}":activity.pluginValue(id);
                     return value==null?new Reply(1):AwlPlugins.validValue(value)?new Reply(0,value):new Reply(7);
                 }
+                if(op==3){AwlPlugins.Fd fd=activity.pluginFd(id,key);return new Reply(fd.status,fd.fd);}
                 if(id.equals("awl:toast"))return new Reply(op==0?3:toast(activity,config));
                 return new Reply(activity.pluginAction(id,args,op==1));
             }catch(Exception | LinkageError e){Log.e("AwlPlugins","Feature "+id,e);return new Reply(7);}
@@ -43,6 +50,17 @@ final class AwlFeatures {
         catch(java.util.concurrent.TimeoutException e){task.cancel(false);reply=new Reply(5);}
         catch(InterruptedException e){task.cancel(false);Thread.currentThread().interrupt();reply=new Reply(5);}
         catch(java.util.concurrent.ExecutionException e){reply=new Reply(7);}
+        if(op==3){
+            ParcelFileDescriptor pfd=null;int status=reply.status;
+            if(status==0){
+                if(reply.fd<0)status=7;
+                else try{pfd=ParcelFileDescriptor.adoptFd(reply.fd);}
+                     catch(Exception e){Log.e("AwlPlugins","Fd "+id,e);status=7;}
+            }
+            out.writeInt(status);
+            if(pfd!=null)try{out.writeInt(1);pfd.writeToParcel(out,0);}finally{try{pfd.close();}catch(Exception ignored){}}
+            return;
+        }
         out.writeInt(reply.status);if(op==2 && reply.status==0)out.writeString(reply.value);
     }
     private static int toast(AwlWindowActivity activity,JSONObject config) throws org.json.JSONException {

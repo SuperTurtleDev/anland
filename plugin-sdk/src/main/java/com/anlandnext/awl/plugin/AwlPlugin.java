@@ -33,6 +33,12 @@ public interface AwlPlugin {
         void stop() throws Exception;
         default boolean canStop() { return true; }
     }
+    /** Optional Service capability reached through request_fd. The host takes
+     *  ownership of a non-negative descriptor and closes it after delivery;
+     *  -1 means no descriptor for this key (reported as unsupported). */
+    interface FdRequestHandler {
+        int fd(String key) throws Exception;
+    }
     interface Handle extends AutoCloseable { @Override void close(); }
     /** Original/replacement KeyEvent passes on; null consumes. Events are borrowed. */
     interface KeyHook { KeyEvent onKey(KeyEvent event); }

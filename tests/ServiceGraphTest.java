@@ -5,7 +5,7 @@ import java.util.List;
 
 public final class ServiceGraphTest {
     static ServiceGraph.Factory factory(String id,List<String> log){return args->{log.add("+"+id+args);return ()->log.add("-"+id);};}
-    public static void main(String[] args){
+    public static void main(String[] args) throws Exception {
         List<String> log=new ArrayList<>();ServiceGraph g=new ServiceGraph();
         g.dependsOn("awl:parent","awl:child"); // both initially virtual
         g.service("awl:child",factory("child",log)); // fills placeholder, keeps edge
@@ -39,6 +39,14 @@ public final class ServiceGraphTest {
         rejected=false;try{g.virtual("awl:late");}catch(IllegalStateException e){rejected=true;}assert rejected;
         g=new ServiceGraph();g.virtual("awl:noop");g.freeze();
         assert g.enable("awl:noop","{}")==0 && g.isRunning("awl:noop") && g.disable("awl:noop")==0;
-        System.out.println("PASS virtual services, promotion, noop, shared dependencies, cycles, rollback, always-on dependencies and forced cleanup");
+        g=new ServiceGraph();g.service("awl:fd",json->new ServiceGraph.Running(){
+            public int fd(String key){return key.equals("probe")?7:-1;}
+            public void stop(){}
+        });g.freeze();
+        assert g.fd("awl:fd","probe")==-1; // not running yet
+        assert g.enable("awl:fd","{}")==0;
+        assert g.fd("awl:fd","probe")==7 && g.fd("awl:fd","bad")==-1;
+        assert g.fd("awl:missing","probe")==-1;
+        System.out.println("PASS virtual services, promotion, noop, shared dependencies, cycles, rollback, always-on dependencies, service fds and forced cleanup");
     }
 }

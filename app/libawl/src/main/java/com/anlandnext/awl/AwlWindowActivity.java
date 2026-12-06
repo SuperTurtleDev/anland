@@ -122,6 +122,9 @@ public class AwlWindowActivity extends Activity {
     private void stopPlugins() { if (plugins != null) { plugins.close(); plugins = null; } }
     int pluginAction(String id, String args, boolean enabled) { return plugins == null ? 5 : plugins.apply(id,args,enabled); }
     String pluginValue(String key) { return plugins == null ? null : plugins.query(key); }
+    AwlPlugins.Fd pluginFd(String id, String key) {
+        return plugins == null ? new AwlPlugins.Fd(5,-1) : plugins.requestFd(id,key);
+    }
     private EditText hiddenInput;
     private InputMethodManager imm;
     private CtrlBinder ctrl;

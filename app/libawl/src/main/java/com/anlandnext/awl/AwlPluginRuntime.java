@@ -59,6 +59,7 @@ final class AwlPluginRuntime {
         catch(RuntimeException | LinkageError e){Log.e("AwlPlugins","Service "+id,e);return 7;}
     }
     String query(String key){ui();return closed?null:registry.query(key);}
+    AwlPlugins.Fd requestFd(String id,String key){ui();return closed?new AwlPlugins.Fd(5,-1):registry.requestFd(id,key);}
     private static String keyId(KeyEvent e){return e.getDeviceId()+":"+e.getKeyCode()+":"+e.getScanCode();}
     private KeyEvent filter(List<Hook> chain,KeyEvent event){
         KeyEvent current=event;

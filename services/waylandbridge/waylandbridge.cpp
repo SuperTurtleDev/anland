@@ -499,7 +499,7 @@ static bool feature_value_alloc(void *data,int32_t length,char **buffer) {
     if(length<0 || length>3073)return false;
     *buffer=static_cast<awl_feature_reply*>(data)->value;return true;
 }
-extern "C" int awl_feature_start(uint64_t root,int enabled,const char *id,const char *args) {
+extern "C" int awl_feature_start(uint64_t root,int op,const char *id,const char *key,const char *args) {
     auto *ctrl=static_cast<AIBinder*>(awl_audio_host_acquire(root));
     if(!ctrl)return -1;
     int sockets[2];
@@ -507,26 +507,51 @@ extern "C" int awl_feature_start(uint64_t root,int enabled,const char *id,const 
         AIBinder_decStrong(ctrl);return -1;
     }
     try {
-        std::thread([ctrl,enabled,key=std::string(id),json=std::string(args),fd=sockets[1]] {
-            awl_feature_reply result={};result.status=5;
+        std::thread([ctrl,op,ident=std::string(id),keyword=std::string(key),json=std::string(args),fd=sockets[1]] {
+            awl_feature_reply result={};result.status=5;int service_fd=-1;
             AParcel *in=nullptr,*out=nullptr;
             if(k_ctrl_class && AIBinder_associateClass(ctrl,k_ctrl_class) &&
                AIBinder_prepareTransaction(ctrl,&in)==STATUS_OK) {
-                bool ok=AParcel_writeInt32(in,enabled)==STATUS_OK &&
-                    AParcel_writeString(in,key.c_str(),key.size())==STATUS_OK &&
+                bool ok=AParcel_writeInt32(in,op)==STATUS_OK &&
+                    AParcel_writeString(in,ident.c_str(),ident.size())==STATUS_OK &&
                     AParcel_writeString(in,json.c_str(),json.size())==STATUS_OK;
+                if(ok && op==3)
+                    ok=AParcel_writeString(in,keyword.c_str(),keyword.size())==STATUS_OK;
                 if(ok) {
                     int32_t reply=5;
                     if(AIBinder_transact(ctrl,17,&in,&out,0)==STATUS_OK && out &&
                        AParcel_readInt32(out,&reply)==STATUS_OK && reply>=0 && reply<=7) {
                         result.status=reply;
-                        if(enabled==2 && !reply && AParcel_readString(out,&result,feature_value_alloc)!=STATUS_OK)result.status=7;
+                        if(op==2 && !reply && AParcel_readString(out,&result,feature_value_alloc)!=STATUS_OK)
+                            result.status=7;
+                        else if(op==3 && !reply &&
+                                (AParcel_readParcelFileDescriptor(out,&service_fd)!=STATUS_OK || service_fd<0)) {
+                            if(service_fd>=0)close(service_fd);
+                            service_fd=-1;result.status=7;
+                        }
                     }
                 } else AParcel_delete(in);
                 if(out)AParcel_delete(out);
             }
             AIBinder_decStrong(ctrl);
-            send(fd,&result,sizeof(result),MSG_NOSIGNAL);close(fd);
+            if(service_fd>=0) {
+                int flags=fcntl(service_fd,F_GETFD);
+                if(flags>=0)fcntl(service_fd,F_SETFD,flags|FD_CLOEXEC);
+            }
+            struct iovec iov={&result,sizeof(result)};
+            struct msghdr msg={};msg.msg_iov=&iov;msg.msg_iovlen=1;
+            char control[CMSG_SPACE(sizeof(int))];
+            if(service_fd>=0) {
+                memset(control,0,sizeof(control));
+                msg.msg_control=control;msg.msg_controllen=sizeof(control);
+                struct cmsghdr *cmsg=CMSG_FIRSTHDR(&msg);
+                cmsg->cmsg_level=SOL_SOCKET;cmsg->cmsg_type=SCM_RIGHTS;
+                cmsg->cmsg_len=CMSG_LEN(sizeof(int));
+                memcpy(CMSG_DATA(cmsg),&service_fd,sizeof(int));
+            }
+            sendmsg(fd,&msg,MSG_NOSIGNAL);
+            close(fd);
+            if(service_fd>=0)close(service_fd);
         }).detach();
     } catch(...) {close(sockets[0]);close(sockets[1]);AIBinder_decStrong(ctrl);return -1;}
     return sockets[0];

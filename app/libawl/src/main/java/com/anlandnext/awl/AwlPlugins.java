@@ -57,6 +57,11 @@ public final class AwlPlugins {
         public final List<Entry> entries=new ArrayList<>();
         public final List<String> errors=new ArrayList<>();
     }
+    /** Service fd request: status is a protocol status; fd is valid only for ok. */
+    static final class Fd {
+        final int status,fd;
+        Fd(int status,int fd){this.status=status;this.fd=fd;}
+    }
     interface Sessions { AwlPluginRuntime.Scope create(String pluginId,String serviceId); }
     static final class Registry {
         ServiceGraph graph=new ServiceGraph();
@@ -95,6 +100,10 @@ public final class AwlPlugins {
                             final AwlPlugin.Service running=service;
                             return new ServiceGraph.Running(){
                                 public boolean canStop(){return running.canStop();}
+                                public int fd(String key) throws Exception {
+                                    return running instanceof AwlPlugin.FdRequestHandler
+                                        ? ((AwlPlugin.FdRequestHandler)running).fd(key) : -1;
+                                }
                                 public void stop(){
                                     try{running.stop();}catch(Exception | LinkageError e){Log.e(TAG,"Stop "+id,e);}
                                     finally{scope.close();}
@@ -111,6 +120,14 @@ public final class AwlPlugins {
             graph=next;values=nextValues;pages=nextPages;
         }
         String query(String key) { Supplier<String> supplier=values.get(key);return supplier==null?null:supplier.get(); }
+        Fd requestFd(String id,String key) {
+            if(!graph.contains(id))return new Fd(2,-1);
+            if(!graph.isRunning(id))return new Fd(5,-1);
+            try {
+                int fd=graph.fd(id,key);
+                return fd<0?new Fd(3,-1):new Fd(0,fd);
+            } catch(Exception | LinkageError e) { Log.e(TAG,"Fd "+id,e); return new Fd(7,-1); }
+        }
     }
     public static SharedPreferences preferences(Context context,String id){return context.getSharedPreferences("awl.plugin."+id,Context.MODE_PRIVATE);}
     private static SharedPreferences state(Context context){return context.getSharedPreferences(STATE,Context.MODE_PRIVATE);}
