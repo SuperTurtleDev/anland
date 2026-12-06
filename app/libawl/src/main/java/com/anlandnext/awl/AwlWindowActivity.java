@@ -208,6 +208,14 @@ public class AwlWindowActivity extends Activity {
             } catch (Exception e) {
                 return false;   /* descriptor mismatch (not from the daemon) — reject */
             }
+            if (code == 17) {
+                if (Binder.getCallingUid() != 0 || reply == null) return false;
+                long identity = Binder.clearCallingIdentity();
+                try { AwlFeatures.transact(AwlWindowActivity.this,
+                        () -> ctrl == this && id >= 0 && audioResumed, data, reply); }
+                finally { Binder.restoreCallingIdentity(identity); }
+                return true;
+            }
             if (code == 11 || code == 12 || code == 16) {
                 if (Binder.getCallingUid() != 0 || reply == null) return false;
                 long identity = Binder.clearCallingIdentity();

@@ -372,6 +372,23 @@ foreach(kind server-header client-header private-code)
 endforeach()
 
 
+# Feature values and Activity actions.
+set(FEATURE_XML ${CMAKE_CURRENT_SOURCE_DIR}/protocols/awl-feature-protocol-v1.xml)
+foreach(kind server-header client-header private-code)
+  if(kind STREQUAL "private-code")
+    set(feature_file awl-feature-protocol-v1.c)
+  else()
+    string(REPLACE "-header" "-protocol.h" feature_suffix ${kind})
+    set(feature_file awl-feature-protocol-v1-${feature_suffix})
+  endif()
+  add_custom_command(OUTPUT ${AWL_GENERATED}/${feature_file}
+    COMMAND ${WAYLAND_SCANNER} ${kind} ${FEATURE_XML} ${AWL_GENERATED}/${feature_file}
+    DEPENDS ${FEATURE_XML})
+endforeach()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${AWL}/module/module.prop)
+file(STRINGS ${AWL}/module/module.prop AWL_VERSION_LINE REGEX "^version=")
+string(REGEX REPLACE "^version=" "" AWL_MODULE_VERSION "${AWL_VERSION_LINE}")
+
 # ---------------- Single waylandbridge binary (root daemon, module install) ----
 # One executable target: logic layer (protocol state machines) + adaptation
 # layer (GPU renderer, binder host) compiled straight in — no adapt/logic
@@ -390,6 +407,9 @@ add_executable(waylandbridge
   awl_data_device.c
   awl_viewport.c
   awl_xwayland.c
+  awl_feature.c
+  ${AWL_GENERATED}/awl-feature-protocol-v1.c
+  ${AWL_GENERATED}/awl-feature-protocol-v1-server-protocol.h
   awl_screen.c
   ${AWL_GENERATED}/awl-screen-protocol-v1.c
   ${AWL_GENERATED}/awl-screen-protocol-v1-server-protocol.h
@@ -442,6 +462,7 @@ add_executable(waylandbridge
   awl_renderer.cpp
   waylandbridge.cpp
 )
+target_compile_definitions(waylandbridge PRIVATE AWL_MODULE_VERSION="${AWL_MODULE_VERSION}")
 target_include_directories(waylandbridge PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/mapper
   ${AWL}/include ${AWL_GENERATED}
@@ -496,4 +517,13 @@ target_link_libraries(awlcamtest PRIVATE wayland-client-static)
 target_include_directories(awlcamtest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../include)
 target_compile_options(awlcamtest PRIVATE -UNDEBUG)
 set_target_properties(awlcamtest PROPERTIES OUTPUT_NAME libawlcamtest.so
+  RUNTIME_OUTPUT_DIRECTORY ${AWL_OUT} COMPILE_OPTIONS "-Wno-unused-parameter;-UNDEBUG")
+
+add_executable(awlfeaturetest awl_feature_test.c
+  ${AWL_GENERATED}/xdg-shell-protocol.c
+  ${AWL_GENERATED}/xdg-shell-client-protocol.h
+  ${AWL_GENERATED}/awl-feature-protocol-v1.c
+  ${AWL_GENERATED}/awl-feature-protocol-v1-client-protocol.h)
+target_link_libraries(awlfeaturetest PRIVATE wayland-client-static)
+set_target_properties(awlfeaturetest PROPERTIES OUTPUT_NAME libawlfeaturetest.so
   RUNTIME_OUTPUT_DIRECTORY ${AWL_OUT} COMPILE_OPTIONS "-Wno-unused-parameter;-UNDEBUG")

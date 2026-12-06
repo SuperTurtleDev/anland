@@ -117,3 +117,5 @@ CI 会在每次 push/PR 时构建并上传产物。
 ## 许可证
 
 GPL-3.0。随附的第三方组件（libwayland、bubblewrap、Xwayland 等）保留各自许可证。
+
+[awl-feature-protocol-v1](docs/awl_feature_protocol_v1.md) 支持命名键查询和 Activity 功能请求，目前提供无窗口版本查询和绑定根窗口的 Toast。

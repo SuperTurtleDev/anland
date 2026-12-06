@@ -607,6 +607,7 @@ void awl_audio_setup(void);
 void awl_camera_setup(void);
 void awl_anw_setup(void);
 void awl_screen_setup(void);
+void awl_feature_setup(void);
 void awl_screen_root_created(struct wl_client *client, struct awl_surface *surface, int *width, int *height);
 void awl_screen_surface_gone(uint64_t root);
 void awl_dmabuf_table_setup(void);

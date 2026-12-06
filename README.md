@@ -136,3 +136,5 @@ CI builds every push/PR and uploads the artifacts.
 ## License
 
 GPL-3.0. Bundled third-party components (libwayland, bubblewrap, Xwayland, …) keep their own licenses.
+
+Named feature queries and Activity actions are available through [awl-feature-protocol-v1](docs/awl_feature_protocol_v1.md), including windowless version queries and root-window Toast requests.

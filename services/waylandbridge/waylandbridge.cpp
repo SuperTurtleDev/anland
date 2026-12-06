@@ -478,6 +478,39 @@ extern "C" void awl_audio_call(void *host, int op, int endpoint, int stream,
     if (out) AParcel_delete(out);
 }
 
+#include "awl_feature_bridge.h"
+#include <thread>
+#include <sys/socket.h>
+extern "C" int awl_feature_start(uint64_t root,int enabled,const char *id,const char *args) {
+    auto *ctrl=static_cast<AIBinder*>(awl_audio_host_acquire(root));
+    if(!ctrl)return -1;
+    int sockets[2];
+    if(socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC|SOCK_NONBLOCK,0,sockets)) {
+        AIBinder_decStrong(ctrl);return -1;
+    }
+    try {
+        std::thread([ctrl,enabled,key=std::string(id),json=std::string(args),fd=sockets[1]] {
+            uint32_t status=5;
+            AParcel *in=nullptr,*out=nullptr;
+            if(k_ctrl_class && AIBinder_associateClass(ctrl,k_ctrl_class) &&
+               AIBinder_prepareTransaction(ctrl,&in)==STATUS_OK) {
+                bool ok=AParcel_writeInt32(in,enabled)==STATUS_OK &&
+                    AParcel_writeString(in,key.c_str(),key.size())==STATUS_OK &&
+                    AParcel_writeString(in,json.c_str(),json.size())==STATUS_OK;
+                if(ok) {
+                    int32_t reply=5;
+                    if(AIBinder_transact(ctrl,17,&in,&out,0)==STATUS_OK && out &&
+                       AParcel_readInt32(out,&reply)==STATUS_OK && reply>=0 && reply<=7)status=reply;
+                } else AParcel_delete(in);
+                if(out)AParcel_delete(out);
+            }
+            AIBinder_decStrong(ctrl);
+            send(fd,&status,sizeof(status),MSG_NOSIGNAL);close(fd);
+        }).detach();
+    } catch(...) {close(sockets[0]);close(sockets[1]);AIBinder_decStrong(ctrl);return -1;}
+    return sockets[0];
+}
+
 #include "awl_anw_bridge.h"
 #include <android/native_window_aidl.h>
 extern "C" int awl_anw_host_call(void *host, int op, uint32_t instance, const int32_t geometry[4],
