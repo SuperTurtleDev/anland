@@ -95,16 +95,6 @@ The camera service does not copy pixels or wait for consumer GPU work. Clients m
 return outstanding frames and explicitly clean up camera surfaces and objects after end.
 See the [Bionic camera test and device results](docs/awl_camera_testing.md).
 
-[awl-virt-touchpad-protocol-v1](docs/awl_virt_touchpad_protocol_v1.md) lets a client
-declare that its root window uses the legacy virtual touchpad. Screen gestures become
-standard pointer events or cursor-centred mapped touch; the client supplies its cursor.
-The protocol document includes the Bionic custom-cursor test and Android gesture tests.
-
-
-[awl_virt_keyboard_protocol_v1](docs/awl_virt_keyboard_protocol_v1.md) adds app-owned
-bottom extra keys. A root-window JSON config selects rows, overlay/inset modes and
-an optional IME layout override. Custom keys return `awl_customkey` IDs to the app.
-
 [awl-screen-protocol-v1](docs/awl_screen_protocol_v1.md) subscribes to Android
 display hotplug and reports display dimensions and rotation. Clients, including
 nested compositors, can choose the next root window's display and initial size.

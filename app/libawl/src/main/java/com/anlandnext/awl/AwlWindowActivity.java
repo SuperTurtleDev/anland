@@ -215,19 +215,6 @@ public class AwlWindowActivity extends Activity {
                 finally { Binder.restoreCallingIdentity(identity); }
                 return true;
             }
-            if (code == 14) {
-                if (Binder.getCallingUid() != 0) return false;
-                long revision = Integer.toUnsignedLong(data.readInt()) | ((long)data.readInt() << 32);
-                int serial = data.readInt(); String json = data.readString();
-                runOnUiThread(() -> { if (ctrl == this) configureExtraKeys(revision, serial, json); });
-                return true;
-            }
-            if (code == 13) {
-                if (Binder.getCallingUid() != 0) return false;
-                final boolean on = data.readInt() != 0;
-                runOnUiThread(() -> { if (ctrl == this) setVirtualTouchpad(on); });
-                return true;
-            }
             if (code == C_CLOSE) {
                 audio.setActive(false); camera.setActive(false); anw.setActive(false);
                 Log.i(TAG, "win " + id + ": CLOSE via ctrl channel");
@@ -395,10 +382,8 @@ public class AwlWindowActivity extends Activity {
     private void bindWindowId(long newId, String title, Awl.HostCallbacks cbs,
                               boolean fromRegistry) {
         if (newId == id || newId < 0) return;
-        clearExtraKeys();
-        keyboardRevision = 0;
-        setVirtualTouchpad(false);
-        virtualX = virtualY = Float.NaN;
+        cancelScreenInput();
+        endPadStream();
         stopRefreshListener();
         boolean firstBind = id < 0;
         if (ctrl != null) { ctrl.audio.setActive(false); ctrl.camera.ownerGone(); ctrl.anw.close(); }
@@ -779,7 +764,6 @@ public class AwlWindowActivity extends Activity {
 
     @Override
     protected void onPause() {
-        if (extraKeys != null) extraKeys.cancel();
         cancelScreenInput();
         audioResumed = false;
         stopRefreshListener();
@@ -804,7 +788,7 @@ public class AwlWindowActivity extends Activity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (id < 0) return;   /* awaiting: nothing to report focus for */
-        if (!hasFocus) { if (extraKeys != null) extraKeys.cancel(); hardwareKeys.clear(); hardwareMeta = 0; cancelScreenInput(); endPadStream(); }
+        if (!hasFocus) { cancelScreenInput(); endPadStream(); }
         AwlClient.focus(id, hasFocus);   /* focus notifies the wayland client (configure ACTIVATED) */
         if (hasFocus) {
             tryShowIme();        /* C_IME_SHOW may arrive before focus does (input state kept across re-attach) */
@@ -888,7 +872,7 @@ public class AwlWindowActivity extends Activity {
 
     /** IME display mode: 0 = inset (surface yields), 1 = overlay (floating above) */
     private boolean imeOverlayMode() {
-        return keyboardImeMode != null ? keyboardImeMode : getSharedPreferences("awl", MODE_PRIVATE).getInt("ime_mode", 0) != 0;
+        return getSharedPreferences("awl", MODE_PRIVATE).getInt("ime_mode", 0) != 0;
     }
 
     private void applyImeInset(WindowInsets insets) {
@@ -898,92 +882,15 @@ public class AwlWindowActivity extends Activity {
 
     private final android.content.SharedPreferences.OnSharedPreferenceChangeListener keyboardSettings =
         (preferences,key) -> { if("ime_mode".equals(key))runOnUiThread(this::applyKeyboardLayout); };
-    private AwlExtraKeys extraKeys;
-    private Boolean keyboardImeMode;
-    private long keyboardRevision;
     private int imeBottom;
-    private boolean barTouchOwned;
-    private final android.util.SparseBooleanArray hardwareKeys = new android.util.SparseBooleanArray();
-    private int hardwareMeta;
 
-    private void clearExtraKeys() {
-        if (extraKeys != null) { extraKeys.cancel(); if(root != null)root.removeView(extraKeys); extraKeys=null; }
-        keyboardImeMode=null;
-        applyKeyboardLayout();
-    }
-    private void configureExtraKeys(long revision, int serial, String json) {
-        if (revision <= keyboardRevision || root == null) return;
-        try {
-            org.json.JSONObject config = new org.json.JSONObject(json);
-            org.json.JSONObject bar = config.optJSONObject("bar");
-            AwlExtraKeys next = bar == null ? null : new AwlExtraKeys(this, bar, new AwlExtraKeys.Output() {
-                public void key(int code, int[] modifiers) { if(hasWindowFocus())sendExtraKey(code,modifiers); }
-                public void text(String text,int mods) { if(hasWindowFocus())AwlClient.virtualKey(id,host,revision,0,mods,text); }
-                public void customKey(int keyId) { if(hasWindowFocus())AwlClient.virtualKey(id,host,revision,1,keyId,""); }
-                public void keyboard() {
-                    if(!hasWindowFocus() || !imeWanted || imm == null)return;
-                    WindowInsets insets=root.getRootWindowInsets();
-                    if(insets!=null && insets.isVisible(WindowInsets.Type.ime()))imm.hideSoftInputFromWindow(hiddenInput.getWindowToken(),0);
-                    else tryShowIme();
-                }
-            });
-            clearExtraKeys(); extraKeys=next;keyboardRevision=revision;
-            keyboardImeMode=config.has("ime_mode")?config.getString("ime_mode").equals("overlay"):null;
-            if(next!=null)root.addView(next,new FrameLayout.LayoutParams(-1,next.desiredHeight,android.view.Gravity.BOTTOM));
-            applyKeyboardLayout();
-            Log.i(TAG,"win " + id + " keyboard config " + Integer.toUnsignedString(serial));
-        } catch(org.json.JSONException e) { Log.e(TAG,"invalid daemon keyboard config",e); }
-    }
     private void applyKeyboardLayout() {
         if(root==null||sv==null)return;
-        int barHeight=extraKeys==null?0:extraKeys.desiredHeight;
-        if(extraKeys!=null){
-            FrameLayout.LayoutParams bar=(FrameLayout.LayoutParams)extraKeys.getLayoutParams();
-            int bottom=Math.min(imeBottom,Math.max(0,root.getHeight()));
-            if(bar.bottomMargin!=bottom){bar.bottomMargin=bottom;extraKeys.setLayoutParams(bar);}
-        }
-        int margin=extraKeys!=null&&!extraKeys.overlay?imeBottom+barHeight:imeOverlayMode()?0:imeBottom;
+        int margin=imeOverlayMode()?0:imeBottom;
         margin=Math.min(margin,Math.max(0,root.getHeight()-1));
         if(margin==lastImeMargin)return;lastImeMargin=margin;
         FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)sv.getLayoutParams();lp.bottomMargin=margin;sv.setLayoutParams(lp);
     }
-    private static int keyMeta(int code) {
-        switch(code){case 29:case 97:return KeyEvent.META_CTRL_ON;case 42:case 54:return KeyEvent.META_SHIFT_ON;
-        case 56:return KeyEvent.META_ALT_ON;case 100:return KeyEvent.META_ALT_ON|KeyEvent.META_ALT_RIGHT_ON;
-        case 125:case 126:return KeyEvent.META_META_ON;default:return 0;}
-    }
-    private void sendExtraKey(int code,int[] modifiers) {
-        int meta=hardwareMeta;
-        for(int m:modifiers)meta|=keyMeta(m);
-        for(int m:modifiers)if(!hardwareKeys.get(m))AwlClient.input(id,KEY,m,0,0,1,0,meta);
-        boolean targetOwned=hardwareKeys.get(code);
-        for(int m:modifiers)if(m==code)targetOwned=true;
-        if(!targetOwned){AwlClient.input(id,KEY,code,0,0,1,0,meta);AwlClient.input(id,KEY,code,0,0,0,0,meta);}
-        for(int i=modifiers.length-1;i>=0;i--){
-            int m=modifiers[i];meta=hardwareMeta;
-            for(int j=0;j<i;j++)meta|=keyMeta(modifiers[j]);
-            if(!hardwareKeys.get(m))AwlClient.input(id,KEY,m,0,0,0,0,meta);
-        }
-    }
-    private boolean dispatchExtraKeys(MotionEvent ev) {
-        int action=ev.getActionMasked();
-        int[] location=new int[2];
-        if(action==MotionEvent.ACTION_DOWN){
-            barTouchOwned=false;
-            if(extraKeys!=null){extraKeys.getLocationInWindow(location);
-                barTouchOwned=ev.getX()>=location[0] && ev.getX()<location[0]+extraKeys.getWidth()
-                    && ev.getY()>=location[1] && ev.getY()<location[1]+extraKeys.getHeight();}
-        }
-        if(!barTouchOwned)return false;
-        if(extraKeys!=null){
-            extraKeys.getLocationInWindow(location);MotionEvent local=MotionEvent.obtain(ev);
-            local.offsetLocation(-location[0],-location[1]);
-            try{extraKeys.dispatchTouchEvent(local);}finally{local.recycle();}
-        }
-        if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL)barTouchOwned=false;
-        return true;
-    }
-
     private void onImeShow(int hint, int purpose) {
         imeWanted = true;
         if (hint != imeHint || purpose != imePurpose) {
@@ -1563,81 +1470,17 @@ public class AwlWindowActivity extends Activity {
                 && ev.getSource() != InputDevice.SOURCE_TOUCHSCREEN;
     }
 
-    /* Screen contacts use the legacy recognizer only while the root window
-     * owns a virtual-touchpad declaration. Output stays on the normal seat. */
-    private boolean virtualTouchpad, screenContact, ignoreScreenUntilDown, virtualScroll;
+    /* Cancel direct touch contacts on lifecycle interruption. */
+    private boolean screenContact, ignoreScreenUntilDown;
     private int directTouchIds;
-    private Touchpad screenPad;
-    private float virtualX = Float.NaN, virtualY = Float.NaN;
-
-    private void virtualEnter() {
-        if (Float.isNaN(virtualX)) virtualX = Math.max(0, lastW / 2f);
-        if (Float.isNaN(virtualY)) virtualY = Math.max(0, lastH / 2f);
-        virtualX = limitRange(0, Math.max(0, lastW - 1), virtualX);
-        virtualY = limitRange(0, Math.max(0, lastH - 1), virtualY);
-        if (!padInWin) {
-            padInWin = true;
-            AwlClient.input(id, PTR_ENTER, 0, virtualX, virtualY, 0, 0, 0);
-        }
-        lastMouseX = virtualX; lastMouseY = virtualY;
-    }
-
-    private void finishVirtualScroll() {
-        if (virtualScroll) {
-            AwlClient.input(id, PTR_AXIS, 1, 0, 0, 0, 0, 0);
-            virtualScroll = false;
-        }
-    }
 
     private void cancelScreenInput() {
-        if (screenPad != null) screenPad.cancel();
-        finishVirtualScroll();
         for (int i = 0; i < 32; i++)
             if ((directTouchIds & (1 << i)) != 0)
                 AwlClient.input(id, TOUCH_CANCEL, i, 0, 0, 0, 0, 0);
         directTouchIds = 0;
         if (screenContact) ignoreScreenUntilDown = true;
         screenContact = false;
-    }
-
-    private void setVirtualTouchpad(boolean on) {
-        if (virtualTouchpad == on) return;
-        cancelScreenInput();
-        endPadStream();
-        virtualTouchpad = on;
-        if (on && screenPad == null) {
-            screenPad = new Touchpad(this, new Touchpad.Output() {
-                public void onMotion(float dx, float dy) {
-                    virtualEnter();
-                    AwlClient.input(id, PTR_REL, 0, dx, dy, 0, 0, 0);
-                    if (captureMode == CAPTURE_LOCK) return;
-                    virtualX = limitRange(captureMode == CAPTURE_CONFINE ? confLoX() : 0,
-                            captureMode == CAPTURE_CONFINE ? confHiX() : Math.max(0, lastW - 1), virtualX + dx);
-                    virtualY = limitRange(captureMode == CAPTURE_CONFINE ? confLoY() : 0,
-                            captureMode == CAPTURE_CONFINE ? confHiY() : Math.max(0, lastH - 1), virtualY + dy);
-                    lastMouseX = virtualX; lastMouseY = virtualY;
-                    if (captureMode == CAPTURE_CONFINE) { confinex = virtualX; confiney = virtualY; }
-                    AwlClient.input(id, PTR_MOTION, 0, virtualX, virtualY, 0, 0, 0);
-                }
-                public void onScroll(int axis, float value) {
-                    virtualEnter(); virtualScroll = true;
-                    AwlClient.input(id, PTR_AXIS, 1, axis == 0 ? value : 0, axis == 1 ? value : 0, 0, 0, 0);
-                }
-                public void onButton(int button, boolean pressed) {
-                    virtualEnter();
-                    AwlClient.input(id, PTR_BUTTON, button, virtualX, virtualY, pressed ? 1 : 0, 0, 0);
-                }
-                public void onTouch(int action, int pointerId, float x, float y) {
-                    finishVirtualScroll();
-                    int type = action == Touchpad.TOUCH_DOWN ? TOUCH_DOWN : action == Touchpad.TOUCH_UP ? TOUCH_UP : TOUCH_MOTION;
-                    AwlClient.input(id, type, pointerId, x, y, 0, 0, 0);
-                }
-                public void onTouchFrame() { /* input bridge frames each contact */ }
-                public float cursorX() { virtualEnter(); return virtualX; }
-                public float cursorY() { virtualEnter(); return virtualY; }
-            }, true);
-        }
-        Log.i(TAG, "win " + id + ": virtual touchpad " + on);
     }
 
     private boolean screenTouch(MotionEvent ev) {
@@ -1648,17 +1491,7 @@ public class AwlWindowActivity extends Activity {
         }
         if (ignoreScreenUntilDown || !screenContact) return true;
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) screenContact = false;
-        if (!virtualTouchpad) return false;
-        virtualEnter();
-        screenPad.setTapFilter(true, 0, Log.isLoggable("AnlandTouchpad", Log.DEBUG));
-        screenPad.setInputBounds(0, 0, lastW, lastH);
-        screenPad.setOutputSize(lastW, lastH);
-        MotionEvent local = MotionEvent.obtain(ev);
-        local.offsetLocation(-svOffset[0], -svOffset[1]);
-        try { screenPad.onTouch(local); } finally { local.recycle(); }
-        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL ||
-                (action == MotionEvent.ACTION_POINTER_UP && ev.getPointerCount() == 2)) finishVirtualScroll();
-        return true;
+        return false;
     }
 
     /* ---- Touchpad gestures (classified within the shared pointer stream) ----
@@ -1856,7 +1689,6 @@ public class AwlWindowActivity extends Activity {
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
         if (id < 0) return super.dispatchTouchEvent(ev);   /* awaiting */
-        if (!isMouse(ev) && dispatchExtraKeys(ev)) return true;
         if (!isMouse(ev) && screenTouch(ev)) return true;
         if (isMouse(ev)) {
             int cls = ev.getClassification();
@@ -2029,8 +1861,6 @@ public class AwlWindowActivity extends Activity {
         int sc = ev.getScanCode();
         if (sc == 0) sc = fallbackSc(kc);
         if (sc > 0) {
-            hardwareMeta=ev.getMetaState();
-            if(ev.getAction()==KeyEvent.ACTION_DOWN)hardwareKeys.put(sc,true);else hardwareKeys.delete(sc);
             AwlClient.input(id, KEY, sc, 0, 0,
                            ev.getAction() == KeyEvent.ACTION_DOWN ? 1 : 0, 0,
                            ev.getMetaState());
@@ -2065,7 +1895,6 @@ public class AwlWindowActivity extends Activity {
     protected void onDestroy() {
         stopRefreshListener();
         getSharedPreferences("awl",MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(keyboardSettings);
-        clearExtraKeys();
         if (ctrl != null) { ctrl.audio.setActive(false); ctrl.camera.ownerGone(); ctrl.anw.close(); }
         fireHost((cbs, win, act) -> cbs.onHostDestroy(win, act));
         if (isFinishing() && id >= 0) Awl.hostGone(id);   /* keep the entry across re-creation */

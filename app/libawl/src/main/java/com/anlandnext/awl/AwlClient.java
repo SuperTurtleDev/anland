@@ -227,16 +227,6 @@ final class AwlClient {
         } catch(RemoteException e){Log.w(TAG,"display refresh rate",e);} finally{d.recycle();}
     }
 
-    static void virtualKey(long id, long host, long revision, int type, int mods, String text) {
-        IBinder b=get(); if(b==null)return;
-        Parcel d=Parcel.obtain();
-        try {
-            d.writeInterfaceToken(DESCRIPTOR);d.writeLong(id);d.writeLong(host);d.writeLong(revision);
-            d.writeInt(type);d.writeInt(mods);d.writeString(text);
-            b.transact(19,d,null,IBinder.FLAG_ONEWAY);
-        } catch(RemoteException e){Log.e(TAG,"virtual key",e);} finally{d.recycle();}
-    }
-
     static void ime(long id, int op, int a, int b, String text) {
         IBinder bd = get();
         if (bd == null) return;

@@ -20,9 +20,9 @@ Android BQ → SurfaceFlinger → 同一存储未来再次 dequeue
 由 Android 决定，本协议不保证硬件直接扫描输出。
 
 - 绑定 app 自己的根 wl_surface，与音视频对象的窗口归属一致。
-- **Surface 位于原 EGL Surface 上方、Android UI（虚拟按键等）下方，支持自定义位置和大小。**
+- **Surface 位于原 EGL Surface 上方、Android UI 下方，支持自定义位置和大小。**
 - v1 每根窗口至多一个存活 awl-anw；若需要多个同级 ANW，应另行明确堆叠顺序。
-- 独立 Surface 不成为 Android 输入目标，触控继续经过根窗口现有输入/虚拟触摸板路径。
+- 独立 Surface 不成为 Android 输入目标，触控继续经过根窗口现有输入路径。
 - ANW 不隐式关闭 EGL；本次删除 activity 协议实现要求，不依赖该协议。
 - **ANW buffer 是专用交换链，只能 pop/queue/cancel，不可 attach 到普通 wl_surface。**
   不通过 通用显示 release 表示归还，下一次成功 pop 才重新取得写入权。

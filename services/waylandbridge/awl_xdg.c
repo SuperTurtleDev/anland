@@ -163,8 +163,6 @@ static void toplevel_res_destroy(struct wl_resource* res) {
     if (!s) return;
     pthread_mutex_lock(&s->ev_lock);   /* binder thread reads fields concurrently */
     s->u.xdg.role_res = NULL;
-    awl_virt_touchpad_surface_gone(s->id);
-    awl_virt_keyboard_surface_gone(s->id);
     awl_screen_surface_gone(s->id);
     s->role = AWL_ROLE_NONE;
     bool gone = s->window_live;

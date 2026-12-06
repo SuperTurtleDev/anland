@@ -422,8 +422,6 @@ int awl_server_start(int listen_fd, const awl_display_info_t* info,
     awl_camera_setup();
     awl_dmabuf_table_setup();
     awl_anw_setup();
-    awl_virt_touchpad_setup();
-    awl_virt_keyboard_setup();
     awl_screen_setup();
     awl_idle_setup();         /* zwp_idle_inhibit_manager_v1 (keep-screen-on, C_KEEPON) */
     awl_icon_setup();         /* xdg_toplevel_icon_manager_v1 (per-window icons, C_ICON) */
