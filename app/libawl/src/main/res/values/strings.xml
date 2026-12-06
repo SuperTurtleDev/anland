@@ -1,0 +1,27 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="awl_plugins_title">Activity plugins</string>
+  <string name="awl_plugins_import">Import .dex</string>
+  <string name="awl_plugins_hint">Tap a plugin to open its settings. Long-press for disable and delete. Installation and removal take effect when a window next resumes.</string>
+  <string name="awl_plugins_empty">No plugins installed</string>
+  <string name="awl_plugins_imported">Imported %1$s</string>
+  <string name="awl_plugins_error">Plugin error</string>
+  <string name="awl_plugins_open_failed">Cannot open the selected file</string>
+  <string name="awl_plugins_state_disabled">Disabled</string>
+  <plurals name="awl_plugins_settings_count">
+    <item quantity="one">%1$d settings page</item>
+    <item quantity="other">%1$d settings pages</item>
+  </plurals>
+  <string name="awl_plugins_no_settings">This plugin has no settings page</string>
+  <string name="awl_plugins_disabled_hint">Plugin is disabled; long-press to enable or delete it</string>
+  <string name="awl_plugins_choose_page">Choose a settings page</string>
+  <string name="awl_plugins_disable">Disable</string>
+  <string name="awl_plugins_enable">Enable</string>
+  <string name="awl_plugins_delete">Delete</string>
+  <string name="awl_plugins_delete_title">Delete plugin</string>
+  <string name="awl_plugins_delete_message">Delete %1$s (%2$s)?\nThe plugin file will be removed. This cannot be undone.</string>
+  <string name="awl_plugins_deleted">Deleted %1$s</string>
+  <string name="awl_plugins_disabled_toast">Disabled %1$s; takes effect when a window next resumes</string>
+  <string name="awl_plugins_enabled_toast">Enabled %1$s; takes effect when a window next resumes</string>
+  <string name="awl_plugins_errors_title">Failed to load</string>
+</resources>

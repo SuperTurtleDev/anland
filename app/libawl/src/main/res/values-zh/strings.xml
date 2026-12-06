@@ -1,0 +1,26 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="awl_plugins_title">Activity 插件</string>
+  <string name="awl_plugins_import">导入 .dex</string>
+  <string name="awl_plugins_hint">点击插件进入设置，长按可禁用或删除。安装、移除和禁用均在窗口下次恢复时生效。</string>
+  <string name="awl_plugins_empty">尚未安装插件</string>
+  <string name="awl_plugins_imported">已导入 %1$s</string>
+  <string name="awl_plugins_error">插件错误</string>
+  <string name="awl_plugins_open_failed">无法打开所选文件</string>
+  <string name="awl_plugins_state_disabled">已禁用</string>
+  <plurals name="awl_plugins_settings_count">
+    <item quantity="other">%1$d 个设置页</item>
+  </plurals>
+  <string name="awl_plugins_no_settings">该插件没有设置页</string>
+  <string name="awl_plugins_disabled_hint">插件已禁用，长按可启用或删除</string>
+  <string name="awl_plugins_choose_page">选择设置页</string>
+  <string name="awl_plugins_disable">禁用</string>
+  <string name="awl_plugins_enable">启用</string>
+  <string name="awl_plugins_delete">删除</string>
+  <string name="awl_plugins_delete_title">删除插件</string>
+  <string name="awl_plugins_delete_message">确定删除 %1$s（%2$s）？\n插件文件将被移除，此操作无法撤销。</string>
+  <string name="awl_plugins_deleted">已删除 %1$s</string>
+  <string name="awl_plugins_disabled_toast">已禁用 %1$s，窗口下次恢复时生效</string>
+  <string name="awl_plugins_enabled_toast">已启用 %1$s，窗口下次恢复时生效</string>
+  <string name="awl_plugins_errors_title">加载失败</string>
+</resources>

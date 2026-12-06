@@ -80,3 +80,18 @@ Unicode 文本、short/long、关闭不支持、未知功能、错误参数、�
 覆盖无窗口查询、参数边界、并发 busy、对象/根窗口销毁和 HOME 后不可用、恢复后可用；
 确认 registry 不含两个已删除的虚拟输入 global。截图确认中文 Toast 实际显示。
 日志位于 build/logs/feature-device-suite.log，截图位于 build/logs/feature-toast.png。
+
+## Activity 插件扩展（v1 未定稿）
+
+新增 `awl_activity_features_v1.query(serial, key)` / `value(serial, key, status, value)`，
+按对象绑定的根窗口把查询交给当前 Activity。返回值最多 3072 UTF-8 字节。
+核心全局 query 保留 awl:version / awl:toast；未知键若本连接恰有一个 ready 根窗口，
+转发给该 Activity；多个 ready 根窗口返回 unavailable，应用改用显式 root 对象查询；
+无 ready 根窗口返回 unknown_key。插件查询不跨连接查找宿主。
+未知 enable/disable 不再在 daemon 中拒绝，而是转发给所选 Activity，由插件注册表处理。
+未就绪/不存在的根窗口返回 unavailable；已就绪但 Activity 无此键/功能时返回
+unknown_key/unknown_feature。每个 manager 或 features 对象最多一个异步请求，额外请求 busy。
+已提交请求固定当次宿主 Binder，不跟随根窗口更换到新宿主。详见 activity_plugins.md。
+`awl:always-on-services` 是宿主保留的虚拟服务，Activity 的 Surface 成功 attach
+（对客户端 ready）后自动启动，不需要客户端申请；客户端 enable 幂等返回 ok，
+disable 返回 unsupported=3。

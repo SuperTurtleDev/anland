@@ -1,0 +1,17 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="name">Touchpad</string>
+  <string name="control_description">Virtual touchpad</string>
+  <string name="mode">Enable touchpad for nested compositor</string>
+  <string name="hint">Move with one finger; tap for left click; tap with two fingers for right click; scroll with two fingers; hold or double tap to drag. Settings apply when the window next resumes and starts the service.</string>
+  <string name="tap">Tap to click</string>
+  <string name="guard">Scroll tap guard: %d ms</string>
+  <string name="debug">Touchpad debug logging</string>
+  <string name="sensitivity">Pointer sensitivity</string>
+  <string name="reverse">Reverse scrolling</string>
+  <string name="multi">Disable pinch and three-or-more-finger gestures</string>
+  <string name="speed">Scroll speed</string>
+  <string name="scroll_threshold">Scroll threshold</string>
+  <string name="move_threshold">Move threshold</string>
+  <string name="gesture_scale">Gesture scale</string>
+</resources>

@@ -37,6 +37,15 @@ void awl_activity_state(uint64_t id, int ready, int enabled, uint64_t generation
     pthread_rwlock_unlock(&g_srv.rwl);
 }
 
+uint64_t awl_activity_query_root(struct wl_client *client, int *count) {
+    uint64_t id=0;*count=0;
+    pthread_rwlock_rdlock(&g_srv.rwl);pthread_mutex_lock(&lock);
+    struct awl_surface *root;
+    wl_list_for_each(root,&g_srv.surfaces,link)
+        if(root->activity_ready && wl_resource_get_client(root->resource)==client){id=root->id;(*count)++;}
+    pthread_mutex_unlock(&lock);pthread_rwlock_unlock(&g_srv.rwl);return id;
+}
+
 static void close_completion(struct subscription *s) {
     if (s->completion) { wl_event_source_remove(s->completion); s->completion = NULL; }
     if (s->fd >= 0) { close(s->fd); s->fd = -1; }

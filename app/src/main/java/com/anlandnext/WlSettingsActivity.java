@@ -24,6 +24,11 @@ public class WlSettingsActivity extends Activity {
         root.setOrientation(android.widget.LinearLayout.VERTICAL);
         root.setPadding(48, 64, 48, 48);
 
+        android.widget.Button plugins = new android.widget.Button(this);
+        plugins.setText(com.anlandnext.awl.R.string.awl_plugins_title);
+        plugins.setOnClickListener(v -> startActivity(new android.content.Intent(this, com.anlandnext.awl.AwlPluginSettingsActivity.class)));
+        root.addView(plugins);
+
         /* ---- IME display mode ---- */
         TextView imeTip = new TextView(this);
         imeTip.setText(R.string.ime_mode_tip);

@@ -22,6 +22,7 @@
          with it). A live window whose process was merely killed still
          re-attaches from its card (the ActivityRecord stays, nothing finished). -->
     <application>
+        <activity android:name="com.anlandnext.awl.AwlPluginSettingsActivity" android:exported="false" />
         <activity android:name="com.anlandnext.awl.AwlWindowActivity"
             android:exported="false"
             android:launchMode="standard"

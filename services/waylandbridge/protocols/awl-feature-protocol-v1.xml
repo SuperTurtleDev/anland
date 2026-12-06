@@ -20,6 +20,8 @@
     <request name="destroy" type="destructor"/>
     <request name="enable"><arg name="serial" type="uint"/><arg name="id" type="string"/><arg name="args" type="string"/></request>
     <request name="disable"><arg name="serial" type="uint"/><arg name="id" type="string"/><arg name="args" type="string"/></request>
+    <request name="query"><arg name="serial" type="uint"/><arg name="key" type="string"/></request>
     <event name="result"><arg name="serial" type="uint"/><arg name="id" type="string"/><arg name="status" type="uint" enum="awl_feature_protocol_v1.status"/></event>
+    <event name="value"><arg name="serial" type="uint"/><arg name="key" type="string"/><arg name="status" type="uint" enum="awl_feature_protocol_v1.status"/><arg name="value" type="string"/></event>
   </interface>
 </protocol>

@@ -119,7 +119,12 @@ static const struct xdg_toplevel_listener top_listener={.configure=size,.close=c
 static void feature_result(void *data,struct awl_activity_features_v1 *f,uint32_t serial,const char *id,uint32_t status) {
     ((struct client*)data)->toast=(int)status; printf("toast %u\n",status);
 }
-static const struct awl_activity_features_v1_listener feature_listener={feature_result};
+static int plugin_query_status;
+static char plugin_query_text[3073];
+static void plugin_value(void *data,struct awl_activity_features_v1 *f,uint32_t serial,const char *key,uint32_t status,const char *value) {
+    plugin_query_status=status;snprintf(plugin_query_text,sizeof(plugin_query_text),"%s",value);
+}
+static const struct awl_activity_features_v1_listener feature_listener={feature_result,plugin_value};
 static void audio_ready(void *data,struct awl_audio_window_v1 *a){((struct client*)data)->audio_ready=1;}
 static void audio_failed(void *data,struct awl_audio_window_v1 *a,uint32_t status){fprintf(stderr,"audio failed %u\n",status);abort();}
 static void audio_count(void *data,struct awl_audio_window_v1 *a,uint32_t count){assert(count>0);((struct client*)data)->output_count=count;}
@@ -185,8 +190,96 @@ static const struct wl_callback_listener frame_listener={frame};
 static void request_frame(struct client *c) {
     struct wl_callback *cb=wl_surface_frame(c->root);wl_callback_add_listener(cb,&frame_listener,c);wl_surface_commit(c->root);
 }
+/* Standalone dex integration mode: native Android controls, chained hooks,
+ * virtual dependencies and touchpad input are checked at the Wayland endpoint. */
+static int plugin_pointer_moves,plugin_buttons,plugin_touches,plugin_key_down,plugin_key_up;
+static uint32_t plugin_last_key;
+static struct wl_seat *plugin_seat;
+static void pe(void*d,struct wl_pointer*p,uint32_t serial,struct wl_surface*s,wl_fixed_t x,wl_fixed_t y){}
+static void pl(void*d,struct wl_pointer*p,uint32_t serial,struct wl_surface*s){}
+static void pm(void*d,struct wl_pointer*p,uint32_t time,wl_fixed_t x,wl_fixed_t y){plugin_pointer_moves++;}
+static void pb(void*d,struct wl_pointer*p,uint32_t serial,uint32_t time,uint32_t button,uint32_t state){plugin_buttons++;}
+static void pa(void*d,struct wl_pointer*p,uint32_t time,uint32_t axis,wl_fixed_t value){}
+static void pf(void*d,struct wl_pointer*p){}
+static void ps(void*d,struct wl_pointer*p,uint32_t source){}
+static void pst(void*d,struct wl_pointer*p,uint32_t time,uint32_t axis){}
+static void pd(void*d,struct wl_pointer*p,uint32_t axis,int32_t discrete){}
+static const struct wl_pointer_listener plugin_pointer_l={pe,pl,pm,pb,pa,pf,ps,pst,pd};
+static void km(void*d,struct wl_keyboard*k,uint32_t format,int fd,uint32_t size){close(fd);}
+static void ke(void*d,struct wl_keyboard*k,uint32_t serial,struct wl_surface*s,struct wl_array*keys){}
+static void kl(void*d,struct wl_keyboard*k,uint32_t serial,struct wl_surface*s){}
+static void kk(void*d,struct wl_keyboard*k,uint32_t serial,uint32_t time,uint32_t key,uint32_t state){plugin_last_key=key;if(state)plugin_key_down++;else plugin_key_up++;printf("plugin key %u %u\n",key,state);}
+static void kmod(void*d,struct wl_keyboard*k,uint32_t s,uint32_t dep,uint32_t lat,uint32_t lock,uint32_t group){}
+static void kr(void*d,struct wl_keyboard*k,int32_t rate,int32_t delay){}
+static const struct wl_keyboard_listener plugin_keyboard_l={km,ke,kl,kk,kmod,kr};
+static void td(void*d,struct wl_touch*t,uint32_t serial,uint32_t time,struct wl_surface*s,int32_t id,wl_fixed_t x,wl_fixed_t y){plugin_touches++;}
+static void tu(void*d,struct wl_touch*t,uint32_t serial,uint32_t time,int32_t id){}
+static void tm(void*d,struct wl_touch*t,uint32_t time,int32_t id,wl_fixed_t x,wl_fixed_t y){}
+static void tf(void*d,struct wl_touch*t){}
+static void tc(void*d,struct wl_touch*t){}
+static const struct wl_touch_listener plugin_touch_l={td,tu,tm,tf,tc};
+static void plugin_global(void*d,struct wl_registry*r,uint32_t name,const char*interface,uint32_t v){
+    if(!strcmp(interface,"wl_seat")){
+        plugin_seat=wl_registry_bind(r,name,&wl_seat_interface,5);
+        wl_pointer_add_listener(wl_seat_get_pointer(plugin_seat),&plugin_pointer_l,NULL);
+        wl_keyboard_add_listener(wl_seat_get_keyboard(plugin_seat),&plugin_keyboard_l,NULL);
+        wl_touch_add_listener(wl_seat_get_touch(plugin_seat),&plugin_touch_l,NULL);
+    }
+}
+static const struct wl_registry_listener plugin_registry_l={plugin_global,removed};
+static const char *plugin_query(struct client *c,const char *key){
+    plugin_query_status=-1;awl_activity_features_v1_query(c->actions,10,key);
+    uint64_t end=now()+5000;while(plugin_query_status<0&&now()<end)pump(c,25);
+    assert(plugin_query_status==0);return plugin_query_text;
+}
+static void plugin_call(struct client*c,const char *id,int enable,int expected){
+    c->toast=-1;
+    if(enable)awl_activity_features_v1_enable(c->actions,11,id,"{}");
+    else awl_activity_features_v1_disable(c->actions,11,id,"{}");
+    uint64_t end=now()+5000;while(c->toast<0&&now()<end)pump(c,25);assert(c->toast==expected);
+}
+static void probe_stats(struct client*c,const char*key,int *starts,int *stops,int *clicks,int *keys){assert(sscanf(plugin_query(c,key),"%d,%d,%d,%d",starts,stops,clicks,keys)==4);}
+static int plugin_test(void){
+    struct client c;connect_client(&c);
+    struct wl_registry *r=wl_display_get_registry(c.display);wl_registry_add_listener(r,&plugin_registry_l,NULL);assert(wl_display_roundtrip(c.display)>=0&&plugin_seat);
+    create_root(&c);assert(!strcmp(plugin_query(&c,"awl:touchpad:version"),"1.0"));
+    plugin_call(&c,"awl:probe-group",1,0);plugin_call(&c,"awl:probe-group",1,0);
+    int starts,stops,clicks,keys;probe_stats(&c,"awl:probe-first:stats",&starts,&stops,&clicks,&keys);assert(starts==1&&!stops);
+    printf("PLUGIN_CONTROLS_READY %llu\n",(unsigned long long)c.sub.id);
+    uint64_t end=now()+20000;
+    do{probe_stats(&c,"awl:probe-second:stats",&starts,&stops,&clicks,&keys);if(!clicks)pump(&c,50);}while(!clicks&&now()<end);
+    assert(clicks==1&&starts==1&&!plugin_touches);
+    probe_stats(&c,"awl:probe-first:stats",&starts,&stops,&clicks,&keys);assert(!clicks);
+    puts("PLUGIN_KEYS_READY");wait_count(&c,&plugin_key_up,1);assert(plugin_key_down==1&&plugin_last_key==46); // A -> B -> C
+    puts("PLUGIN_CONSUME_READY");
+    end=now()+20000;
+    do{probe_stats(&c,"awl:probe-first:stats",&starts,&stops,&clicks,&keys);if(keys<4)pump(&c,50);}while(keys<4&&now()<end);
+    assert(keys==4&&plugin_key_down==1&&plugin_key_up==1);
+    probe_stats(&c,"awl:probe-second:stats",&starts,&stops,&clicks,&keys);assert(keys==2);
+    plugin_call(&c,"awl:probe-group",0,0);
+    probe_stats(&c,"awl:probe-first:stats",&starts,&stops,&clicks,&keys);assert(stops==1);
+    int touches=plugin_touches;puts("PLUGIN_CONTROLS_REMOVED");wait_count(&c,&plugin_touches,touches+1);
+    plugin_call(&c,"awl:nested-compsitor-services",1,0);plugin_call(&c,"awl:nested-compsitor-services",1,0);
+    int moves=plugin_pointer_moves,buttons=plugin_buttons;touches=plugin_touches;
+    puts("PLUGIN_TOUCHPAD_READY");end=now()+20000;
+    while((plugin_pointer_moves<=moves || plugin_buttons<buttons+2)&&now()<end)pump(&c,50);
+    assert(plugin_pointer_moves>moves&&plugin_buttons==buttons+2&&plugin_touches==touches);
+    plugin_call(&c,"awl:touchpad",0,6); // active dependency cannot be individually disabled
+    plugin_call(&c,"awl:nested-compsitor-services",0,0);
+    puts("PLUGIN_TOUCHPAD_REMOVED");wait_count(&c,&plugin_touches,touches+1);
+    plugin_call(&c,"awl:nested-compsitor-services",1,0);
+    printf("PLUGIN_PAUSE_READY %llu\n",(unsigned long long)c.sub.id);
+    wait_count(&c,&c.sub.left,1);puts("PLUGIN_RESUME_READY");wait_count(&c,&c.sub.ready,2);
+    assert(!strcmp(plugin_query(&c,"awl:touchpad:version"),"1.0"));
+    touches=plugin_touches;puts("PLUGIN_RESUMED_DIRECT");wait_count(&c,&plugin_touches,touches+1);
+    plugin_call(&c,"awl:nested-compsitor-services",1,0);plugin_call(&c,"awl:nested-compsitor-services",0,0);
+    xdg_toplevel_destroy(c.top);assert(wl_display_roundtrip(c.display)>=0);wl_display_disconnect(c.display);
+    puts("PASS dex services, virtual dependency, native Z/passthrough, key chain and touchpad lifecycle");return 0;
+}
+
 int main(int argc,char **argv) {
-    alarm(90);setvbuf(stdout,NULL,_IOLBF,0);
+    alarm(120);setvbuf(stdout,NULL,_IOLBF,0);
+    if(argc>1&&!strcmp(argv[1],"plugins"))return plugin_test();
     struct client c, other;connect_client(&c);connect_client(&other);
     assert(wait_result(&c,request(&c,&c.sub,0,1))==1);
     create_root(&c);uint64_t id=c.sub.id;

@@ -16,3 +16,6 @@ dependencyResolutionManagement {
 // test harness APK).
 rootProject.name = "anland-wayland"
 include ':libawl'
+
+include ':plugin-sdk'
+project(':plugin-sdk').projectDir = file('../plugin-sdk')

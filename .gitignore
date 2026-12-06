@@ -15,3 +15,6 @@ app/testapp/src/main/jniLibs/
 
 # gradle native build intermediates (libawl cmake)
 .cxx/
+
+# Python device test caches
+__pycache__/

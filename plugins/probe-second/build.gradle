@@ -1,0 +1,76 @@
+import groovy.xml.XmlSlurper
+import groovy.json.JsonOutput
+
+plugins { id 'java-library' }
+// This project can be copied out of the host repository. Only the SDK AAR is required.
+def sdkAar = file(providers.gradleProperty('awlPluginSdk').getOrElse('sdk/awl-plugin-sdk-release.aar'))
+def androidHome = providers.environmentVariable('ANDROID_HOME').orElse(providers.environmentVariable('ANDROID_SDK_ROOT'))
+def platformJar = androidHome.map { file("${it}/platforms/android-36/android.jar") }
+def sdkClasses = layout.buildDirectory.file('sdk/classes.jar')
+def generatedStrings = layout.buildDirectory.dir('generated/strings')
+
+tasks.register('extractPluginSdk') {
+    inputs.file(sdkAar); outputs.file(sdkClasses)
+    doLast {
+        if (!sdkAar.isFile()) throw new GradleException('Supply -PawlPluginSdk=/path/to/awl-plugin-sdk-release.aar')
+        copy { from zipTree(sdkAar); include 'classes.jar'; into sdkClasses.get().asFile.parentFile }
+    }
+}
+// Raw dex has no Android resource table. Compile translated string resources into
+// Java constants, chosen using the current Android Configuration locale.
+tasks.register('generatePluginStrings') {
+    inputs.dir('src/main/res'); outputs.dir(generatedStrings)
+    doLast {
+        def base = file('src/main/res/values/strings.xml')
+        def tables = [:]
+        fileTree('src/main/res').matching { include 'values*/strings.xml' }.files.sort().each { xml ->
+            def qualifier = xml.parentFile.name
+            def locale = qualifier == 'values' ? '' : qualifier.substring('values-'.length())
+            def values = [:]
+            new XmlSlurper().parse(xml).string.each { values[it.@name.text()] = it.text() }
+            tables[locale] = values
+        }
+        if (!tables.containsKey('')) tables[''] = [:]
+        tables.each { locale, values ->
+            if (locale && values.keySet() != tables[''].keySet())
+                throw new GradleException("Incomplete translation: ${locale}")
+        }
+        def quote = { value -> JsonOutput.toJson(value) }
+        def code = new StringBuilder('package com.anlandnext.plugin;\nfinal class Strings {\nstatic String get(android.content.Context context,String key) {\nString language=context.getResources().getConfiguration().getLocales().get(0).getLanguage();\n')
+        tables.each { locale, values ->
+            if (locale) {
+                code.append("if (language.equals(${quote(locale)})) { switch(key) {\n")
+                values.each { key,value -> code.append("case ${quote(key)}: return ${quote(value)};\n") }
+                code.append('} }\n')
+            }
+        }
+        code.append('switch(key) {\n')
+        tables[''].each { key,value -> code.append("case ${quote(key)}: return ${quote(value)};\n") }
+        code.append('default: throw new IllegalArgumentException(key);\n}\n}\n}\n')
+        def output = new File(generatedStrings.get().asFile,'com/anlandnext/plugin/Strings.java')
+        output.parentFile.mkdirs(); output.setText(code.toString(),'UTF-8')
+    }
+}
+sourceSets.main.java.srcDirs = ['src', generatedStrings]
+sourceSets.main.resources.srcDirs = []
+dependencies { compileOnly files(platformJar, sdkClasses) }
+tasks.named('compileJava') {
+    dependsOn 'extractPluginSdk', 'generatePluginStrings'
+    options.release = 8
+    options.encoding = 'UTF-8'
+}
+tasks.register('dex') {
+    dependsOn 'jar', 'extractPluginSdk'
+    inputs.file(tasks.named('jar').flatMap { it.archiveFile })
+    inputs.file(sdkClasses)
+    outputs.file(layout.buildDirectory.file("outputs/${project.name}.dex"))
+    doLast {
+        def output = layout.buildDirectory.dir('dex').get().asFile; output.mkdirs()
+        def command = ["${androidHome.get()}/build-tools/36.0.0/d8", '--min-api', '29',
+                       '--lib', platformJar.get().absolutePath, '--classpath', sdkClasses.get().asFile.absolutePath,
+                       '--output', output.absolutePath, tasks.named('jar').get().archiveFile.get().asFile.absolutePath]
+        def process = new ProcessBuilder(command.collect { it.toString() }).inheritIO().start()
+        if (process.waitFor() != 0) throw new GradleException('D8 failed')
+        copy { from new File(output,'classes.dex'); into layout.buildDirectory.dir('outputs'); rename { "${project.name}.dex" } }
+    }
+}

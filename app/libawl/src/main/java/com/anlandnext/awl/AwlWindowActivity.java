@@ -112,6 +112,16 @@ public class AwlWindowActivity extends Activity {
     private SurfaceView sv;
     private int[] svOffset = new int[2];
     private FrameLayout root;
+    private AwlPluginRuntime plugins;
+    private void startPlugins() {
+        if (plugins == null && root != null && id >= 0 && audioResumed)
+            plugins = new AwlPluginRuntime(this, root, sv,
+                    (type,code,x,y,v1,v2,meta) -> AwlClient.input(id,type,code,x,y,v1,v2,meta),
+                    this::dispatchKeyToWindow);
+    }
+    private void stopPlugins() { if (plugins != null) { plugins.close(); plugins = null; } }
+    int pluginAction(String id, String args, boolean enabled) { return plugins == null ? 5 : plugins.apply(id,args,enabled); }
+    String pluginValue(String key) { return plugins == null ? null : plugins.query(key); }
     private EditText hiddenInput;
     private InputMethodManager imm;
     private CtrlBinder ctrl;
@@ -390,6 +400,7 @@ public class AwlWindowActivity extends Activity {
     private void bindWindowId(long newId, String title, Awl.HostCallbacks cbs,
                               boolean fromRegistry) {
         if (newId == id || newId < 0) return;
+        stopPlugins();
         cancelScreenInput();
         endPadStream();
         stopRefreshListener();
@@ -537,6 +548,7 @@ public class AwlWindowActivity extends Activity {
                 }
             }
             @Override public void surfaceDestroyed(SurfaceHolder holder) {
+                stopPlugins();
                 if (attached) AwlClient.pause(id, host);
                 if (ctrl != null) { ctrl.audio.setActive(false); ctrl.camera.setActive(false); ctrl.anw.setActive(false); }
                 attached = false;
@@ -553,6 +565,14 @@ public class AwlWindowActivity extends Activity {
         if (android.os.Build.VERSION.SDK_INT >= 30)
             getWindow().setDecorFitsSystemWindows(false);
 
+        sv.setOnTouchListener((view, event) -> {
+            // Android hit testing reaches this only if no higher control consumed DOWN.
+            MotionEvent windowEvent = MotionEvent.obtain(event);
+            sv.getLocationInWindow(svOffset);
+            windowEvent.offsetLocation(svOffset[0], svOffset[1]);
+            try { return dispatchSurfaceTouch(windowEvent); }
+            finally { windowEvent.recycle(); }
+        });
         root = new FrameLayout(this);
         root.setFitsSystemWindows(false);
         root.addView(sv, new FrameLayout.LayoutParams(
@@ -632,6 +652,7 @@ public class AwlWindowActivity extends Activity {
         lastW = w;
         lastH = h;
         if (!audioResumed) return; // Surface callbacks can precede onResume.
+        startPlugins();
         if (ctrl != null) { ctrl.audio.setActive(true); ctrl.camera.setActive(true); ctrl.anw.setActive(true); }
         int rc = AwlClient.surface(id, w, h, holder.getSurface(), ctrl, host);
         attached = rc == 0;
@@ -642,6 +663,7 @@ public class AwlWindowActivity extends Activity {
             finishAndDropTask();
             return;
         }
+        if (plugins != null) plugins.startAlwaysOn();   /* daemon ready → host-owned auto services */
         syncRefreshListener();
         pushRefreshRate();
         applyTaskIconAsync();   /* the daemon may already hold an icon (re-attach / set before map) */
@@ -755,6 +777,7 @@ public class AwlWindowActivity extends Activity {
         super.onResume();
         boolean wasAttached = attached;
         audioResumed = true;
+        startPlugins();
         if (ctrl != null) { ctrl.audio.setActive(true); ctrl.camera.setActive(true); ctrl.anw.setActive(true); }
         setupFullscreen();   /* the system may reset immersive mode */
         Awl.registerCallback(winEvents);
@@ -777,6 +800,7 @@ public class AwlWindowActivity extends Activity {
 
     @Override
     protected void onPause() {
+        stopPlugins();
         cancelScreenInput();
         audioResumed = false;
         stopRefreshListener();
@@ -801,7 +825,7 @@ public class AwlWindowActivity extends Activity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (id < 0) return;   /* awaiting: nothing to report focus for */
-        if (!hasFocus) { cancelScreenInput(); endPadStream(); }
+        if (!hasFocus) { if (plugins != null) plugins.focusLost(); cancelScreenInput(); endPadStream(); }
         AwlClient.focus(id, hasFocus);   /* focus notifies the wayland client (configure ACTIVATED) */
         if (hasFocus) {
             tryShowIme();        /* C_IME_SHOW may arrive before focus does (input state kept across re-attach) */
@@ -1699,9 +1723,8 @@ public class AwlWindowActivity extends Activity {
      * the default — two-finger = scroll, multi-finger/pinch = touch
      * passthrough, else (single contact / physical mouse) =
      * handleMouseEvent. */
-    @Override
-    public boolean dispatchTouchEvent(MotionEvent ev) {
-        if (id < 0) return super.dispatchTouchEvent(ev);   /* awaiting */
+    private boolean dispatchSurfaceTouch(MotionEvent ev) {
+        if (id < 0) return false;   /* awaiting */
         if (!isMouse(ev) && screenTouch(ev)) return true;
         if (isMouse(ev)) {
             int cls = ev.getClassification();
@@ -1746,7 +1769,7 @@ public class AwlWindowActivity extends Activity {
                 AwlClient.input(id, TOUCH_CANCEL, ev.getPointerId(i), 0, 0, 0, 0, 0);
             return true;
         default:
-            return super.dispatchTouchEvent(ev);
+            return false;
         }
     }
 
@@ -1854,6 +1877,9 @@ public class AwlWindowActivity extends Activity {
      *  one more tap, so held-key auto-repeat still works. */
     @Override
     public boolean dispatchKeyEvent(KeyEvent ev) {
+        return plugins != null ? plugins.dispatchKey(ev) : dispatchKeyToWindow(ev);
+    }
+    private boolean dispatchKeyToWindow(KeyEvent ev) {
         if (id < 0) return super.dispatchKeyEvent(ev);   /* awaiting */
         int kc = ev.getKeyCode();
         if (kc == KeyEvent.KEYCODE_VOLUME_UP || kc == KeyEvent.KEYCODE_VOLUME_DOWN
@@ -1906,6 +1932,7 @@ public class AwlWindowActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        stopPlugins();
         stopRefreshListener();
         getSharedPreferences("awl",MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(keyboardSettings);
         if (ctrl != null) { ctrl.audio.setActive(false); ctrl.camera.ownerGone(); ctrl.anw.close(); }

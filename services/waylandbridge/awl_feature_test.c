@@ -92,7 +92,7 @@ int main(int argc,char **argv) {
     awl_activity_features_v1_add_listener(features,&feature_listener,NULL);
     assert(call(features,"awl:toast","{\"text\":\"not mapped\"}",1)==5);
     assert(call(features,"awl:toast","{}",0)==3);
-    assert(call(features,"awl:missing","{}",1)==2);
+    assert(call(features,"awl:missing","{}",1)==5);
     wl_surface_commit(root);uint64_t deadline=now()+5000;while(!configured && now()<deadline)pump(50);assert(configured);
     int fd=memfd_create("feature-root",MFD_CLOEXEC);assert(fd>=0 && !ftruncate(fd,320*240*4));
     uint32_t *pixels=mmap(NULL,320*240*4,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);assert(pixels!=MAP_FAILED);

@@ -1,0 +1,17 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="name">触摸板</string>
+  <string name="control_description">虚拟触摸板</string>
+  <string name="mode">为嵌套合成器启用触摸板</string>
+  <string name="hint">单指移动，轻触左键，双指轻触右键，双指滚动，长按或双击拖动。设置在窗口下次恢复并启动服务时生效。</string>
+  <string name="tap">轻触点击</string>
+  <string name="guard">滚动后点击保护：%d 毫秒</string>
+  <string name="debug">触摸板调试日志</string>
+  <string name="sensitivity">鼠标灵敏度</string>
+  <string name="reverse">反向滚动</string>
+  <string name="multi">禁用缩放及三指以上手势</string>
+  <string name="speed">滚动速度</string>
+  <string name="scroll_threshold">滚动阈值</string>
+  <string name="move_threshold">移动阈值</string>
+  <string name="gesture_scale">手势缩放</string>
+</resources>
