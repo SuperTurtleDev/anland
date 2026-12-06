@@ -8,6 +8,7 @@
 #include <android/hardware_buffer.h>
 #include <dlfcn.h>
 #include <sys/eventfd.h>
+#include <poll.h>
 #include <unistd.h>
 #include <cerrno>
 #include <atomic>
@@ -176,6 +177,18 @@ struct Worker {
             ANativeWindowBuffer *b=nullptr;int acquire=-1;
             int status=api.dequeue(window,&b,&acquire);
             if(status){if(acquire>=0)close(acquire);r.status=status==-ETIMEDOUT||status==-EAGAIN?3:5;return;}
+            // The Android/BQ side owns the dequeue fence and waits for it before
+            // handing the buffer to the producer, exactly like the legacy
+            // consumer's poll() in native_consumer.c. The client only receives a
+            // ready buffer; KWin must not add a second acquire wait.
+            if(acquire>=0) {
+                struct pollfd pfd{acquire,POLLIN,0};
+                int n;
+                do { n=poll(&pfd,1,3000); } while(n<0 && errno==EINTR);
+                if(n<=0) { api.cancel(window,b,acquire); r.status=5; return; }
+                close(acquire);
+                acquire=-1;
+            }
             if(b->format!=selected_hal){api.cancel(window,b,acquire);r.status=4;return;}
             auto found=indices.find(b);
             uint32_t index;

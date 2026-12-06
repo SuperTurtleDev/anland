@@ -147,6 +147,11 @@ Wayland 的 fd 参数不能用 -1 代表“无 fence”，因此分别提供有 
 - 无 fence 的 queue/cancel 只用于所有相关访问已经完成的情况，不能把无 fence 当作跳过同步。
 - Wayland 发送 fd 后 app 仍需关闭自己的本地 fd 副本；服务端关闭或转交自己的收到副本，错误路径也必须处理。
 
+宿主当前实现按 legacy consumer 的分工：daemon 的 ANW producer worker 在 dequeue 后先等待
+acquire fence，再发送 `popped`（不带 fence）；KWin 只创建并 `queue_fenced` 提交 render
+fence，不在客户端重复等待。`popped_fenced` 保留给自行等待 acquire fence 的客户端实现；
+收到带 fence 的 popped 时仍须按上面的规则处理。
+
 queue/cancel 请求发出后 app 不得继续访问该 lease 的存储；done 不会把写入权退给 app。
 出错后结束交换链；不得因 queue 失败猜测已经安全，从而无 fence 重复归还。
 重复归还、归还其他 ANW 的 buffer、无 pop 就 queue、closed 后再 queue 都是协议错误。
