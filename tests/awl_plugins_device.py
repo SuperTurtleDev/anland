@@ -32,6 +32,21 @@ def touch_until(proc, path, marker, *args):
     raise AssertionError(f'{marker} missing after repeated input {args}: {path.read_text()}')
 
 
+def inject(*args):
+    root('input ' + ' '.join(args), stdout=subprocess.DEVNULL)
+
+
+def mouse_scroll():
+    """A wheel notch: a generic motion event."""
+    inject('mouse', 'scroll', '600', '900', '--axis', 'VSCROLL,1')
+
+
+def mouse_contact():
+    """A pressed pointer: Android delivers it through the touch channel."""
+    for action in ('DOWN', 'UP'):
+        inject('mouse', 'motionevent', action, '600', '900')
+
+
 path = logs / 'plugins-device.log'
 command = ('XDG_RUNTIME_DIR=/data/local/tmp/awl WAYLAND_DISPLAY=wayland-0 '
            '/data/local/tmp/awlactivitytest plugins')
@@ -44,9 +59,22 @@ with path.open('w') as output:
         # Inside both buttons and a non-consuming control above them. Coordinates
         # are physical pixels; the host Activity is fullscreen on the test device.
         touch_until(proc, path, 'PLUGIN_KEYS_READY', 'tap', '130', '210')
-        root('input keyevent KEYCODE_A', stdout=subprocess.DEVNULL)
+        # The host forwards DPAD_LEFT's scan code; PAGE_UP is consumed by the first hook.
+        # ENTER, SPACE and TAB cannot be used: the input method bound to the window takes some of theirs first.
+        root('input keyevent KEYCODE_DPAD_LEFT', stdout=subprocess.DEVNULL)
         wait_text(proc, path, 'PLUGIN_CONSUME_READY')
-        root('input keyevent KEYCODE_X', stdout=subprocess.DEVNULL)
+        root('input keyevent KEYCODE_PAGE_UP', stdout=subprocess.DEVNULL)
+        # Touch, generic motion and a pressed pointer (touch channel): each passes, then is consumed.
+        wait_text(proc, path, 'PLUGIN_TOUCH_HOOKED')
+        touch_until(proc, path, 'PLUGIN_TOUCH_CONSUMED', 'tap', '130', '210')
+        wait_text(proc, path, 'PLUGIN_MOTION_PASS_READY')
+        mouse_scroll()
+        wait_text(proc, path, 'PLUGIN_MOTION_CONSUME_READY')
+        mouse_scroll()
+        wait_text(proc, path, 'PLUGIN_MOUSE_PASS_READY')
+        mouse_contact()
+        wait_text(proc, path, 'PLUGIN_MOUSE_CONSUME_READY')
+        mouse_contact()
         wait_text(proc, path, 'PLUGIN_CONTROLS_REMOVED')
         touch_until(proc, path, 'PLUGIN_TOUCHPAD_READY', 'tap', '130', '210')
         root('input swipe 450 800 750 950 400', stdout=subprocess.DEVNULL)

@@ -21,6 +21,7 @@ tasks.register('extractPluginSdk') {
 tasks.register('generatePluginStrings') {
     inputs.dir('src/main/res'); outputs.dir(generatedStrings)
     doLast {
+        generatedStrings.get().asFile.deleteDir() // a renamed entry must not leave its old generated class in the dex
         def base = file('src/main/res/values/strings.xml')
         def tables = [:]
         fileTree('src/main/res').matching { include 'values*/strings.xml' }.files.sort().each { xml ->
@@ -36,7 +37,9 @@ tasks.register('generatePluginStrings') {
                 throw new GradleException("Incomplete translation: ${locale}")
         }
         def quote = { value -> JsonOutput.toJson(value) }
-        def code = new StringBuilder('package com.anlandnext.plugin;\nfinal class Strings {\nstatic String get(android.content.Context context,String key) {\nString language=context.getResources().getConfiguration().getLocales().get(0).getLanguage();\n')
+        // All plugins share one class loader: the generated class lives in the entry's own package
+        def pkg = new XmlSlurper().parse(file('src/main/AnlandPluginManifest.xml')).@entry.text().replaceAll(/\.[^.]*$/, '')
+        def code = new StringBuilder('package ' + pkg + ';\nfinal class Strings {\nstatic String get(android.content.Context context,String key) {\nString language=context.getResources().getConfiguration().getLocales().get(0).getLanguage();\n')
         tables.each { locale, values ->
             if (locale) {
                 code.append("if (language.equals(${quote(locale)})) { switch(key) {\n")
@@ -47,7 +50,7 @@ tasks.register('generatePluginStrings') {
         code.append('switch(key) {\n')
         tables[''].each { key,value -> code.append("case ${quote(key)}: return ${quote(value)};\n") }
         code.append('default: throw new IllegalArgumentException(key);\n}\n}\n}\n')
-        def output = new File(generatedStrings.get().asFile,'com/anlandnext/plugin/Strings.java')
+        def output = new File(generatedStrings.get().asFile, pkg.replace('.', '/') + '/Strings.java')
         output.parentFile.mkdirs(); output.setText(code.toString(),'UTF-8')
     }
 }

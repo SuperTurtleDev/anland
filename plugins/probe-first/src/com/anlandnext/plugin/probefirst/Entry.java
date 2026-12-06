@@ -1,4 +1,4 @@
-package com.anlandnext.plugin;
+package com.anlandnext.plugin.probefirst;
 import android.os.ParcelFileDescriptor;
 import android.view.KeyEvent;
 import android.view.View;
@@ -7,7 +7,7 @@ import android.widget.FrameLayout;
 import com.anlandnext.awl.plugin.AwlPlugin;
 import com.anlandnext.awl.plugin.Status;
 import java.io.File;
-/** Test-only dex for native control routing, chained keyboard filters, key routing, service sets, service fds and the plugin API. */
+/** Test-only dex for native control routing, input hooks, key routing, service sets, service fds and the plugin API. */
 public final class Entry implements AwlPlugin {
     int starts,stops,clicks,keys;
     boolean running;
@@ -58,13 +58,10 @@ public final class Entry implements AwlPlugin {
             // A higher non-consuming control must allow the lower button to handle touches.
             View transparent=new View(host.activity());transparent.setZ(20);transparent.setOnTouchListener((v,e)->false);
             FrameLayout.LayoutParams tp=new FrameLayout.LayoutParams(40,40);tp.leftMargin=120;tp.topMargin=200;host.view(transparent,tp);
-            host.keyboard(event->{
-                keys++;
-                if(event.getKeyCode()==KeyEvent.KEYCODE_X)return null;
-                if(event.getKeyCode()!=KeyEvent.KEYCODE_A)return event;
-                // The host forwards an event's scan code: 48 is evdev KEY_B.
-                return new KeyEvent(event.getDownTime(),event.getEventTime(),event.getAction(),KeyEvent.KEYCODE_B,
-                    event.getRepeatCount(),event.getMetaState(),event.getDeviceId(),48,event.getFlags(),event.getSource());
+            // Registered before probe-second's hook: a consumed key never reaches it or Wayland.
+            // PAGE_UP rather than ENTER, SPACE or TAB: the input method bound to the window takes some of theirs first.
+            host.input(new InputHook(){
+                public boolean dispatchKeyEvent(KeyEvent event){keys++;return event.getKeyCode()==KeyEvent.KEYCODE_PAGE_UP;}
             });
         }
         public void stop(){running=false;stops++;} // Host must remove controls/hooks even without explicit handles.
