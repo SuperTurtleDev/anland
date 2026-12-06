@@ -13,10 +13,13 @@ import android.widget.FrameLayout;
 import com.anlandnext.awl.plugin.AwlPlugin;
 import com.anlandnext.awl.plugin.Status;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.IntSupplier;
 
 /** One root/ready period; no state is shared between Activity instances. */
 final class AwlPluginRuntime {
@@ -26,6 +29,8 @@ final class AwlPluginRuntime {
     private final View surface;
     private final Input input;
     private final Function<KeyEvent,Boolean> sendKey;
+    private final Consumer<int[]> hostInsets; // lays the Surface out from the totals of every session
+    private final IntSupplier zoom;
     private final AwlPlugins.Registry registry;
     private final List<Scope> scopes=new ArrayList<>();
     private final List<Hook> hooks=new ArrayList<>();
@@ -35,9 +40,18 @@ final class AwlPluginRuntime {
         final Scope owner; final AwlPlugin.InputHook callback;
         Hook(Scope owner,AwlPlugin.InputHook callback){this.owner=owner;this.callback=callback;}
     }
-    AwlPluginRuntime(Activity activity,FrameLayout root,View surface,Input input,Function<KeyEvent,Boolean> sendKey){
+    AwlPluginRuntime(Activity activity,FrameLayout root,View surface,Input input,Function<KeyEvent,Boolean> sendKey,
+                     Consumer<int[]> hostInsets,IntSupplier zoom){
         this.activity=activity;this.root=root;this.surface=surface;this.input=input;this.sendKey=sendKey;
+        this.hostInsets=hostInsets;this.zoom=zoom;
         registry=AwlPlugins.registry(activity,(plugin,service)->{Scope scope=new Scope(plugin,service);scopes.add(scope);return scope;});
+    }
+    /** Sums what every session reserves per side, hands the totals to the host and returns them. */
+    private int[] applyInsets(){
+        int[] total=new int[4];
+        for(Scope scope:scopes)for(int side=0;side<4;side++)total[side]+=scope.reserved[side];
+        hostInsets.accept(total.clone());
+        return total;
     }
     /** Surface attached (daemon ready): start host-owned always-on services without a client request. */
     void startAlwaysOn(){
@@ -97,6 +111,7 @@ final class AwlPluginRuntime {
         private final List<AwlPlugin.Handle> handles=new ArrayList<>();
         private final Set<Integer> buttons=new LinkedHashSet<>(),contacts=new LinkedHashSet<>(),pressedKeys=new LinkedHashSet<>();
         private boolean gone,entered,scrolling;
+        private final int[] reserved={0,0,0,0}; // this session's insets: left, top, right, bottom
         private float x,y;
         Scope(String plugin,String service){this.plugin=plugin;this.service=service;}
         private void check(){ui();if(gone||closed)throw new IllegalStateException("Plugin session ended");}
@@ -114,6 +129,12 @@ final class AwlPluginRuntime {
             Hook hook=new Hook(this,callback);hooks.add(hook);
             return track(()->hooks.remove(hook));
         }
+        public int[] insets(int left,int top,int right,int bottom){
+            check();if(left<0||top<0||right<0||bottom<0)throw new IllegalArgumentException("Negative inset");
+            reserved[0]=left;reserved[1]=top;reserved[2]=right;reserved[3]=bottom;
+            return applyInsets();
+        }
+        public int zoom(){check();return zoom.getAsInt();}
         private AwlPlugin.Handle track(Runnable cleanup){
             AwlPlugin.Handle handle=new AwlPlugin.Handle(){boolean done;public void close(){ui();if(!done){done=true;cleanup.run();handles.remove(this);}}};
             handles.add(handle);return handle;
@@ -154,6 +175,7 @@ final class AwlPluginRuntime {
             ui();if(gone)return;
             for(AwlPlugin.Handle handle:new ArrayList<>(handles))try{handle.close();}catch(RuntimeException e){Log.e("AwlPlugins","Remove control "+service,e);}
             releaseInput();gone=true;scopes.remove(this);
+            if((reserved[0]|reserved[1]|reserved[2]|reserved[3])!=0){Arrays.fill(reserved,0);applyInsets();}
         }
     }
 }

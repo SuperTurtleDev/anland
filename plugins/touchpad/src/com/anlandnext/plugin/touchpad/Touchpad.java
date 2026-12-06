@@ -1,5 +1,5 @@
 // Gesture recognizer adapted from anland_v5 legacy; see plugins/touchpad/README.md.
-package com.anlandnext.plugin;
+package com.anlandnext.plugin.touchpad;
 
 import android.content.Context;
 import android.graphics.Matrix;

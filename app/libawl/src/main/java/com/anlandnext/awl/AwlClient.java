@@ -181,6 +181,26 @@ final class AwlClient {
         }
     }
 
+    /** A daemon config such as "zoom"; -1 when the daemon is unavailable or the key is unknown. */
+    static int config(String key) {
+        IBinder b = get();
+        if (b == null) return -1;
+        Parcel d = Parcel.obtain();
+        Parcel r = Parcel.obtain();
+        try {
+            d.writeInterfaceToken(DESCRIPTOR);
+            d.writeString(key);
+            b.transact(12, d, r, 0);   /* AWL_T_CFG_GET: key → val */
+            return r.dataSize() >= 4 ? r.readInt() : -1;
+        } catch (Exception e) {
+            s = null;
+            return -1;
+        } finally {
+            d.recycle();
+            r.recycle();
+        }
+    }
+
     /* Input event passthrough (ONEWAY hot path; field order matches daemon
      * AWL_T_INPUT: id:i64 type:i32 code:i32 x,y,v1,v2:f meta:i32 flags:i32) */
     static void input(long id, int type, int code,

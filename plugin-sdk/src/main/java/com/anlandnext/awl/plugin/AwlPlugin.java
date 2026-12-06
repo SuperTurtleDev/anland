@@ -8,9 +8,9 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.widget.FrameLayout;
 
-/** API 2 for trusted, Activity-local .awlplug packages. All calls run on the UI thread. */
+/** API 3 for trusted, Activity-local .awlplug packages sharing one class loader. All calls run on the UI thread. */
 public interface AwlPlugin {
-    int API_VERSION = 2;
+    int API_VERSION = 3;
     String id();
     String title(Context context);
     default int apiVersion() { return API_VERSION; }
@@ -59,6 +59,10 @@ public interface AwlPlugin {
         /** Ordinary Android child: native bounds, Z order, hit testing and touch dispatch. */
         Handle view(View view, FrameLayout.LayoutParams layout);
         Handle input(InputHook hook);
+        /** Reserves blank strips (pixels) around the Wayland content; returns the totals of every service per side {left, top, right, bottom}, this one last. */
+        int[] insets(int left, int top, int right, int bottom);
+        /** Display zoom in percent (100 = 1:1): Wayland logical size = pixels * 100 / zoom; 100 when the daemon is unreachable. */
+        int zoom();
         void pointerMotion(float x, float y, float dx, float dy);
         void pointerButton(int evdevButton, boolean pressed);
         void scroll(float vertical, float horizontal); // zero/zero ends finger scroll
