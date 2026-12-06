@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Bundle;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.Menu;
@@ -148,6 +149,9 @@ public final class AwlPluginSettingsActivity extends Activity {
             String id=AwlPlugins.install(this,in);showCatalog();Toast.makeText(this,getString(R.string.awl_plugins_imported,id),Toast.LENGTH_SHORT).show();
         }catch(Exception | LinkageError e){error(e);}
     }
-    private void error(Throwable e){new AlertDialog.Builder(this).setTitle(R.string.awl_plugins_error).setMessage(e.toString()).setPositiveButton(android.R.string.ok,null).show();}
+    private void error(Throwable e){
+        Log.e("AwlPlugins","Plugin import",e);
+        new AlertDialog.Builder(this).setTitle(R.string.awl_plugins_error).setMessage(e.toString()).setPositiveButton(android.R.string.ok,null).show();
+    }
     @Override public void onBackPressed(){if(page)showCatalog();else super.onBackPressed();}
 }

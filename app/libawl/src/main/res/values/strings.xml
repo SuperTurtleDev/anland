@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
   <string name="awl_plugins_title">Activity plugins</string>
-  <string name="awl_plugins_import">Import .dex</string>
+  <string name="awl_plugins_import">Import .awlplug</string>
   <string name="awl_plugins_hint">Tap a plugin to open its settings. Long-press for disable and delete. Installation and removal take effect when a window next resumes.</string>
   <string name="awl_plugins_empty">No plugins installed</string>
   <string name="awl_plugins_imported">Imported %1$s</string>

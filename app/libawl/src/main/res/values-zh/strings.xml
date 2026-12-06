@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
   <string name="awl_plugins_title">Activity 插件</string>
-  <string name="awl_plugins_import">导入 .dex</string>
+  <string name="awl_plugins_import">导入 .awlplug</string>
   <string name="awl_plugins_hint">点击插件进入设置，长按可禁用或删除。安装、移除和禁用均在窗口下次恢复时生效。</string>
   <string name="awl_plugins_empty">尚未安装插件</string>
   <string name="awl_plugins_imported">已导入 %1$s</string>

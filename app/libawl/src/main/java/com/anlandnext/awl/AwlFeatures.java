@@ -12,7 +12,7 @@ import java.util.function.BooleanSupplier;
 import org.json.JSONObject;
 import org.json.JSONTokener;
 
-/** Fixed host actions plus Activity-local dex registrations. */
+/** Fixed host actions plus Activity-local plugin registrations. */
 final class AwlFeatures {
     private static final class Reply {
         final int status; final String value; final int fd;

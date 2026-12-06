@@ -3,14 +3,14 @@ package com.anlandnext.awl;
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Build;
 import android.util.Log;
 import android.view.View;
 import com.anlandnext.awl.plugin.AwlPlugin;
+import com.anlandnext.awl.plugin.PluginPackage;
 import com.anlandnext.awl.plugin.ServiceGraph;
 import dalvik.system.DexClassLoader;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -21,13 +21,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Supplier;
 import org.json.JSONObject;
 
-/** App-local dex catalog. No plugin names or graph are sent to the daemon. */
+/** App-local .awlplug catalog. No plugin names or graph are sent to the daemon. */
 public final class AwlPlugins {
     private static final String TAG="AwlPlugins";
-    private static final int MAX_DEX=16*1024*1024;
     private static final String STATE="awl.plugins",DISABLED="disabled";
     /** Host-owned virtual service enabled automatically at every Activity ready. */
     public static final String ALWAYS_ON="awl:always-on-services";
@@ -44,7 +44,7 @@ public final class AwlPlugins {
         }
         public View create(Activity activity){return factory.create(activity,preferences);}
     }
-    /** One installed dex; disabled plugins are listed but not registered. */
+    /** One installed plugin; disabled plugins are listed but not registered. */
     public static final class Entry {
         public final String id,title;
         public final boolean disabled;
@@ -141,28 +141,44 @@ public final class AwlPlugins {
         boolean changed=enabled?disabled.remove(id):disabled.add(id);
         if(changed)prefs.edit().putStringSet(DISABLED,disabled).apply();
     }
+    private static boolean validId(String id){
+        return id!=null && id.matches("[A-Za-z0-9_.-]{1,80}") && !id.startsWith(".");
+    }
     private static void checkId(String id){
-        if(id==null || !id.matches("[A-Za-z0-9_.-]{1,80}"))throw new IllegalArgumentException("Invalid plugin ID");
+        if(!validId(id))throw new IllegalArgumentException("Invalid plugin ID");
     }
     private static File directory(Context context){File dir=new File(context.getFilesDir(),"awl-plugins");if(!dir.exists()&&!dir.mkdirs())throw new IllegalStateException("Cannot create plugin directory");return dir;}
-    private static Installed load(Context context,File file) throws Exception {
-        DexClassLoader loader=new DexClassLoader(file.getAbsolutePath(),context.getCodeCacheDir().getAbsolutePath(),null,AwlPlugin.class.getClassLoader());
+    /** Real plugin directory, not a DexClassLoader oat/artifact or staging directory. */
+    private static boolean pluginDirectory(File dir){
+        return dir.isDirectory() && !dir.getName().startsWith(".") &&
+            (new File(dir,PluginPackage.MANIFEST).isFile() || new File(dir,PluginPackage.CLASSES).isFile());
+    }
+    private static Installed load(Context context,File dir) throws Exception {
+        PluginPackage.Manifest manifest=PluginPackage.readManifest(new File(dir,PluginPackage.MANIFEST));
+        File nativeDir=PluginPackage.nativeDir(dir,Build.SUPPORTED_ABIS,manifest);
+        DexClassLoader loader=new DexClassLoader(new File(dir,PluginPackage.CLASSES).getAbsolutePath(),
+            context.getCodeCacheDir().getAbsolutePath(),nativeDir==null?null:nativeDir.getAbsolutePath(),
+            AwlPlugin.class.getClassLoader());
         Class<?> entry=loader.loadClass("com.anlandnext.plugin.Entry");
-        if(entry.getClassLoader()!=loader)throw new IllegalArgumentException("Plugin entry must be in its dex");
+        if(entry.getClassLoader()!=loader)throw new IllegalArgumentException("Plugin entry must be in its package");
         AwlPlugin plugin=(AwlPlugin)entry.getDeclaredConstructor().newInstance();
         if(plugin.apiVersion()!=AwlPlugin.API_VERSION)throw new IllegalArgumentException("Unsupported plugin API");
         String id=plugin.id(),title=plugin.title(context);
-        if(id==null || !id.matches("[A-Za-z0-9_.-]{1,80}") || title==null)
-            throw new IllegalArgumentException("Invalid plugin identity");
-        return new Installed(file,plugin,title);
+        if(!validId(id) || title==null)throw new IllegalArgumentException("Invalid plugin identity");
+        return new Installed(dir,plugin,title);
     }
     static Registry registry(Context context,Sessions sessions){
         Registry registry=new Registry();registry.graph.virtual(ALWAYS_ON);
         Set<String> disabled=disabledIds(context);
-        File[] files=directory(context).listFiles((dir,name)->name.endsWith(".dex"));
+        File[] files=directory(context).listFiles();
         if(files!=null){Arrays.sort(files);for(File file:files)try{
+            if(!file.isDirectory()){
+                if(file.getName().endsWith(".dex"))registry.catalog.errors.add(file.getName()+": legacy .dex ignored; import .awlplug");
+                continue;
+            }
+            if(!pluginDirectory(file))continue;
             Installed installed=load(context,file);String id=installed.plugin.id();
-            if(!file.getName().equals(id+".dex"))throw new IllegalArgumentException("Plugin ID/file mismatch");
+            if(!file.getName().equals(id))throw new IllegalArgumentException("Plugin ID/directory mismatch");
             if(disabled.contains(id)){
                 registry.catalog.entries.add(new Entry(id,installed.title,true,Collections.emptyList()));
             }else{
@@ -175,35 +191,43 @@ public final class AwlPlugins {
         registry.graph.freeze();return registry;
     }
     public static Catalog catalog(Context context){return registry(context,null).catalog;}
-    /** Copies and validates before atomically replacing the installed dex. Caller owns input. */
+    /** Extracts and validates an .awlplug archive before replacing the plugin directory. */
     public static String install(Context context,InputStream input) throws Exception {
-        File tmp=File.createTempFile("import-",".tmp",directory(context));
+        File staging=new File(directory(context),".staging-"+UUID.randomUUID());
         try {
-            try(FileOutputStream out=new FileOutputStream(tmp)){
-                if(!tmp.setReadOnly())throw new IllegalStateException("Cannot make dex read-only");
-                byte[] buffer=new byte[8192];int total=0,n;
-                while((n=input.read(buffer))!=-1){total+=n;if(total>MAX_DEX)throw new IllegalArgumentException("Dex exceeds 16 MiB");out.write(buffer,0,n);}
-                out.getFD().sync();
-            }
-            try(FileInputStream in=new FileInputStream(tmp)){
-                byte[] header=new byte[8];if(in.read(header)!=8 || header[0]!='d' || header[1]!='e' || header[2]!='x' || header[3]!='\n' || header[7]!=0)
-                    throw new IllegalArgumentException("Expected a raw .dex file");
-            }
-            Installed candidate=load(context,tmp);
+            PluginPackage.extract(input,staging,Build.SUPPORTED_ABIS);
+            Installed candidate=load(context,staging);
+            String id=candidate.plugin.id();
             Registry check=new Registry();
-            File[] files=directory(context).listFiles((dir,name)->name.endsWith(".dex")&&!name.equals(candidate.plugin.id()+".dex"));
-            if(files!=null){Arrays.sort(files);for(File f:files)check.add(context,load(context,f),null);}
+            File[] files=directory(context).listFiles();
+            if(files!=null){Arrays.sort(files);for(File file:files){
+                if(!pluginDirectory(file)||file.getName().equals(id))continue;
+                check.add(context,load(context,file),null);
+            }}
             check.add(context,candidate,null);check.graph.freeze();
-            File target=new File(directory(context),candidate.plugin.id()+".dex");
-            android.system.Os.rename(tmp.getAbsolutePath(),target.getAbsolutePath());
-            return candidate.plugin.id();
-        } finally {tmp.delete();}
+            replace(staging,new File(directory(context),id));
+            return id;
+        } finally {PluginPackage.deleteTree(staging);}
     }
-    /** Deletes the dex and clears the plugin's persisted disabled state. */
+    /** Moves the new directory in place, keeping the old one until the rename succeeds. */
+    private static void replace(File staging,File target) throws Exception {
+        File old=null;
+        if(target.exists()){
+            old=new File(target.getParentFile(),"."+target.getName()+".old");
+            if(!PluginPackage.deleteTree(old)||!target.renameTo(old))
+                throw new IllegalStateException("Cannot replace installed plugin");
+        }
+        if(!staging.renameTo(target)){
+            if(old!=null)old.renameTo(target);
+            throw new IllegalStateException("Cannot install plugin");
+        }
+        if(old!=null)PluginPackage.deleteTree(old);
+    }
+    /** Deletes the plugin directory and clears its persisted disabled state. */
     public static void remove(Context context,String id){
         checkId(id);
-        File file=new File(directory(context),id+".dex");
-        if(file.exists()&&!file.delete())throw new IllegalStateException("Cannot remove plugin");
+        File dir=new File(directory(context),id);
+        if(dir.exists()&&!PluginPackage.deleteTree(dir))throw new IllegalStateException("Cannot remove plugin");
         setEnabled(context,id,true);
     }
     static boolean validValue(String value){return value!=null && value.indexOf('\0')<0 && value.getBytes(StandardCharsets.UTF_8).length<=3072;}

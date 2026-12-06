@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Requires the three standalone dex files imported and touchpad mode enabled.
+"""Requires the three standalone .awlplug packages imported and touchpad mode enabled.
 
 Build touchpad, probe-first and probe-second independently with their Gradle
 Wrappers and -PawlPluginSdk=...aar. Install the host APK/daemon first.
@@ -45,7 +45,7 @@ with path.open('w') as output:
         wait_text(proc, path, 'PLUGIN_RESUMED_DIRECT')
         root('input tap 600 900', stdout=subprocess.DEVNULL)
         assert proc.wait(timeout=25) == 0, path.read_text()
-        assert 'PASS dex' in path.read_text(), path.read_text()
+        assert 'PASS plugin packages' in path.read_text(), path.read_text()
         print(path.read_text())
     finally:
         if proc.poll() is None:

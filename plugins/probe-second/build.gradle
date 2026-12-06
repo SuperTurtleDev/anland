@@ -16,7 +16,7 @@ tasks.register('extractPluginSdk') {
         copy { from zipTree(sdkAar); include 'classes.jar'; into sdkClasses.get().asFile.parentFile }
     }
 }
-// Raw dex has no Android resource table. Compile translated string resources into
+// The dex has no Android resource table. Compile translated string resources into
 // Java constants, chosen using the current Android Configuration locale.
 tasks.register('generatePluginStrings') {
     inputs.dir('src/main/res'); outputs.dir(generatedStrings)
@@ -63,7 +63,7 @@ tasks.register('dex') {
     dependsOn 'jar', 'extractPluginSdk'
     inputs.file(tasks.named('jar').flatMap { it.archiveFile })
     inputs.file(sdkClasses)
-    outputs.file(layout.buildDirectory.file("outputs/${project.name}.dex"))
+    outputs.file(layout.buildDirectory.file('dex/classes.dex'))
     doLast {
         def output = layout.buildDirectory.dir('dex').get().asFile; output.mkdirs()
         def command = ["${androidHome.get()}/build-tools/36.0.0/d8", '--min-api', '29',
@@ -71,6 +71,22 @@ tasks.register('dex') {
                        '--output', output.absolutePath, tasks.named('jar').get().archiveFile.get().asFile.absolutePath]
         def process = new ProcessBuilder(command.collect { it.toString() }).inheritIO().start()
         if (process.waitFor() != 0) throw new GradleException('D8 failed')
-        copy { from new File(output,'classes.dex'); into layout.buildDirectory.dir('outputs'); rename { "${project.name}.dex" } }
+        if (!new File(output,'classes.dex').isFile()) throw new GradleException('D8 produced no classes.dex')
+    }
+}
+// .awlplug = renamed ZIP: classes.dex, AnlandPluginManifest.xml, optional lib/<abi>/*.so
+tasks.register('awlplug', Zip) {
+    dependsOn 'dex'
+    archiveFileName = "${project.name}.awlplug"
+    destinationDirectory = layout.buildDirectory.dir('outputs')
+    from(layout.buildDirectory.dir('dex')) { include 'classes.dex' }
+    from('src/main') { include 'AnlandPluginManifest.xml' }
+    def jniLibs = file('src/main/jniLibs')
+    if (jniLibs.isDirectory()) from(jniLibs) { into 'lib' }
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+    doFirst {
+        if (!file('src/main/AnlandPluginManifest.xml').isFile())
+            throw new GradleException('Missing src/main/AnlandPluginManifest.xml')
     }
 }

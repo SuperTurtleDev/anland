@@ -9,7 +9,7 @@ import android.widget.FrameLayout;
 import java.util.function.Supplier;
 import org.json.JSONObject;
 
-/** API 1 for trusted, Activity-local dex plugins. All calls run on the UI thread. */
+/** API 1 for trusted, Activity-local .awlplug packages. All calls run on the UI thread. */
 public interface AwlPlugin {
     int API_VERSION = 1;
     String id();

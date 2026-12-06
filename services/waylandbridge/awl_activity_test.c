@@ -299,7 +299,7 @@ static int plugin_test(void){
     touches=plugin_touches;puts("PLUGIN_RESUMED_DIRECT");wait_count(&c,&plugin_touches,touches+1);
     plugin_call(&c,"awl:nested-compsitor-services",1,0);plugin_call(&c,"awl:nested-compsitor-services",0,0);
     xdg_toplevel_destroy(c.top);assert(wl_display_roundtrip(c.display)>=0);wl_display_disconnect(c.display);
-    puts("PASS dex services, virtual dependency, native Z/passthrough, key chain and touchpad lifecycle");return 0;
+    puts("PASS plugin packages, virtual dependency, native Z/passthrough, key chain and touchpad lifecycle");return 0;
 }
 
 int main(int argc,char **argv) {
