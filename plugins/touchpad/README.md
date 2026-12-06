@@ -26,5 +26,15 @@ independent running services, controls and input hooks.
 `Touchpad.java` is adapted from the repository's legacy
 `anland/consumers/anland_v5/android_consumer/app/src/main/java/com/anland/consumer/Touchpad.java`
 (read-only reference, copied 2026-12-06); only its package changed. Gesture semantics,
-thresholds and settings follow that implementation. Native controls, plugin entry,
-cursor and host input adapter are implemented here in the separate dex.
+thresholds and settings follow that implementation. Native controls, plugin entry and
+host input adapter are implemented here in the separate dex.
+
+## Cursor ownership
+
+The plugin is only the position authority: it accumulates the relative deltas
+from `Touchpad` and injects motion, buttons and scroll into the host. It never
+draws a pointer of its own. The AWL client owns the cursor pixels — a normal
+client sets its cursor through `wl_pointer.set_cursor` (composited by the
+daemon), and a nested compositor renders its cursor into its own Android
+Surface. Drawing a host-side arrow duplicated the nested compositor's cursor
+and is intentionally gone.

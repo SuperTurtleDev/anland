@@ -2,10 +2,6 @@ package com.anlandnext.plugin;
 
 import android.app.Activity;
 import android.content.SharedPreferences;
-import android.graphics.Canvas;
-import android.graphics.Color;
-import android.graphics.Paint;
-import android.graphics.Path;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
@@ -39,8 +35,14 @@ public final class Entry implements AwlPlugin {
         }
         public void stop(){if(view!=null)view.cancel();if(mounted!=null)mounted.close();view=null;mounted=null;}
     }
+    /**
+     * Host-side position authority for the injected pointer. It never paints a
+     * cursor: the AWL client (a nested compositor renders its own pointer into
+     * its Android Surface) owns what the pointer looks like. This view only
+     * tracks the position and injects motion/buttons/scroll.
+     */
     private static final class PadView extends View implements Touchpad.Output {
-        final Session host;final Touchpad pad;final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Session host;final Touchpad pad;
         float x=Float.NaN,y=Float.NaN;boolean scrolling;
         PadView(Session host){
             super(host.activity());this.host=host;setContentDescription(Strings.get(getContext(),"control_description"));
@@ -61,27 +63,20 @@ public final class Entry implements AwlPlugin {
             pad.onTouch(event);
             int action=event.getActionMasked();
             if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL || (action==MotionEvent.ACTION_POINTER_UP&&event.getPointerCount()==2))endScroll();
-            invalidate();return true;
+            return true;
         }
         void cancel(){pad.cancel();endScroll();}
         @Override protected void onDetachedFromWindow(){cancel();super.onDetachedFromWindow();}
         @Override protected void onWindowVisibilityChanged(int visibility){super.onWindowVisibilityChanged(visibility);if(pad!=null&&visibility!=VISIBLE)cancel();}
         @Override public void onWindowFocusChanged(boolean focused){super.onWindowFocusChanged(focused);if(!focused)cancel();}
         private void endScroll(){if(scrolling){host.scroll(0,0);scrolling=false;}}
-        public void onMotion(float dx,float dy){position();x+=dx;y+=dy;position();host.pointerMotion(x,y,dx,dy);invalidate();}
+        public void onMotion(float dx,float dy){position();x+=dx;y+=dy;position();host.pointerMotion(x,y,dx,dy);}
         public void onScroll(int axis,float value){position();host.pointerMotion(x,y,0,0);host.scroll(axis==0?value:0,axis==1?value:0);scrolling=true;}
         public void onButton(int button,boolean pressed){position();host.pointerMotion(x,y,0,0);host.pointerButton(button,pressed);}
         public void onTouch(int action,int id,float px,float py){endScroll();host.touchContact(action,id,px,py);}
         public void onTouchFrame(){}
         public float cursorX(){position();return x;}
         public float cursorY(){position();return y;}
-        @Override protected void onDraw(Canvas canvas){
-            super.onDraw(canvas);position();float scale=getResources().getDisplayMetrics().density;
-            canvas.save();canvas.translate(x,y);canvas.scale(scale,scale);
-            Path arrow=new Path();arrow.moveTo(0,0);arrow.lineTo(0,21);arrow.lineTo(5,16);arrow.lineTo(9,24);arrow.lineTo(13,22);arrow.lineTo(9,14);arrow.lineTo(16,14);arrow.close();
-            paint.setStyle(Paint.Style.FILL);paint.setColor(Color.WHITE);canvas.drawPath(arrow,paint);
-            paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.5f);paint.setColor(Color.BLACK);canvas.drawPath(arrow,paint);canvas.restore();
-        }
     }
     private static View settings(Activity activity,SharedPreferences p){
         LinearLayout root=new LinearLayout(activity);root.setOrientation(LinearLayout.VERTICAL);
