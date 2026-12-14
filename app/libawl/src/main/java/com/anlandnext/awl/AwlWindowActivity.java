@@ -578,7 +578,19 @@ public class AwlWindowActivity extends Activity {
             try { return dispatchSurfaceTouch(windowEvent); }
             finally { windowEvent.recycle(); }
         });
-        root = new FrameLayout(this);
+        root = new FrameLayout(this) {
+            @Override public boolean dispatchKeyEventPreIme(KeyEvent event) {
+                // With no editor Gboard can still take Enter/Space/Tab. Use the
+                // same plugin route as post-IME, and consume each event once.
+                if (id >= 0 && attached && hasWindowFocus() && !imeWanted
+                        && event.isFromSource(InputDevice.SOURCE_KEYBOARD)
+                        && !event.isSystem() && event.getAction() != KeyEvent.ACTION_MULTIPLE
+                        && AndroidKeyCode.toEvdev(event.getKeyCode()) != 0)
+                    return AwlWindowActivity.this.dispatchKeyEvent(event);
+                return super.dispatchKeyEventPreIme(event);
+            }
+        };
+        root.setFocusableInTouchMode(true);
         root.setFitsSystemWindows(false);
         // Margins are clamped to the root size: redo them when that changes (rotation, split screen)
         root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> { if(r-l!=or-ol||b-t!=ob-ot)applyKeyboardLayout(); });
@@ -594,6 +606,7 @@ public class AwlWindowActivity extends Activity {
             if (b-t != ob-ot) applyKeyboardLayout();
         });
         setContentView(root);
+        root.requestFocus();
 
         getSharedPreferences("awl",MODE_PRIVATE).registerOnSharedPreferenceChangeListener(keyboardSettings);
         setupFullscreen();   /* immersive */
@@ -671,6 +684,7 @@ public class AwlWindowActivity extends Activity {
             return;
         }
         if (plugins != null) plugins.startAlwaysOn();   /* daemon ready → host-owned auto services */
+        if (hasWindowFocus()) AwlClient.focus(id, true);
         syncRefreshListener();
         pushRefreshRate();
         applyTaskIconAsync();   /* the daemon may already hold an icon (re-attach / set before map) */
@@ -989,6 +1003,7 @@ public class AwlWindowActivity extends Activity {
             hiddenInput.setFocusable(false);
             hiddenInput.setFocusableInTouchMode(false);
             hiddenInput.setEnabled(false);
+            root.requestFocus();
         }
     }
 
@@ -1926,7 +1941,9 @@ public class AwlWindowActivity extends Activity {
     private boolean dispatchKeyToWindow(KeyEvent ev) {
         if (id < 0) return super.dispatchKeyEvent(ev);   /* awaiting */
         int kc = ev.getKeyCode();
-        if (kc == KeyEvent.KEYCODE_VOLUME_UP || kc == KeyEvent.KEYCODE_VOLUME_DOWN
+        if (kc == KeyEvent.KEYCODE_BACK || kc == KeyEvent.KEYCODE_HOME
+                || kc == KeyEvent.KEYCODE_POWER || ev.getAction() == KeyEvent.ACTION_MULTIPLE
+                || kc == KeyEvent.KEYCODE_VOLUME_UP || kc == KeyEvent.KEYCODE_VOLUME_DOWN
                 || kc == KeyEvent.KEYCODE_VOLUME_MUTE)
             return super.dispatchKeyEvent(ev);
         if (kc == KeyEvent.KEYCODE_DEL && imeWanted) {
@@ -1934,7 +1951,7 @@ public class AwlWindowActivity extends Activity {
                 int bs = ev.getScanCode() != 0 ? ev.getScanCode() : AndroidKeyCode.toEvdev(kc);
                 if (bs > 0) {
                     AwlClient.input(id, KEY, bs, 0, 0, 1, 0, ev.getMetaState());
-                    AwlClient.input(id, KEY, bs, 0, 0, 0, 0, 0);
+                    AwlClient.input(id, KEY, bs, 0, 0, 0, 0, ev.getMetaState());
                 }
             }
             return true;   /* UP swallowed — already released with the tap */

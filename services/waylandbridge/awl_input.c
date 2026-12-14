@@ -59,7 +59,7 @@ static struct wl_list g_ptrs, g_kbds, g_tchs;
  * delivery; g_input_lock only defensively protects the bitmap and modifier
  * bits, used to restore the keys/modifiers arrays on enter) */
 static uint64_t g_kbd_owner; /* key bitmap owner, protected by g_input_lock */
-static uint8_t  g_keys_down[256 / 8];   /* bitmap of pressed evdev codes (keymap range 8..255) */
+static uint8_t  g_keys_down[256 / 8];   /* bitmap of pressed evdev codes (evdev 1..255, before XKB adds 8) */
 static uint32_t g_mods_depressed, g_mods_locked;   /* last known xkb mask */
 static pthread_mutex_t g_input_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -165,6 +165,28 @@ static void seat_get_pointer(struct wl_client* c, struct wl_resource* res,
     pthread_rwlock_unlock(&g_srv.rwl);
     wl_resource_set_implementation(p, &pointer_iface, NULL, ptr_obj_destroy);
 }
+static pthread_mutex_t g_seat_lock = PTHREAD_MUTEX_INITIALIZER;
+static void send_keyboard_enter(struct wl_resource* kbd, struct awl_surface* s) {
+    pthread_mutex_lock(&s->ev_lock);
+    struct wl_array keys;
+    wl_array_init(&keys);
+    pthread_mutex_lock(&g_input_lock);
+    for (uint32_t kc = 1; kc < 256; kc++)
+        if (g_keys_down[kc / 8] & (1u << (kc % 8))) {
+            uint32_t* slot = wl_array_add(&keys, sizeof(uint32_t));
+            if (slot) *slot = kc;
+        }
+    uint32_t dep = g_mods_depressed, lck = g_mods_locked;
+    pthread_mutex_unlock(&g_input_lock);
+    wl_keyboard_send_enter(kbd, wl_display_next_serial(g_srv.display),
+                           s->resource, &keys);
+    wl_array_release(&keys);
+    wl_keyboard_send_modifiers(kbd, wl_display_next_serial(g_srv.display),
+                               dep, 0, lck, 0);
+    wl_client_flush(wl_resource_get_client(kbd));
+    pthread_mutex_unlock(&s->ev_lock);
+}
+
 static void seat_get_keyboard(struct wl_client* c, struct wl_resource* res,
                               uint32_t id) {
     struct wl_resource* k = wl_resource_create(
@@ -173,13 +195,16 @@ static void seat_get_keyboard(struct wl_client* c, struct wl_resource* res,
     struct awl_in_obj* o = calloc(1, sizeof(*o));
     if (!o) { wl_resource_destroy(k); wl_resource_post_no_memory(res); return; }
     o->res = k;
-    pthread_rwlock_wrlock(&g_srv.rwl);
-    wl_list_insert(g_kbds.prev, &o->link);
-    pthread_rwlock_unlock(&g_srv.rwl);
     wl_resource_set_implementation(k, &keyboard_iface, NULL, kbd_obj_destroy);
     send_keymap(k);
-    /* enter is not made up here: in the normal order bind precedes the
-     * window gaining focus (connect → bind seat → map → FOCUS → KBD_ENTER) */
+    pthread_mutex_lock(&g_seat_lock);
+    pthread_rwlock_wrlock(&g_srv.rwl);
+    wl_list_insert(g_kbds.prev, &o->link);
+    struct awl_surface *s = g_kbd_owner ? awl_surface_by_id(g_kbd_owner) : NULL;
+    if (s && s->resource && wl_resource_get_client(s->resource) == c)
+        send_keyboard_enter(k, s);
+    pthread_rwlock_unlock(&g_srv.rwl);
+    pthread_mutex_unlock(&g_seat_lock);
 }
 static void seat_get_touch(struct wl_client* c, struct wl_resource* res,
                            uint32_t id) {
@@ -301,6 +326,7 @@ void awl_input_setup(void) {
     wl_list_init(&g_tchs);
     wl_list_init(&g_relptrs);
     wl_list_init(&g_constrs);
+    g_kbd_owner = 0;
     g_mods_depressed = g_mods_locked = 0;
     memset(g_keys_down, 0, sizeof(g_keys_down));
     cursor_reset_state();
@@ -732,38 +758,28 @@ static void meta_to_masks(uint32_t meta, uint32_t* dep, uint32_t* lck) {
     *lck = l;
 }
 
-/* Keyboard focus gained (= Android window focus): enter + the currently
- * pressed key set + modifiers. Under binder serial delivery the old window's
- * KBD_LEAVE is guaranteed to arrive before this. IME: focus snapshot (the
- * enter target at v3 enable-commit time) + text-input enter made up. */
+/* A synchronous focus report can overtake another window's leave or
+ * one-way input. Serialize seat changes, including detach on binder death. */
+static void tr_kbd_leave(uint64_t win);
 static void tr_kbd_enter(uint64_t win) {
+    pthread_mutex_lock(&g_input_lock);
+    uint64_t prev = g_kbd_owner;
+    pthread_mutex_unlock(&g_input_lock);
+    if (prev == win) return;
+    if (prev) tr_kbd_leave(prev);
     pthread_rwlock_rdlock(&g_srv.rwl);
     struct awl_surface* s;
     struct wl_resource* kbd = resolve(&g_kbds, win, &s);
-    if (kbd) {
-        awl_ime_set_focus(wl_resource_get_client(kbd), win);
-        pthread_mutex_lock(&s->ev_lock);
-        struct wl_array keys;
-        wl_array_init(&keys);
+    if (s && s->resource) {
+        struct wl_client *client = wl_resource_get_client(s->resource);
         pthread_mutex_lock(&g_input_lock);
         g_kbd_owner = win;
-        for (uint32_t kc = 8; kc < 256; kc++)
-            if (g_keys_down[kc / 8] & (1u << (kc % 8))) {
-                uint32_t* slot = wl_array_add(&keys, sizeof(uint32_t));
-                if (slot) *slot = kc;
-            }
-        uint32_t dep = g_mods_depressed, lck = g_mods_locked;
         pthread_mutex_unlock(&g_input_lock);
-        wl_keyboard_send_enter(kbd, wl_display_next_serial(g_srv.display),
-                               s->resource, &keys);
-        wl_array_release(&keys);
-        wl_keyboard_send_modifiers(kbd, wl_display_next_serial(g_srv.display),
-                                   dep, 0, lck, 0);
-        wl_client_flush(wl_resource_get_client(kbd));
-        pthread_mutex_unlock(&s->ev_lock);
+        awl_ime_set_focus(client, win);
+        if (kbd) send_keyboard_enter(kbd, s);
         awl_ime_focus_enter(win);   /* make up enter for an already-enabled text_input */
         pthread_rwlock_unlock(&g_srv.rwl);
-        awl_datadev_focus_enter(wl_resource_get_client(kbd));   /* selection */
+        awl_datadev_focus_enter(client);   /* selection */
         return;
     }
     pthread_rwlock_unlock(&g_srv.rwl);
@@ -790,7 +806,7 @@ static void tr_kbd_leave(uint64_t win) {
     locked = g_mods_locked;
     pthread_mutex_unlock(&g_input_lock);
     if (kbd && owner) {
-        for (uint32_t code = 8; code < 256; code++)
+        for (uint32_t code = 1; code < 256; code++)
             if (released[code / 8] & (1u << (code % 8)))
                 wl_keyboard_send_key(kbd, wl_display_next_serial(g_srv.display),
                                      awl_now_ms(), code, WL_KEYBOARD_KEY_STATE_RELEASED);
@@ -818,6 +834,10 @@ static void tr_modifiers(uint64_t win, uint32_t meta) {
     uint32_t dep, lck;
     meta_to_masks(meta, &dep, &lck);
     pthread_mutex_lock(&g_input_lock);
+    if (g_kbd_owner != win) {
+        pthread_mutex_unlock(&g_input_lock);
+        return;
+    }
     uint32_t old_dep = g_mods_depressed, old_lck = g_mods_locked;
     dep |= awl_held_modifiers(g_keys_down);
     g_mods_depressed = dep;
@@ -849,11 +869,16 @@ static void tr_key(uint64_t win, uint32_t code, uint32_t state, uint32_t meta) {
     uint32_t dep = 0, lck = 0;
     int mods_changed = 0;
     pthread_mutex_lock(&g_input_lock);
-    if (code >= 8 && code < 256) {
+    if (g_kbd_owner != win) {
+        pthread_mutex_unlock(&g_input_lock);
+        return;
+    }
+    if (code > 0 && code < 256) {
         if (state) g_keys_down[code / 8] |= 1u << (code % 8);
         else       g_keys_down[code / 8] &= ~(1u << (code % 8));
     }
     meta_to_masks(meta, &dep, &lck);
+    dep |= awl_held_modifiers(g_keys_down);
     if (dep != g_mods_depressed || lck != g_mods_locked) {
         g_mods_depressed = dep;
         g_mods_locked = lck;
@@ -876,8 +901,8 @@ static void tr_key(uint64_t win, uint32_t code, uint32_t state, uint32_t meta) {
     }
     pthread_rwlock_unlock(&g_srv.rwl);
     uint32_t dm = 0;   /* DnD action negotiation modifiers (Ctrl=copy/Shift=move) */
-    if (meta & AM_CTRL)  dm |= AWL_DMOD_CTRL;
-    if (meta & AM_SHIFT) dm |= AWL_DMOD_SHIFT;
+    if (dep & (1u << 2)) dm |= AWL_DMOD_CTRL;
+    if (dep & (1u << 0)) dm |= AWL_DMOD_SHIFT;
     awl_datadev_key_mods(dm);
 }
 
@@ -983,6 +1008,8 @@ static void tr_touch(uint64_t win, const awl_input_ev_t* ev) {
 /* ---------------- Unified entry (binder pool threads; driver-side same-node oneway serial) --- */
 
 void awl_input_dispatch(const awl_input_ev_t* ev) {
+    const bool seat = ev->type >= AWL_IN_KBD_ENTER && ev->type <= AWL_IN_MODIFIERS;
+    if (seat) pthread_mutex_lock(&g_seat_lock);
     switch (ev->type) {
     case AWL_IN_PTR_ENTER:  tr_ptr_enter(ev->id, ev->x, ev->y); break;
     case AWL_IN_PTR_LEAVE:  tr_ptr_leave(ev->id); break;
@@ -1007,6 +1034,7 @@ void awl_input_dispatch(const awl_input_ev_t* ev) {
         LOGE("input ev type=%u?", ev->type);
         break;
     }
+    if (seat) pthread_mutex_unlock(&g_seat_lock);
 }
 
 /* ---------------- Cursor: wl_pointer.set_cursor ----------------

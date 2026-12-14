@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compile the actual seat transition functions against event-recording stubs."""
 from pathlib import Path
+import os
 import re
 import subprocess
 import tempfile
@@ -12,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 class InputStateTest(unittest.TestCase):
     def test_seat_lifetime_and_motion_modifiers(self):
         source = (ROOT / 'services/waylandbridge/awl_input.c').read_text()
-        functions = '\n'.join(re.search(r'static void ' + name + r'\(.*?^}', source, re.M | re.S).group()
-                              for name in ['tr_kbd_leave', 'tr_modifiers'])
+        functions = '\n'.join(re.search(r'static void ' + name + r'\([^;]*?\) \{.*?^}', source, re.M | re.S).group()
+                              for name in ['tr_kbd_leave', 'tr_modifiers', 'tr_key'])
         harness = r'''
 #define _POSIX_C_SOURCE 200809L
 #include <stdint.h>
@@ -39,7 +40,7 @@ static int wl_display_next_serial(void *unused) { return 1; }
 static int awl_now_ms(void) { return 1; }
 static void *wl_resource_get_client(void *unused) { return 0; }
 static void wl_client_flush(void *unused) {}
-static void wl_keyboard_send_key(void *k,int serial,int time,uint32_t key,int state) { assert(state==0); releases++; }
+static void wl_keyboard_send_key(void *k,int serial,int time,uint32_t key,int state) { if(state==0) releases++; }
 static void wl_keyboard_send_modifiers(void *k,int serial,uint32_t dep,uint32_t lat,uint32_t lock,uint32_t group) { modifiers++; sent_locked=lock; }
 static void wl_keyboard_send_leave(void *k,int serial,void *s) { leaves++; }
 static void awl_ime_set_focus(void *s,int x) { ime++; }
@@ -51,17 +52,20 @@ static void meta_to_masks(uint32_t meta,uint32_t *dep,uint32_t *lock) { *dep=met
         harness += functions + r'''
 int main(void) {
  g_kbd_owner=1;g_keys_down[29/8]|=1u<<(29%8);g_keys_down[30/8]|=1u<<(30%8);
+ tr_key(1,1,1,0);tr_key(1,2,1,0);tr_key(1,7,1,0);
+ tr_key(2,1,0,0);tr_modifiers(2,0);
+ assert(g_keys_down[0]==0x86 && g_mods_depressed==4);
  g_mods_depressed=4;g_mods_locked=2;
  tr_kbd_leave(2);
  assert(g_kbd_owner==1 && releases==0 && leaves==0 && ime==0 && data==0);
  tr_kbd_leave(1);
- assert(g_kbd_owner==0 && releases==2 && leaves==1 && ime==2 && data==1);
+ assert(g_kbd_owner==0 && releases==5 && leaves==1 && ime==2 && data==1);
  assert(g_mods_depressed==0 && g_mods_locked==2 && sent_locked==2);
  for(int i=0;i<32;i++) assert(g_keys_down[i]==0);
  live=0;g_kbd_owner=3;g_keys_down[1]=1;g_mods_depressed=4;
  tr_kbd_leave(3);
- assert(g_kbd_owner==0 && g_keys_down[1]==0 && releases==2 && data==2);
- live=1;g_mods_depressed=4;tr_modifiers(4,0);
+ assert(g_kbd_owner==0 && g_keys_down[1]==0 && releases==5 && data==2);
+ live=1;g_kbd_owner=4;g_mods_depressed=4;tr_modifiers(4,0);
  assert(g_mods_depressed==0 && dm==0);
  g_keys_down[29/8]|=1u<<(29%8);tr_modifiers(4,0);
  assert(g_mods_depressed==4 && dm==AWL_DMOD_CTRL);
@@ -77,7 +81,7 @@ int main(void) {
             path = Path(directory)
             (path / 'seat.c').write_text(harness)
             subprocess.run(['cc', '-std=c11', '-Wall', '-Werror', '-Wno-unused-parameter',
-                            '-fsanitize=address,undefined', '-pthread',
+                            '-fsanitize=' + os.environ.get('AWL_SANITIZERS', 'address,undefined'), '-pthread',
                             '-I' + str(ROOT / 'services/waylandbridge'), str(path / 'seat.c'),
                             '-o', str(path / 'seat')], check=True)
             subprocess.run([str(path / 'seat')], check=True)

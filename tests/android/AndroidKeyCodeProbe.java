@@ -26,6 +26,8 @@ public final class AndroidKeyCodeProbe {
         check(KeyEvent.KEYCODE_META_LEFT, 125); check(KeyEvent.KEYCODE_META_RIGHT, 126);
         check(KeyEvent.KEYCODE_DPAD_UP, 103); check(KeyEvent.KEYCODE_DPAD_DOWN, 108);
         check(KeyEvent.KEYCODE_DPAD_LEFT, 105); check(KeyEvent.KEYCODE_DPAD_RIGHT, 106);
+        check(KeyEvent.KEYCODE_SPACE, 57); check(KeyEvent.KEYCODE_ESCAPE, 1);
+        check(KeyEvent.KEYCODE_BACK, 0); check(KeyEvent.KEYCODE_VOLUME_UP, 0);
         check(KeyEvent.KEYCODE_UNKNOWN, 0);
         System.out.println("PASS " + count + " Android key mapping checks");
     }
