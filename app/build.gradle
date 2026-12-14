@@ -28,8 +28,8 @@ def relocateTouchpad = tasks.register('relocateTouchpad', Sync) {
 tasks.matching { it.name == 'preBuild' }.configureEach { dependsOn translations, relocateTouchpad }
 
 android {
-    sourceSets.main.java.srcDir(bundledSources)
-    sourceSets.main.java.srcDir(bundledStrings)
+    sourceSets.main.java.srcDir(bundledSources.get().asFile)
+    sourceSets.main.java.srcDir(bundledStrings.get().asFile)
     namespace 'com.anlandnext'
     compileSdk 36
 
