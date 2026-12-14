@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="window_search_hint">Find by title or ID</string>
+    <string name="window_list_matches">%1$d of %2$d windows</string>
+    <string name="window_list_no_matches">No matching windows</string>
+    <string name="window_list_summary">#%1$d · %2$s</string>
+    <string name="window_list_open">Open %1$s, window %2$d, %3$s</string>
+    <string name="window_list_actions">Actions for %1$s, window %2$d</string>
+    <string name="window_list_display">Open on display…</string>
+    <string name="window_list_display_name">%1$s (ID %2$d)</string>
+    <string name="window_list_unavailable">Cannot open the window on this display. Check the connection and display permissions.</string>
+    <string name="window_list_close_error">Could not close this window.</string>
+</resources>
