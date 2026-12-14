@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define AWL_ABI_VERSION 3
+#define AWL_ABI_VERSION 4
 
 /* ---- Window callbacks (implemented by the adaptation layer, invoked on the
  *      client's protocol dispatch thread: the main event thread or its
@@ -119,6 +119,11 @@ typedef struct awl_window_callbacks {
      * already matches the protocol's "inhibitor honored on a visible
      * surface" requirement, so no daemon-side visibility state exists. */
     void (*idle_inhibit)(void* user, uint64_t id, int on);
+
+    /* File descriptor borrowed only for this callback. The generation names
+     * the focused Activity that enabled file transfers. No fallback host. */
+    void (*clipboard_file)(void* user, uint64_t win_id, uint64_t generation,
+                           const char* mime, int fd);
 } awl_window_callbacks_t;
 
 typedef struct awl_display_info {
@@ -317,6 +322,10 @@ void awl_ime_text(uint64_t id, uint32_t op, const char* text, int32_t a, int32_t
  * selection and notifies the focused client; an empty string clears the
  * selection. Echo suppression is the APK side's job (ClipboardSync). */
 void awl_datadev_android_clip(const char* utf8);
+/* Zero generation revokes permission for this window. Input fd is borrowed
+ * for the duration of this call. Returns zero only after a full snapshot. */
+void awl_datadev_clip_focus(uint64_t win_id, uint64_t generation);
+int awl_datadev_android_file(uint64_t win_id, uint64_t generation, const char* mime, int fd);
 
 /* ---- Adaptation layer → logic layer (render thread) ----
  * Frames reach the renderer through the surface's buffer queue

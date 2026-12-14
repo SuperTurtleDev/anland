@@ -779,11 +779,11 @@ static void tr_kbd_enter(uint64_t win) {
         if (kbd) send_keyboard_enter(kbd, s);
         awl_ime_focus_enter(win);   /* make up enter for an already-enabled text_input */
         pthread_rwlock_unlock(&g_srv.rwl);
-        awl_datadev_focus_enter(client);   /* selection */
+        awl_datadev_focus_enter(win);   /* selection */
         return;
     }
     pthread_rwlock_unlock(&g_srv.rwl);
-    awl_datadev_focus_enter(NULL);
+    awl_datadev_focus_enter(0);
 }
 
 /* Focus revocation and binder host death may omit the last key-up. Only

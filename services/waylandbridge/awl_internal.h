@@ -432,6 +432,7 @@ struct awl_data_source {
 };
 
 struct awl_data_offer {
+    uint64_t clip_generation;       /* binds an internal offer to one selection */
     struct wl_resource* res;
     struct awl_data_source* src;    /* weak reference: cleared to NULL when the source dies / on finish */
     uint32_t supported_actions;     /* target-side action set (set_actions) */
@@ -646,6 +647,7 @@ void awl_icon_surface_gone(struct awl_surface* s);
  * Input hooks must not be entered holding rwl (they take it internally; motion
  * needs the caller to resolve the layer hit under rwl.rd first, then drop it). */
 void awl_datadev_setup(void);
+void awl_datadev_shutdown(void);
 int  awl_datadev_drag_active(void);
 uint64_t awl_datadev_drag_icon_id(void);   /* excluded from hit-testing (0=no icon) */
 void awl_datadev_drag_motion(uint64_t win, uint64_t hit_id,
@@ -653,7 +655,7 @@ void awl_datadev_drag_motion(uint64_t win, uint64_t hit_id,
 void awl_datadev_drag_end(void);
 void awl_datadev_drag_cancel(void);
 void awl_datadev_key_mods(uint32_t mods);            /* AWL_DMOD_* */
-void awl_datadev_focus_enter(struct wl_client* c);   /* keyboard focus → selection receiver */
+void awl_datadev_focus_enter(uint64_t win);   /* keyboard focus → selection receiver */
 void awl_datadev_focus_leave(void);
 void awl_datadev_surface_gone(struct awl_surface* s);   /* caller holds rwl.wr */
 /* Internal source (Android clipboard bridge only; res=NULL) */

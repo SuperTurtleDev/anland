@@ -398,6 +398,7 @@ void awl_server_stop(void) {
     /* 4. Unmigrated clients (connections that never mapped) destroyed in
      *    one sweep — main thread already stopped, no concurrent dispatch */
     wl_display_destroy_clients(g_srv.display);
+    awl_datadev_shutdown();
 
     wl_display_destroy(g_srv.display);
     pthread_rwlock_destroy(&g_srv.rwl);

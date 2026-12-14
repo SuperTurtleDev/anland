@@ -130,7 +130,8 @@ enum {
     AWL_T_BRING   = 5,   /* (id:i64) → ok:i32 */
     AWL_T_PAUSE   = 6,   /* (id:i64 [host:i64]) Activity onPause → daemon fully detaches
                             (ONEWAY; minimize semantics, wayland window kept alive) */
-    AWL_T_FOCUS   = 8,   /* (id:i64 has:i32) focus change → configure ACTIVATED + keyboard focus */
+    AWL_T_FOCUS   = 8,   /* (id:i64 has:i32 [clipFiles:i32 host:i64]) */
+    AWL_T_CLIP_FILE = 23, /* (id:i64 mime:string16 PFD host:i64) → status:i32 */
     AWL_T_REFRESH_RATE = 22, /* (root:i64 host:i64 refresh_mhz:i32 [display:i32]), oneway */
     AWL_T_SCREENS = 20, /* root-only complete display snapshot */
     AWL_T_PLACEMENT = 21, /* (root:i64) -> display,width,height */
@@ -191,6 +192,7 @@ enum {
                                  + text:string16) editor state snapshot → IME context/candidate window */
 #define AWL_C_CLIP_WRITE 6    /* (text:string16) wl client set_selection → this Activity
                                  writes the Android clipboard (empty string = clear; echo suppressed by the APK) */
+#define AWL_C_CLIP_FILE 18    /* (mime:string16 PFD) one focused Activity only */
 #define AWL_C_CAPTURE 7       /* (mode x y w h:i32×5) pointer-constraints
                                  activation (mode = 1 confine / 2 lock →
                                  requestPointerCapture; 0 none → release; x,y,w,h
@@ -230,6 +232,8 @@ struct awl_win_state {
     char* title = nullptr;   /* heap strdup — NULL == empty (keeps the map node
                               * small; only the AWL_T_LIST dump reads it) */
     int64_t host = 0;     /* current holder Activity instance id (SURFACE-reported; 0=unknown) */
+    uid_t host_uid = (uid_t)-1;
+    uint64_t clip_generation = 0; /* unique per file-enabled focus, revoked on detach */
     AIBinder* ctrl;       /* control channel binder (proxy of the Activity's CtrlBinder) */
 
     /* IME lifecycle (mirror of the client text_input state; kept alive
@@ -257,6 +261,11 @@ static std::recursive_mutex g_activity_lock;
 static uint64_t g_activity_generation = 0; // under g_activity_lock
 static std::mutex g_state_lock;
 static std::map<uint64_t, awl_win_state> g_wins;
+
+static bool current_holder(const awl_win_state& ws, int64_t host) {
+    return host && ws.host == host && ws.host_uid == AIBinder_getCallingUid() &&
+           ws.attached && ws.ctrl;
+}
 
 /* death token → associated windows (APP process → multiple windows) */
 struct death_link {
@@ -308,6 +317,7 @@ static void evt_dispatch(uid_t owner, uint64_t id, transaction_code_t code, cons
  * goes through rwl+ev_lock+socket flush; must not hold g_state_lock). */
 static void detach_window(uint64_t id) {
     std::lock_guard<std::recursive_mutex> life(g_activity_lock);
+    awl_datadev_clip_focus(id, 0);
     awl_output_detach(id);
     awl_activity_state(id, 0, 0, 0);
     bool had_kbd = false;
@@ -328,6 +338,7 @@ static void detach_window(uint64_t id) {
             }
             had_kbd = it->second.kbd_focus;
             it->second.kbd_focus = false;
+            it->second.clip_generation = 0;
             /* the control channel peer (CtrlBinder) dies with detach; drop the reference */
             if (it->second.ctrl) {
                 AIBinder_decStrong(it->second.ctrl);
@@ -1079,6 +1090,7 @@ static void cb_window_created(void* user, uint64_t id, int32_t pref_w, int32_t p
 
 static void cb_window_destroyed(void* user, uint64_t id) {
     std::lock_guard<std::recursive_mutex> life(g_activity_lock);
+    awl_datadev_clip_focus(id, 0);
     awl_output_detach(id);
     awl_activity_state(id, 0, 0, 0);
     LOGI("window %llu destroyed", (unsigned long long)id);
@@ -1413,6 +1425,29 @@ static void cb_clipboard_text(void* user, uint64_t win, const char* utf8) {
     }
 }
 
+/* Binary payloads must never use the text path's fallback to another host. */
+static void cb_clipboard_file(void*, uint64_t win, uint64_t generation, const char* mime, int fd) {
+    AIBinder* ctrl;
+    {
+        std::lock_guard<std::mutex> lk(g_state_lock);
+        auto it = g_wins.find(win);
+        if (it == g_wins.end() || !generation || it->second.clip_generation != generation ||
+            !it->second.kbd_focus || !it->second.attached || !it->second.ctrl) return;
+        ctrl = it->second.ctrl;
+        AIBinder_incStrong(ctrl);
+    }
+    AParcel* in = nullptr;
+    if (k_ctrl_class && AIBinder_associateClass(ctrl, k_ctrl_class) &&
+        AIBinder_prepareTransaction(ctrl, &in) == STATUS_OK && in) {
+        if (AParcel_writeString(in, mime, (int32_t)strlen(mime)) == STATUS_OK &&
+            AParcel_writeParcelFileDescriptor(in, fd) == STATUS_OK)
+            ctrl_transact(ctrl, AWL_C_CLIP_FILE, &in);
+        else
+            AParcel_delete(in);
+    }
+    AIBinder_decStrong(ctrl);
+}
+
 static awl_window_callbacks_t k_cbs = {
     .user = nullptr,
     .window_created = cb_window_created,
@@ -1427,6 +1462,7 @@ static awl_window_callbacks_t k_cbs = {
     .clipboard_text = cb_clipboard_text,
     .pointer_cursor = cb_pointer_cursor,
     .idle_inhibit = cb_idle_inhibit,
+    .clipboard_file = cb_clipboard_file,
 };
 
 /* ---------------- daemon config (config.json, #31) ----------------
@@ -1945,12 +1981,16 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
             if (!known) dl->ids.push_back(id);
         }
 
-        bool egl_enabled;
+        bool egl_enabled, revoke_clip;
         uint64_t generation;
         {
             std::lock_guard<std::mutex> lk(g_state_lock);
-            egl_enabled = g_wins.at(id).egl_enabled;
+            auto& ws = g_wins.at(id);
+            egl_enabled = ws.egl_enabled;
+            revoke_clip = ws.clip_generation && (!current_holder(ws, host) || ws.ctrl != token);
+            if (revoke_clip) ws.clip_generation = 0;
         }
+        if (revoke_clip) awl_datadev_clip_focus(id, 0);
         awl_activity_state(id, 0, 0, 0);
         /* re-attach: the backend internally tears down the old entry with
          * the same id first (rebuilt after pause/evict; concurrent SURFACE
@@ -1988,16 +2028,17 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
                     ws.ctrl = nullptr;
                     ws.attached = false;
                 }
-                if (ws.ctrl && ws.ctrl != token) AIBinder_decStrong(ws.ctrl);
-                if (token && ws.ctrl != token) {
+                if (ws.ctrl != token) {
+                    if (ws.ctrl) AIBinder_decStrong(ws.ctrl);
                     ws.ctrl = token;
-                    AIBinder_incStrong(token);
+                    if (token) AIBinder_incStrong(token);
                 }
                 if (ws.native_window) ANativeWindow_release(ws.native_window);
                 ws.native_window = anw; // takes readFromParcel reference
                 generation = ws.activity_generation = ++g_activity_generation;
                 ws.attached = true;
-                if (host) ws.host = host;
+                ws.host = host;
+                ws.host_uid = AIBinder_getCallingUid();
                 /* link convergence: the id stays only on this token's chain (stale members pruned from other chains) */
                 std::vector<death_link*> retire;   /* retired after the scan (no mid-iteration erase) */
                 for (death_link* dl : g_links) {
@@ -2258,14 +2299,37 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
         return STATUS_OK;
     }
     case AWL_T_FOCUS: {   /* focus → configure ACTIVATED + keyboard enter/leave */
-        int64_t id64; int32_t has;
-        AParcel_readInt64(in, &id64);
-        AParcel_readInt32(in, &has);
+        int64_t id64, host = 0;
+        int32_t has, files = 0;
+        if (AParcel_readInt64(in, &id64) != STATUS_OK || AParcel_readInt32(in, &has) != STATUS_OK)
+            return STATUS_BAD_VALUE;
+        /* A legacy sender has no trailing fields. It retains keyboard focus
+         * behavior, but cannot grant binary clipboard access. */
+        bool extended = AParcel_readInt32(in, &files) == STATUS_OK;
+        if (extended && (AParcel_readInt64(in, &host) != STATUS_OK || (files != 0 && files != 1)))
+            return STATUS_BAD_VALUE;
+        /* Only the trusted host can grant either file direction. An app
+         * hosting its own window still gets ordinary focus and text. */
+        if (extended && files && !caller_allowlisted()) return STATUS_PERMISSION_DENIED;
         if (!window_ok((uint64_t)id64)) { AParcel_writeInt32(out, -1); return STATUS_OK; }
+        std::lock_guard<std::recursive_mutex> life(g_activity_lock);
+        uint64_t grant = 0;
         {
             std::lock_guard<std::mutex> lk(g_state_lock);
             auto it = g_wins.find((uint64_t)id64);
-            if (it != g_wins.end()) it->second.kbd_focus = has != 0;
+            if (extended && (it == g_wins.end() || !current_holder(it->second, host)))
+                return AParcel_writeInt32(out, -1);
+            if (has) {
+                for (auto& [id, ws] : g_wins)
+                    if (id != (uint64_t)id64) ws.clip_generation = 0;
+            }
+            if (it != g_wins.end()) {
+                auto& ws = it->second;
+                ws.kbd_focus = has != 0;
+                if (has && extended && files)
+                    grant = ws.clip_generation ? ws.clip_generation : ++g_activity_generation;
+                ws.clip_generation = grant;
+            }
         }
         awl_window_set_activated((uint64_t)id64, has);
         if (has) xwm_activate_window((uint64_t)id64, true);   /* Xwayland: raise + X input focus follow the Activity */
@@ -2274,6 +2338,7 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
         ev.id = (uint64_t)id64;
         ev.type = has ? AWL_IN_KBD_ENTER : AWL_IN_KBD_LEAVE;
         awl_input_dispatch(&ev);
+        awl_datadev_clip_focus(ev.id, grant);
         AParcel_writeInt32(out, 0);
         LOGI("window %lld focus=%d → ACTIVATED + kbd %s", (long long)id64, has,
              has ? "enter" : "leave");
@@ -2315,6 +2380,33 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
         if (!window_ok((uint64_t)id64)) return STATUS_PERMISSION_DENIED;
         awl_ime_text((uint64_t)id64, (uint32_t)op, text.c_str(), a, b);
         return STATUS_OK;   /* oneway, no reply */
+    }
+    case AWL_T_CLIP_FILE: {
+        int64_t id, host;
+        std::string mime;
+        if (AParcel_readInt64(in, &id) != STATUS_OK ||
+            AParcel_readString(in, &mime, wl_str_alloc) != STATUS_OK ||
+            mime.size() != strlen(mime.c_str())) return STATUS_BAD_VALUE;
+        if (!window_ok(id)) return STATUS_PERMISSION_DENIED;
+        int fd = -1;
+        if (AParcel_readParcelFileDescriptor(in, &fd) != STATUS_OK || fd < 0)
+            return STATUS_BAD_VALUE;
+        if (AParcel_readInt64(in, &host) != STATUS_OK) {
+            close(fd);
+            return STATUS_BAD_VALUE;
+        }
+        uint64_t grant = 0;
+        {
+            std::lock_guard<std::mutex> lk(g_state_lock);
+            auto it = g_wins.find(id);
+            if (it != g_wins.end() && it->second.kbd_focus && current_holder(it->second, host))
+                grant = it->second.clip_generation;
+        }
+        /* Do not hold lifecycle locks across potentially slow file I/O.
+         * The data device checks the grant before and after the copy. */
+        int result = grant ? awl_datadev_android_file(id, grant, mime.c_str(), fd) : -1;
+        close(fd);
+        return AParcel_writeInt32(out, result);
     }
     case AWL_T_CLIPBOARD: {   /* Android clipboard text → wl selection (ONEWAY, #29) */
         int64_t id64;
