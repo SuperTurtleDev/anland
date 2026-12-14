@@ -1,5 +1,10 @@
 # wl_output 刷新率
 
+v6 的多屏绑定与热插拔规则见 [v6 多屏刷新率与窗口归属](v6-displays.md)。
+以下为早期单屏版本的设计及真机验证记录。
+
+## 早期版本
+
 刷新率使用标准 `wl_output.mode.refresh`，单位 mHz，不扩展 awl-screen-protocol-v1。
 绑定 `wl_output` 即接收当前 mode，之后每次更新主动发送 mode；版本 2+ 随后发送 done。
 未绑定的客户端不接收；release 销毁 output 资源后停止投递。

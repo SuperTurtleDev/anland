@@ -222,8 +222,17 @@ add_custom_command(
           ${AWL_GENERATED}/text-input-unstable-v3-protocol.c
   DEPENDS ${TI3_XML})
 
+# Binder hotplug and migrated client threads share the registry. Patch a
+# generated copy of the pinned source, preserving the submodule checkout.
+find_program(AWL_PATCH patch REQUIRED)
+add_custom_command(
+  OUTPUT ${AWL_GENERATED}/wayland-server.c
+  COMMAND ${AWL_PATCH} --batch --fuzz=0 -o ${AWL_GENERATED}/wayland-server.c
+          ${WAYLAND_SRC}/src/wayland-server.c ${AWL}/patches/wayland-registry-lock.patch
+  DEPENDS ${WAYLAND_SRC}/src/wayland-server.c ${AWL}/patches/wayland-registry-lock.patch
+  VERBATIM)
 add_library(wayland-server-static STATIC
-  ${WAYLAND_SRC}/src/wayland-server.c
+  ${AWL_GENERATED}/wayland-server.c
   ${WAYLAND_SRC}/src/wayland-shm.c
   ${WAYLAND_SRC}/src/connection.c
   ${WAYLAND_SRC}/src/event-loop.c
@@ -410,6 +419,7 @@ add_library(awl_bridge_core OBJECT
   # logic layer
   awl_damage.c
   awl_server.c
+  awl_output.c
   awl_surface.c
   awl_xdg.c
   awl_dmabuf.c

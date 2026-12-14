@@ -131,7 +131,7 @@ enum {
     AWL_T_PAUSE   = 6,   /* (id:i64 [host:i64]) Activity onPause → daemon fully detaches
                             (ONEWAY; minimize semantics, wayland window kept alive) */
     AWL_T_FOCUS   = 8,   /* (id:i64 has:i32) focus change → configure ACTIVATED + keyboard focus */
-    AWL_T_REFRESH_RATE = 22, /* (root:i64 host:i64 refresh_mhz:i32), oneway */
+    AWL_T_REFRESH_RATE = 22, /* (root:i64 host:i64 refresh_mhz:i32 [display:i32]), oneway */
     AWL_T_SCREENS = 20, /* root-only complete display snapshot */
     AWL_T_PLACEMENT = 21, /* (root:i64) -> display,width,height */
     AWL_T_INPUT   = 9,   /* (id:i64 type:i32 code:i32 x:f y:f v1:f v2:f meta:i32 flags:i32)
@@ -308,6 +308,7 @@ static void evt_dispatch(uid_t owner, uint64_t id, transaction_code_t code, cons
  * goes through rwl+ev_lock+socket flush; must not hold g_state_lock). */
 static void detach_window(uint64_t id) {
     std::lock_guard<std::recursive_mutex> life(g_activity_lock);
+    awl_output_detach(id);
     awl_activity_state(id, 0, 0, 0);
     bool had_kbd = false;
     bool sched_drop = false;      /* was attached → restore the client's cgroups */
@@ -1078,6 +1079,7 @@ static void cb_window_created(void* user, uint64_t id, int32_t pref_w, int32_t p
 
 static void cb_window_destroyed(void* user, uint64_t id) {
     std::lock_guard<std::recursive_mutex> life(g_activity_lock);
+    awl_output_detach(id);
     awl_activity_state(id, 0, 0, 0);
     LOGI("window %llu destroyed", (unsigned long long)id);
     /* the window still resolves here (callback fires before the logic layer
@@ -1838,6 +1840,14 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
             if(s.physical_w<=0||s.physical_h<=0||s.logical_w<=0||s.logical_h<=0||s.rotation<0||s.rotation>270||s.rotation%90)return STATUS_BAD_VALUE;
             for(int j=0;j<i;j++)if(screens[j].id==s.id)return STATUS_BAD_VALUE;
         }
+        // The optional mHz array follows all legacy records, including their strings.
+        int32_t trailing = AParcel_getDataSize(in) - AParcel_getDataPosition(in);
+        if (trailing && trailing != count * 4) return STATUS_BAD_VALUE;
+        for (int i = 0; i < count; ++i) {
+            screens[i].refresh_mhz = -1;
+            if (trailing && (AParcel_readInt32(in, &screens[i].refresh_mhz) != STATUS_OK ||
+                             screens[i].refresh_mhz < 0)) return STATUS_BAD_VALUE;
+        }
         awl_screen_update(screens,count);
         return STATUS_OK;
     }
@@ -1845,13 +1855,18 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
         int64_t id,host;int32_t mhz;
         if(AParcel_readInt64(in,&id)!=STATUS_OK || AParcel_readInt64(in,&host)!=STATUS_OK ||
            AParcel_readInt32(in,&mhz)!=STATUS_OK || mhz<0)return STATUS_BAD_VALUE;
+        int32_t display = 0;
+        int32_t trailing = AParcel_getDataSize(in) - AParcel_getDataPosition(in);
+        if (trailing && (trailing != 4 || AParcel_readInt32(in, &display) != STATUS_OK ||
+                         display < 0)) return STATUS_BAD_VALUE;
         if(!window_ok(id))return STATUS_PERMISSION_DENIED;
+        std::lock_guard<std::recursive_mutex> life(g_activity_lock);
         {
             std::lock_guard<std::mutex> guard(g_state_lock);
             auto it=g_wins.find(id);
             if(it==g_wins.end() || !it->second.attached || it->second.host!=host)return STATUS_OK;
         }
-        awl_output_refresh(mhz);
+        awl_output_refresh(id, display, mhz);
         return STATUS_OK;
     }
     case AWL_T_PLACEMENT: {
@@ -1996,6 +2011,7 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
         }
         if (token) AIBinder_decStrong(token); // readStrongBinder reference
         if (evicted) {
+            awl_output_detach(id);
             LOGI("SURFACE %llu: evicting old holder host=%lld", (unsigned long long)id,
                  (long long)host);
             ctrl_send(evicted, AWL_C_CLOSE);   /* old Activity kills itself (finish) */

@@ -318,6 +318,7 @@ struct awl_surface {
     int pend_acquire_fd;                /* -1 = none */
     uint64_t activity_generation; /* protected by awl_activity.c lock */
     bool activity_ready, activity_egl; /* protected by awl_activity.c lock */
+    uint32_t output_target; /* rwl: Android display ID + 1, zero when detached */
     atomic_int attached;                /* root only: an Android window is attached (renderer
                                           * alive). Commit-time drain is skipped while 0 so a
                                           * minimized window's client parks on buffer starvation
@@ -618,6 +619,8 @@ void awl_screen_setup(void);
 void awl_feature_setup(void);
 void awl_activity_setup(void);
 uint64_t awl_activity_query_root(struct wl_client *client, int *count);
+void awl_output_setup(void);
+void awl_output_snapshot(const awl_screen_info_t *screens, int count);
 void awl_screen_root_created(struct wl_client *client, struct awl_surface *surface, int *width, int *height);
 void awl_screen_surface_gone(uint64_t root);
 void awl_dmabuf_table_setup(void);

@@ -1,0 +1,99 @@
+--- a/src/wayland-server.c
++++ b/src/wayland-server.c
+@@ -99 +99,5 @@
+-	struct wl_list registry_resource_list;
++	/* AWL: registry requests run on per-client dispatch threads while a
++	 * Binder thread may announce or retire outputs. Never call the
++	 * compositor's bind callback under this lock. */
++	pthread_mutex_t registry_lock;
++	struct wl_list registry_resource_list;
+@@ -1081 +1085,2 @@
+-	wl_list_for_each(global, &display->global_list, link)
++	pthread_mutex_lock(&display->registry_lock);
++	wl_list_for_each(global, &display->global_list, link)
+@@ -1109,2 +1114,9 @@
+-	else
+-		global->bind(client, global->data, version, id);
++	else {
++		/* AWL's dynamic globals use generation numbers as their data. */
++		wl_global_bind_func_t bind = global->bind;
++		void *data = global->data;
++		pthread_mutex_unlock(&display->registry_lock);
++		bind(client, data, version, id);
++		return;
++	}
++	pthread_mutex_unlock(&display->registry_lock);
+@@ -1137 +1149,3 @@
+-{
++{
++	struct wl_display *display = resource->data;
++	pthread_mutex_lock(&display->registry_lock);
+@@ -1139 +1153,2 @@
+-}
++	pthread_mutex_unlock(&display->registry_lock);
++}
+@@ -1160 +1175,2 @@
+-	wl_list_insert(&display->registry_resource_list,
++	pthread_mutex_lock(&display->registry_lock);
++	wl_list_insert(&display->registry_resource_list,
+@@ -1170 +1186,2 @@
+-}
++	pthread_mutex_unlock(&display->registry_lock);
++}
+@@ -1261 +1278,2 @@
+-	wl_list_init(&display->registry_resource_list);
++	pthread_mutex_init(&display->registry_lock, NULL);
++	wl_list_init(&display->registry_resource_list);
+@@ -1355 +1373,2 @@
+-	pthread_mutex_destroy(&display->client_list_lock);   /* awl */
++	pthread_mutex_destroy(&display->registry_lock);
++	pthread_mutex_destroy(&display->client_list_lock);   /* awl */
+@@ -1416 +1435,2 @@
+-	if (display->next_global_name >= UINT32_MAX) {
++	pthread_mutex_lock(&display->registry_lock);
++	if (display->next_global_name >= UINT32_MAX) {
+@@ -1417 +1437,2 @@
+-		wl_log("wl_global_create: ran out of global names\n");
++		pthread_mutex_unlock(&display->registry_lock);
++		wl_log("wl_global_create: ran out of global names\n");
+@@ -1422 +1443,2 @@
+-	if (global == NULL)
++	if (global == NULL) {
++		pthread_mutex_unlock(&display->registry_lock);
+@@ -1423 +1445,2 @@
+-		return NULL;
++		return NULL;
++	}
+@@ -1435 +1458 @@
+-		if (wl_global_is_visible(resource->client, global))
++		if (wl_global_is_visible(resource->client, global)) {
+@@ -1440 +1463,4 @@
+-					       global->version);
++					       global->version);
++			wl_client_flush(resource->client);
++		}
++	pthread_mutex_unlock(&display->registry_lock);
+@@ -1472 +1498,2 @@
+-	if (global->removed)
++	pthread_mutex_lock(&display->registry_lock);
++	if (global->removed)
+@@ -1478 +1505 @@
+-		if (wl_global_is_visible(resource->client, global))
++		if (wl_global_is_visible(resource->client, global)) {
+@@ -1480 +1507,3 @@
+-					       global->name);
++					       global->name);
++			wl_client_flush(resource->client);
++		}
+@@ -1483 +1512,2 @@
+-}
++	pthread_mutex_unlock(&display->registry_lock);
++}
+@@ -1489 +1519,2 @@
+-		wl_global_remove(global);
++		wl_global_remove(global);
++	pthread_mutex_lock(&global->display->registry_lock);
+@@ -1491 +1522,2 @@
+-	free(global);
++	pthread_mutex_unlock(&global->display->registry_lock);
++	free(global);

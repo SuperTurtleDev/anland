@@ -19,8 +19,12 @@ static struct wl_compositor *compositor;
 static struct wl_shm *shm;
 static struct xdg_wm_base *wm;
 static struct awl_screen_protocol_v1 *screen;
-static uint32_t screen_name, output_name;
-static struct wl_output *output;
+static uint32_t screen_name;
+static struct output_record {
+    uint32_t name;
+    struct wl_output *proxy;
+} outputs[65];
+static int watch_all;
 static struct wl_buffer *pixels;
 struct window {
     int index, mapped, configured;
@@ -47,21 +51,52 @@ static const struct awl_screen_protocol_v1_listener screen_l={added,removed,chan
 static void bind_screen(void){screen=wl_registry_bind(registry,screen_name,&awl_screen_protocol_v1_interface,1);awl_screen_protocol_v1_add_listener(screen,&screen_l,NULL);}
 static void ping(void*d,struct xdg_wm_base*w,uint32_t s){xdg_wm_base_pong(w,s);}
 static const struct xdg_wm_base_listener wm_l={ping};
-static void output_geometry(void*d,struct wl_output*o,int32_t x,int32_t y,int32_t mw,int32_t mh,int32_t sub,const char*make,const char*model,int32_t transform){}
+static void output_geometry(void*d,struct wl_output*o,int32_t x,int32_t y,int32_t mw,int32_t mh,int32_t sub,const char*make,const char*model,int32_t transform){
+    if(watch_all)printf("output_model %u %s\n",((struct output_record*)d)->name,model);
+}
 static void output_mode(void*d,struct wl_output*o,uint32_t flags,int32_t w,int32_t h,int32_t refresh){
+    if(watch_all)printf("output %u ",((struct output_record*)d)->name);
     printf("output_mode %d %d %d %u\n",w,h,refresh,flags);
 }
 static void output_done(void*d,struct wl_output*o){printf("output_done\n");}
 static void output_scale(void*d,struct wl_output*o,int32_t scale){}
 static const struct wl_output_listener output_l={.geometry=output_geometry,.mode=output_mode,.done=output_done,.scale=output_scale};
+static void bind_output(struct output_record *slot){
+    if(!slot->name||slot->proxy)return;
+    slot->proxy=wl_registry_bind(registry,slot->name,&wl_output_interface,3);
+    wl_output_add_listener(slot->proxy,&output_l,slot);
+}
+static void release_outputs(void){
+    for(int i=0;i<65;i++)if(outputs[i].proxy){
+        wl_output_release(outputs[i].proxy);outputs[i].proxy=NULL;
+    }
+    watch_all=0;
+}
+static void enter(void*d,struct wl_surface*s,struct wl_output*o){
+    if(o&&watch_all)printf("enter %d %u\n",((struct window*)d)->index,((struct output_record*)wl_output_get_user_data(o))->name);
+}
+static void leave(void*d,struct wl_surface*s,struct wl_output*o){
+    if(o&&watch_all)printf("leave %d %u\n",((struct window*)d)->index,((struct output_record*)wl_output_get_user_data(o))->name);
+}
+static const struct wl_surface_listener surface_l={.enter=enter,.leave=leave};
 static void global(void*d,struct wl_registry*r,uint32_t n,const char*iface,uint32_t v){
-    if(!strcmp(iface,"wl_output"))output_name=n;
+    if(!strcmp(iface,"wl_output"))for(int i=0;i<65;i++)if(!outputs[i].name){
+        outputs[i].name=n;
+        if(watch_all)bind_output(&outputs[i]);
+        break;
+    }
     if(!strcmp(iface,"wl_compositor"))compositor=wl_registry_bind(r,n,&wl_compositor_interface,4);
     if(!strcmp(iface,"wl_shm"))shm=wl_registry_bind(r,n,&wl_shm_interface,1);
     if(!strcmp(iface,"xdg_wm_base")){wm=wl_registry_bind(r,n,&xdg_wm_base_interface,1);xdg_wm_base_add_listener(wm,&wm_l,NULL);}
     if(!strcmp(iface,"awl_screen_protocol_v1")){screen_name=n;bind_screen();}
 }
-static void global_removed(void*d,struct wl_registry*r,uint32_t n){}
+static void global_removed(void*d,struct wl_registry*r,uint32_t n){
+    for(int i=0;i<65;i++)if(outputs[i].name==n){
+        if(watch_all)printf("output_removed %u\n",n);
+        if(outputs[i].proxy)wl_output_release(outputs[i].proxy);
+        outputs[i]=(struct output_record){0};
+    }
+}
 static const struct wl_registry_listener registry_l={global,global_removed};
 static void paint(struct window*w){
     wl_surface_attach(w->surface,pixels,0,0);wl_surface_damage_buffer(w->surface,0,0,320,240);wl_surface_commit(w->surface);
@@ -85,7 +120,8 @@ static void destroy_window(struct window*w){
 }
 static void create_window(int i,int parent,int bare){
     struct window*w=&windows[i];if(w->surface){fprintf(stderr,"window already exists\n");exit(1);}
-    w->index=i;w->surface=wl_compositor_create_surface(compositor);if(bare)return;
+    w->index=i;w->surface=wl_compositor_create_surface(compositor);
+    wl_surface_add_listener(w->surface,&surface_l,w);if(bare)return;
     w->xdg=xdg_wm_base_get_xdg_surface(wm,w->surface);xdg_surface_add_listener(w->xdg,&xdg_l,w);
     if(parent>=0){
         struct xdg_positioner*p=xdg_wm_base_create_positioner(wm);xdg_positioner_set_size(p,40,40);xdg_positioner_set_anchor_rect(p,0,0,40,40);
@@ -113,10 +149,12 @@ static int command(const char*cmd){
     else if(!strcmp(cmd,"unbind")&&screen){awl_screen_protocol_v1_destroy(screen);screen=NULL;}
     else if(!strcmp(cmd,"bind")&&!screen)bind_screen();
     else if(!strcmp(cmd,"duplicate"))bind_screen();
-    else if(!strcmp(cmd,"output")&&!output&&output_name){
-        output=wl_registry_bind(registry,output_name,&wl_output_interface,3);wl_output_add_listener(output,&output_l,NULL);
+    else if(!strcmp(cmd,"output")&&outputs[0].name&&!outputs[0].proxy)bind_output(&outputs[0]);
+    else if(!strcmp(cmd,"outputs")){
+        watch_all=1;
+        for(int i=0;i<65;i++)bind_output(&outputs[i]);
     }
-    else if(!strcmp(cmd,"unoutput")&&output){wl_output_release(output);output=NULL;}
+    else if(!strcmp(cmd,"unoutput"))release_outputs();
     else if(sscanf(cmd,"new %d",&i)==1&&i>=0&&i<64)create_window(i,-1,0);
     else if(sscanf(cmd,"bare %d",&i)==1&&i>=0&&i<64)create_window(i,-1,1);
     else if(sscanf(cmd,"popup %d %d",&i,&parent)==2&&i>=0&&i<64&&parent>=0&&parent<64&&windows[parent].xdg)create_window(i,parent,0);
@@ -148,7 +186,7 @@ int main(void){
         }
     }
     for(int i=63;i>=0;i--)destroy_window(&windows[i]);
-    if(output)wl_output_release(output);
+    release_outputs();
     if(screen)awl_screen_protocol_v1_destroy(screen);wl_buffer_destroy(pixels);
     wl_display_roundtrip(display);wl_display_disconnect(display);printf("DONE\n");return 0;
 }

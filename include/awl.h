@@ -163,8 +163,9 @@ void awl_window_resize(uint64_t id, int32_t w, int32_t h);   /* xdg configure */
  * larger than the output had unreachable regions. Any thread. */
 void awl_output_grow(uint32_t w, uint32_t h);
 /* Current Activity display rate, in milli-Hz (0 = unknown). Any thread.
- * Update the shared virtual output and send mode/done to bound resources. */
-void awl_output_refresh(int32_t refresh_mhz);
+ * Report the actual hosting display, independently of launch placement. */
+void awl_output_refresh(uint64_t root, int32_t display, int32_t refresh_mhz);
+void awl_output_detach(uint64_t root);
 /* Android window resized → the renderer's cached ANativeWindow size for this
  * window is stale: drop it, the next frame re-queries and renders at the new
  * size (the original full-screen path). Called from awl_window_resize; any
@@ -403,6 +404,7 @@ int  awl_surface_get_layers(uint64_t root_id, awl_layer_info_t* out, int max);
 typedef struct awl_screen_info {
     int32_t id; char name[256];
     int32_t kind, physical_w, physical_h, logical_w, logical_h, mm_w, mm_h, rotation, dpi;
+    int32_t refresh_mhz; /* -1 if omitted by an older snapshot producer */
 } awl_screen_info_t;
 void awl_screen_update(const awl_screen_info_t *screens, int count);
 int awl_screen_placement(uint64_t root, int *display, int *width, int *height);

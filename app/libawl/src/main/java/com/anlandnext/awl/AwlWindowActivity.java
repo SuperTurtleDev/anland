@@ -680,12 +680,17 @@ public class AwlWindowActivity extends Activity {
         applyTaskIconAsync();   /* the daemon may already hold an icon (re-attach / set before map) */
     }
 
+    @Override public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        pushRefreshRate();
+    }
+
     private Display refreshDisplay() {
         return android.os.Build.VERSION.SDK_INT >= 30 ? getDisplay() : getWindowManager().getDefaultDisplay();
     }
     private final DisplayManager.DisplayListener refreshListener = new DisplayManager.DisplayListener() {
-        public void onDisplayAdded(int displayId) { }
-        public void onDisplayRemoved(int displayId) { }
+        public void onDisplayAdded(int displayId) { onDisplayChanged(displayId); }
+        public void onDisplayRemoved(int displayId) { pushRefreshRate(); }
         public void onDisplayChanged(int displayId) {
             Display d = refreshDisplay();
             if (d != null && d.getDisplayId() == displayId) pushRefreshRate();
@@ -712,9 +717,7 @@ public class AwlWindowActivity extends Activity {
         if (!refreshListening || !attached) return;
         Display d = refreshDisplay();
         if (d == null || !d.isValid()) return;
-        float hz = d.getRefreshRate();
-        long mhz = Float.isFinite(hz) && hz > 0 ? Math.round((double)hz * 1000) : 0;
-        AwlClient.refreshRate(id, host, mhz <= Integer.MAX_VALUE ? (int)mhz : 0);
+        AwlClient.refreshRate(id, host, AwlScreenHost.refreshMhz(d), d.getDisplayId());
     }
 
     private final ClipboardManager.OnPrimaryClipChangedListener clipListener = () -> pushClipboard(true);
@@ -825,6 +828,7 @@ public class AwlWindowActivity extends Activity {
         if (!hasFocus) { if (plugins != null) plugins.focusLost(); cancelScreenInput(); endPadStream(); }
         AwlClient.focus(id, hasFocus);   /* focus notifies the wayland client (configure ACTIVATED) */
         if (hasFocus) {
+            pushRefreshRate();
             tryShowIme();        /* C_IME_SHOW may arrive before focus does (input state kept across re-attach) */
             pushClipboard(false);     /* daemon restart / listener missed the change → re-push while focused */
             applyPointerCapture();   /* the system broke the capture silently on focus loss — re-request (mode unchanged) */

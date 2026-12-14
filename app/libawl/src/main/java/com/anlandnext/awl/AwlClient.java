@@ -233,11 +233,11 @@ final class AwlClient {
         return placement;
     }
 
-    static void refreshRate(long id, long host, int mhz) {
+    static void refreshRate(long id, long host, int mhz, int displayId) {
         IBinder b=get();if(b==null)return;
         Parcel d=Parcel.obtain();
         try {
-            d.writeInterfaceToken(DESCRIPTOR);d.writeLong(id);d.writeLong(host);d.writeInt(mhz);
+            d.writeInterfaceToken(DESCRIPTOR);d.writeLong(id);d.writeLong(host);d.writeInt(mhz);d.writeInt(displayId);
             b.transact(T_REFRESH_RATE,d,null,IBinder.FLAG_ONEWAY);
         } catch(RemoteException e){Log.w(TAG,"display refresh rate",e);} finally{d.recycle();}
     }
