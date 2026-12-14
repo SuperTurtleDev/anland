@@ -52,10 +52,11 @@ final class AwlClient {
         String title;
     }
 
-    private static IBinder s;
+    private static volatile IBinder s;
 
     private static IBinder get() {
-        if (s != null && s.pingBinder()) return s;
+        IBinder cached = s;
+        if (cached != null && cached.pingBinder()) return cached;
         s = null;
         try {
             Class<?> sm = Class.forName("android.os.ServiceManager");

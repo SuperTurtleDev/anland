@@ -50,6 +50,7 @@ public class MainActivity extends Activity {
     /** daemon window events → one coalesced snapshot pull (a re-attach bursts
      *  detach+attach; a window going away bursts destroy+detach) */
     private final Awl.Callback events = new Awl.Callback() {
+        @Override public void onConnectionChanged(boolean connected) { scheduleRefresh(); }
         @Override public void onWindowCreated(long id, String title) { scheduleRefresh(); }
         @Override public void onWindowDestroyed(long id) { scheduleRefresh(); }
         @Override public void onWindowAttached(long id) { scheduleRefresh(); }
@@ -88,6 +89,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         Awl.registerCallback(events);   /* live list updates while resumed (daemon disconnects a paused subscriber) */
+        handler.removeCallbacks(refresher);
         refresh();
     }
 
@@ -109,6 +111,8 @@ public class MainActivity extends Activity {
         List<Awl.WlWindow> wins = Awl.getWindows();
         if (wins == null) {
             status.setText(R.string.status_daemon_unreachable);
+            handler.removeCallbacks(refresher);
+            handler.postDelayed(refresher, 8000);
             return;
         }
         Awl.ensureSubscribed();   /* daemon restarted under us → re-subscribe the event stream */
@@ -138,7 +142,7 @@ public class MainActivity extends Activity {
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView st = new TextView(this);
-        st.setText(w.attached ? "Attached" : "Detached");
+        st.setText(w.attached ? R.string.state_attached_foreground : R.string.state_detached_kept);
         st.setTextSize(13);
         st.setTextColor(w.attached ? Color.rgb(0, 128, 0) : Color.rgb(160, 96, 0));
         r.addView(st);
