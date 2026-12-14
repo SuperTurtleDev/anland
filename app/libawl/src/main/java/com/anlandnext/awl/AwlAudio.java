@@ -2,7 +2,9 @@ package com.anlandnext.awl;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import com.anlandnext.awl.PlaybackPolicy.Focus;
 import android.media.*;
 import android.os.*;
 import android.system.*;
@@ -21,8 +23,14 @@ final class AwlAudio {
     private final Map<Integer, Endpoint> endpoints = new HashMap<>();
     private boolean active;
     private boolean permissionRequested;
-    private int focusUsers, focusGeneration;
-    private boolean focusLost;
+    private int focusUsers;
+    private final PlaybackPolicy playback = new PlaybackPolicy();
+    private final SharedPreferences preferences;
+    private final SharedPreferences.OnSharedPreferenceChangeListener listener = (prefs, key) -> {
+        synchronized (AwlAudio.this) {
+            if (!active && !prefs.getBoolean("background_audio", false)) setActive(false);
+        }
+    };
     private AudioFocusRequest focusRequest;
     private static final AudioAttributes OUTPUT_ATTRIBUTES = new AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -30,17 +38,23 @@ final class AwlAudio {
 
     private synchronized void acquireFocus() throws Failure {
         if (focusUsers != 0) {
-            if (focusLost) fail(5);
+            if (playback.focus() != Focus.PLAY) fail(5);
             focusUsers++; return;
         }
-        final int generation = ++focusGeneration;
+        final int generation = playback.begin();
         focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(OUTPUT_ATTRIBUTES).setWillPauseWhenDucked(true)
                 .setOnAudioFocusChangeListener(change -> {
-                    if (change >= 0) return;
+                    Focus next;
+                    switch (change) {
+                        case AudioManager.AUDIOFOCUS_GAIN: next = Focus.PLAY; break;
+                        case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
+                        case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK: next = Focus.WAIT; break;
+                        case AudioManager.AUDIOFOCUS_LOSS: next = Focus.STOP; break;
+                        default: return;
+                    }
                     synchronized (AwlAudio.this) {
-                        if (generation != focusGeneration || focusUsers == 0) return;
-                        focusLost = true;
+                        if (focusUsers == 0 || !playback.update(generation, next) || next != Focus.STOP) return;
                         for (Endpoint e : endpoints.values())
                             for (Stream stream : e.streams.values())
                                 if (stream.dir == 0) stream.close();
@@ -49,11 +63,11 @@ final class AwlAudio {
         if (manager.requestAudioFocus(focusRequest) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             manager.abandonAudioFocusRequest(focusRequest); focusRequest = null; fail(5);
         }
-        focusLost = false; focusUsers = 1;
+        focusUsers = 1;
     }
     private synchronized void releaseFocus() {
         if (--focusUsers == 0) {
-            focusGeneration++;
+            playback.end();
             manager.abandonAudioFocusRequest(focusRequest); focusRequest = null;
         }
     }
@@ -61,8 +75,21 @@ final class AwlAudio {
     AwlAudio(Activity activity) {
         this.activity = activity;
         manager = activity.getSystemService(AudioManager.class);
+        preferences = activity.getSharedPreferences("awl", Activity.MODE_PRIVATE);
+    }
+    synchronized void pause(boolean keepPlayback) {
+        active = false;
+        if (keepPlayback && !endpoints.isEmpty()) {
+            preferences.registerOnSharedPreferenceChangeListener(listener);
+            keepPlayback = preferences.getBoolean("background_audio", false);
+        }
+        if (!keepPlayback) { setActive(false); return; }
+        for (Endpoint endpoint : endpoints.values())
+            for (Stream stream : endpoint.streams.values())
+                if (!PlaybackPolicy.keepOnPause(keepPlayback, stream.dir)) stream.close();
     }
     synchronized void setActive(boolean value) {
+        preferences.unregisterOnSharedPreferenceChangeListener(listener);
         active = value;
         if (!value) {
             for (Endpoint e : endpoints.values()) e.close();
@@ -86,11 +113,21 @@ final class AwlAudio {
         for (int v : values) if (v == n) return true;
         return false;
     }
-    private boolean present(AudioDeviceInfo dev, int direction) {
+    private AudioDeviceInfo resolve(AudioDeviceInfo dev, int direction) {
+        int type = dev.getType();
+        boolean bluetooth = direction == 0 && (type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == AudioDeviceInfo.TYPE_HEARING_AID
+                || (Build.VERSION.SDK_INT >= 31 && (type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                || type == AudioDeviceInfo.TYPE_BLE_SPEAKER)));
+        AudioDeviceInfo found = null;
         for (AudioDeviceInfo d : manager.getDevices(direction == 0 ?
-                AudioManager.GET_DEVICES_OUTPUTS : AudioManager.GET_DEVICES_INPUTS))
-            if (d.getId() == dev.getId()) return true;
-        return false;
+                AudioManager.GET_DEVICES_OUTPUTS : AudioManager.GET_DEVICES_INPUTS)) {
+            if (!PlaybackPolicy.sameDevice(dev.getId(), type, dev.getAddress(), bluetooth,
+                    d.getId(), d.getType(), d.getAddress())) continue;
+            if (found != null) return null;
+            found = d;
+        }
+        return found;
     }
     private static int encoding(int format) {
         switch (format) {
@@ -182,6 +219,12 @@ final class AwlAudio {
                 if (stream != null) stream.close();
                 success(reply, new int[0], ""); return;
             }
+            if (op == 5) {
+                Endpoint e = endpoints.get(endpoint);
+                Stream s = e == null ? null : e.streams.get(token);
+                if (active && s != null) s.start();
+                success(reply, new int[0], ""); return;
+            }
             if (!active || manager == null) fail(1);
             if (op == 1) {
                 if (endpoint <= 0 || endpoints.size() >= 32) fail(5);
@@ -190,16 +233,11 @@ final class AwlAudio {
             }
             Endpoint e = endpoints.get(endpoint);
             if (e == null) fail(1);
-            if (op == 5) {
-                Stream s = e.streams.get(token);
-                if (s != null) s.start();
-                success(reply, new int[0], ""); return;
-            }
             if (dir < 0 || dir > 1) fail(6);
             if (op == 2) { success(reply, new int[]{e.devices[dir].length}, ""); return; }
             if (id < 0 || id >= e.devices[dir].length) fail(2);
-            AudioDeviceInfo dev = e.devices[dir][id];
-            if (!present(dev, dir)) fail(1);
+            AudioDeviceInfo dev = resolve(e.devices[dir][id], dir);
+            if (dev == null) fail(1);
             List<int[]> supported = specs(dev, dir);
             if (op == 3) {
                 int[] values = new int[1 + supported.size() * 3];
@@ -220,8 +258,15 @@ final class AwlAudio {
                     != PackageManager.PERMISSION_GRANTED) {
                 if (!permissionRequested) {
                     permissionRequested = true;
-                    activity.runOnUiThread(() -> activity.requestPermissions(
-                            new String[]{Manifest.permission.RECORD_AUDIO}, 701));
+                    activity.runOnUiThread(() -> {
+                        synchronized (AwlAudio.this) {
+                            if (!active || activity.isFinishing() || activity.isDestroyed()) {
+                                permissionRequested = false;
+                                return;
+                            }
+                            activity.requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 701);
+                        }
+                    });
                 }
                 fail(4);
             }
@@ -256,6 +301,9 @@ final class AwlAudio {
         final Endpoint endpoint;
         final int token, dir, frame, rate;
         final AudioDeviceInfo device;
+        final AudioFormat format;
+        int outputId;
+        final PlaybackPolicy.Retry retry = new PlaybackPolicy.Retry();
         final AtomicBoolean stopped = new AtomicBoolean();
         volatile boolean started;
         boolean holdsFocus;
@@ -276,13 +324,10 @@ final class AwlAudio {
             buffer = ByteBuffer.allocateDirect(size);
             bytes = new byte[size];
             try {
-                AudioFormat format = new AudioFormat.Builder().setEncoding(enc)
+                format = new AudioFormat.Builder().setEncoding(enc)
                         .setSampleRate(rate).setChannelMask(cm).build();
                 if (dir == 0) {
-                    track = new AudioTrack.Builder().setAudioFormat(format)
-                            .setAudioAttributes(OUTPUT_ATTRIBUTES)
-                            .setBufferSizeInBytes(size).setTransferMode(AudioTrack.MODE_STREAM).build();
-                    if (track.getState() != AudioTrack.STATE_INITIALIZED || !track.setPreferredDevice(device)) fail(1);
+                    openOutput(device);
                     acquireFocus(); holdsFocus = true;
                 } else {
                     record = new AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.MIC)
@@ -298,6 +343,17 @@ final class AwlAudio {
                 Os.fcntlInt(server.getFileDescriptor(), OsConstants.F_SETFL, OsConstants.O_NONBLOCK);
                 // The capture object is initialized, but never started here.
             } catch (Exception ex) { disposeUnlaunched(); throw ex; }
+        }
+        private void openOutput(AudioDeviceInfo dev) throws Failure {
+            track = new AudioTrack.Builder().setAudioFormat(format)
+                    .setAudioAttributes(OUTPUT_ATTRIBUTES)
+                    .setBufferSizeInBytes(bytes.length).setTransferMode(AudioTrack.MODE_STREAM).build();
+            if (track.getState() != AudioTrack.STATE_INITIALIZED || !track.setPreferredDevice(dev)) fail(1);
+            outputId = dev.getId();
+        }
+        private void loseOutput(long now) {
+            retry.lost(now);
+            if (track != null) { track.release(); track = null; }
         }
         void launch() { new Thread(this, "awl-audio-" + token).start(); }
         void start() { if (dir == 1 && !stopped.get()) started = true; }
@@ -321,19 +377,18 @@ final class AwlAudio {
             if (holdsFocus) { holdsFocus = false; releaseFocus(); }
             endpoint.streams.remove(token, this);
         }
-        private boolean healthy(boolean running, long elapsed) {
-            if (!present(device, dir)) return false;
+        private boolean captureHealthy(boolean running, long elapsed) {
+            if (resolve(device, dir) == null) return false;
             if (!running) return true;
-            AudioDeviceInfo routed = dir == 0 ? track.getRoutedDevice() : record.getRoutedDevice();
+            AudioDeviceInfo routed = record.getRoutedDevice();
             if (routed != null && routed.getId() != device.getId()) return false;
             if (routed == null && elapsed > 2000) return false;
-            if (dir == 0) return track.getPlayState() == AudioTrack.PLAYSTATE_PLAYING;
             AudioRecordingConfiguration cfg = record.getActiveRecordingConfiguration();
             return record.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING &&
                     (cfg == null || !cfg.isClientSilenced());
         }
         @Override public void run() {
-            boolean running = false;
+            boolean running = false, routedOutput = false;
             long since = SystemClock.elapsedRealtime(), nextHealth = 0;
             int pending = 0;
             long transferred = 0;
@@ -341,25 +396,67 @@ final class AwlAudio {
                 FileDescriptor fd = server.getFileDescriptor();
                 StructPollfd poll = new StructPollfd(); poll.fd = fd;
                 while (!stopped.get()) {
-                    if (!running && (dir == 0 || started)) {
-                        if (dir == 0) track.play(); else record.startRecording();
-                        running = true; since = SystemClock.elapsedRealtime();
-                        Log.i(TAG, "started token=" + token + " direction=" + dir + " device=" + device.getId());
-                    }
                     long now = SystemClock.elapsedRealtime();
-                    if (now >= nextHealth) {
-                        if (!healthy(running, now - since)) break;
-                        nextHealth = now + 100;
+                    boolean waiting = false;
+                    if (dir == 0) {
+                        Focus focus = playback.focus();
+                        if (focus == Focus.STOP || retry.expired(now)) break;
+                        if (running && focus == Focus.WAIT) {
+                            track.pause(); running = false;
+                        }
+                        if (now >= nextHealth || (!running && track != null && focus == Focus.PLAY)) {
+                            AudioDeviceInfo target = resolve(device, dir);
+                            if (target == null || (track != null && target.getId() != outputId)) {
+                                loseOutput(now); running = false;
+                            }
+                            if (track == null && target != null && focus == Focus.PLAY) {
+                                try { openOutput(target); }
+                                catch (Failure | IllegalStateException ex) { loseOutput(now); }
+                            }
+                            nextHealth = now + (track == null ? 250 : 100);
+                        }
+                        if (!running && focus == Focus.PLAY && track != null && !stopped.get()) {
+                            // Some devices report the actual route only after the first write.
+                            // Keep the track muted until that route has been verified.
+                            if (track.setVolume(0f) != AudioTrack.SUCCESS) break;
+                            routedOutput = false;
+                            track.play(); running = true; since = now;
+                            Log.i(TAG, "playing token=" + token + " device=" + outputId);
+                        }
+                        if (running) {
+                            AudioDeviceInfo route = track.getRoutedDevice();
+                            if (track.getPlayState() != AudioTrack.PLAYSTATE_PLAYING ||
+                                    (route == null ? now - since > 2000 : route.getId() != outputId)) {
+                                loseOutput(now); running = false; nextHealth = now + 250;
+                            } else if (route != null && !routedOutput) {
+                                if (track.setVolume(1f) != AudioTrack.SUCCESS) break;
+                                routedOutput = true;
+                            } else if (route == null && routedOutput) {
+                                loseOutput(now); running = false; nextHealth = now + 250;
+                            }
+                        }
+                        waiting = !running;
+                    } else {
+                        if (!running && started && !stopped.get()) {
+                            record.startRecording(); running = true; since = now;
+                        }
+                        if (now >= nextHealth) {
+                            if (!captureHealthy(running, now - since)) break;
+                            nextHealth = now + 100;
+                        }
                     }
-                    poll.events = (short)((dir == 1 || pending < bytes.length ? OsConstants.POLLIN : 0) |
+                    // events=0 still reports errors and peer hangup without draining PCM.
+                    poll.events = waiting ? 0 : (short)((dir == 1 || pending < bytes.length ? OsConstants.POLLIN : 0) |
                             (dir == 1 && pending > 0 ? OsConstants.POLLOUT : 0));
-                    try { Os.poll(new StructPollfd[]{poll}, 10); }
+                    try { Os.poll(new StructPollfd[]{poll}, waiting ? 50 : 10); }
                     catch (ErrnoException ex) {
                         if (ex.errno == OsConstants.EINTR) continue;
                         throw ex;
                     }
                     if ((poll.revents & (OsConstants.POLLHUP | OsConstants.POLLERR | OsConstants.POLLNVAL)) != 0) break;
+                    if (stopped.get()) break;
                     if (dir == 0) {
+                        if (waiting || playback.focus() != Focus.PLAY) continue;
                         if (pending < bytes.length && (poll.revents & OsConstants.POLLIN) != 0) {
                             int n = Os.read(fd, bytes, pending, bytes.length - pending);
                             if (n == 0) break;
@@ -369,7 +466,12 @@ final class AwlAudio {
                         if (whole > 0) {
                             buffer.clear(); buffer.put(bytes, 0, whole); buffer.flip();
                             int n = track.write(buffer, whole, AudioTrack.WRITE_NON_BLOCKING);
+                            if (n == AudioTrack.ERROR_DEAD_OBJECT) {
+                                loseOutput(now); running = false; nextHealth = now + 250;
+                                continue;
+                            }
                             if (n < 0) break;
+                            if (n > 0 && routedOutput) retry.routed();
                             transferred += n;
                             System.arraycopy(bytes, n, bytes, 0, pending - n); pending -= n;
                         }
@@ -398,7 +500,8 @@ final class AwlAudio {
                 if (!stopped.get()) Log.w(TAG, "stream ended token=" + token, ex);
             } finally {
                 try {
-                    AudioDeviceInfo routed = dir == 0 ? track.getRoutedDevice() : record.getRoutedDevice();
+                    AudioDeviceInfo routed = dir == 1 ? record.getRoutedDevice()
+                            : track == null ? null : track.getRoutedDevice();
                     Log.i(TAG, "ending token=" + token + " direction=" + dir + " bytes=" + transferred +
                             " routed=" + (routed == null ? -1 : routed.getId()) +
                             (track == null ? "" : " played_frames=" + Integer.toUnsignedLong(track.getPlaybackHeadPosition())));
