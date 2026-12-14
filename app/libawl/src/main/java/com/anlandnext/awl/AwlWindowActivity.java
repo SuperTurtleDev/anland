@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.hardware.display.DisplayManager;
 import android.view.Display;
 import android.content.ClipData;
-import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.os.Binder;
 import android.os.Bundle;
@@ -137,15 +136,7 @@ public class AwlWindowActivity extends Activity {
     private String taskTitle;          /* last known client title (Recents label) */
     private android.graphics.Bitmap taskIcon;   /* last fetched toplevel icon */
 
-    /* ---- Clipboard bridge (static shared = consistent across windows,
-     *      single process) ----
-     * lastClipWritten: text we wrote via C_CLIP_WRITE — setPrimaryClip fires
-     * the listener too, so compare-and-suppress the echo push (otherwise
-     * wl↔Android loops forever).
-     * lastClipPushed:  text last pushed to the daemon (repeated focus changes
-     * don't re-push). */
-    private static String sLastClipWritten;
-    private static String sLastClipPushed;
+    private static final ClipboardSync CLIPBOARD = new ClipboardSync();
     private ClipboardManager clipMgr;
 
     /* ---- IME state (pushed by daemon ctrl + written by InputConnection; all on the UI thread) ---- */
@@ -316,9 +307,10 @@ public class AwlWindowActivity extends Activity {
             /* the wl-side selection died with the daemon — clear the push
              * bookkeeping; once a new daemon is up, the focused window
              * re-pushes the current clipboard */
-            sLastClipPushed = null;
-            sLastClipWritten = null;
-            runOnUiThread(() -> finishAndDropTask());
+            runOnUiThread(() -> {
+                CLIPBOARD.reset();
+                finishAndDropTask();
+            });
         }
     };
 
@@ -679,7 +671,10 @@ public class AwlWindowActivity extends Activity {
             return;
         }
         if (plugins != null) plugins.startAlwaysOn();   /* daemon ready → host-owned auto services */
-        if (hasWindowFocus()) AwlClient.focus(id, true);
+        if (hasWindowFocus()) {
+            AwlClient.focus(id, true);
+            pushClipboard(false);
+        }
         syncRefreshListener();
         pushRefreshRate();
         applyTaskIconAsync();   /* the daemon may already hold an icon (re-attach / set before map) */
@@ -722,56 +717,42 @@ public class AwlWindowActivity extends Activity {
         AwlClient.refreshRate(id, host, mhz <= Integer.MAX_VALUE ? (int)mhz : 0);
     }
 
-    /* ---- Clipboard bridge ----
-     * Android→wl: read while focused (background reads restricted on
-     * Android 10+) → T_CLIPBOARD push; three entry points — listener +
-     * focus-gained + onResume (the latter two cover "listener missed the
-     * change" cases such as a daemon restart). Plain-text bridge only. */
+    private final ClipboardManager.OnPrimaryClipChangedListener clipListener = () -> pushClipboard(true);
 
-    private final ClipboardManager.OnPrimaryClipChangedListener clipListener =
-            new ClipboardManager.OnPrimaryClipChangedListener() {
-        @Override
-        public void onPrimaryClipChanged() {
-            pushClipboard();
-        }
-    };
-
-    /** Read the current clipboard as text; null when absent / not coercible
-     *  to text / read restricted. Any item is coerced (coerceToText handles
-     *  HTML/URI/Intent items). */
-    private String readClipText() {
-        if (clipMgr == null) return null;
+    private void pushClipboard(boolean changed) {
+        if (clipMgr == null || !attached || !hasWindowFocus() || !audioResumed || id < 0) return;
         try {
-            ClipData cd = clipMgr.getPrimaryClip();
-            if (cd == null || cd.getItemCount() == 0) return null;
-            ClipDescription d = cd.getDescription();
-            if (d != null && d.hasMimeType("image/*") && !d.hasMimeType("text/*"))
-                return null;   /* pure image clip: nothing to bridge */
-            CharSequence cs = cd.getItemAt(0).coerceToText(this);
-            if (cs == null || cs.length() == 0) return null;
-            return cs.toString();
-        } catch (SecurityException e) {
-            Log.w(TAG, "win " + id + ": clipboard read denied");
-            return null;
+            ClipData clip = clipMgr.getPrimaryClip();
+            String text;
+            if (clip == null) {
+                // A null result at resume can mean restricted access. Only a
+                // focused change notification can signal an explicit clear.
+                if (!changed || !hasWindowFocus() || clipMgr.hasPrimaryClip()) return;
+                text = "";
+            } else {
+                if (clip.getItemCount() == 0) return;
+                CharSequence value = clip.getItemAt(0).getText();
+                if (value == null) return; // Never open content URIs on the UI thread.
+                text = value.toString();
+            }
+            CLIPBOARD.push(text, t -> AwlClient.clipboard(id, t));
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Clipboard read unavailable");
         }
     }
 
-    private void pushClipboard() {
-        if (!hasWindowFocus()) return;   /* background reads restricted; re-pushed on focus-gained */
-        String t = readClipText();
-        if (t == null) return;
-        if (t.length() > 256 * 1024) t = t.substring(0, 256 * 1024);
-        if (t.equals(sLastClipWritten) || t.equals(sLastClipPushed)) return;
-        sLastClipPushed = t;
-        AwlClient.clipboard(id, t);
-    }
-
-    /** wl client set_selection → write the Android clipboard (UI thread; sent by daemon ctrl) */
-    private void writeClipboard(String t) {
-        sLastClipWritten = t;   /* record first: setPrimaryClip fires our own listener */
-        if (clipMgr == null) return;
-        if (t.isEmpty()) clipMgr.clearPrimaryClip();
-        else clipMgr.setPrimaryClip(ClipData.newPlainText("anland", t));
+    private void writeClipboard(String value) {
+        if (clipMgr == null || !attached || isFinishing()) return;
+        CLIPBOARD.write(value, text -> {
+            try {
+                if (text.isEmpty()) clipMgr.clearPrimaryClip();
+                else clipMgr.setPrimaryClip(ClipData.newPlainText("anland", text));
+                return true;
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Clipboard write unavailable");
+                return false;
+            }
+        });
     }
 
     /* ---- Lifecycle → control-channel reports ---- */
@@ -807,7 +788,7 @@ public class AwlWindowActivity extends Activity {
                 && sv.getHolder().getSurface() != null
                 && sv.getHolder().getSurface().isValid())
             sendSurface(sv.getHolder(), lastW, lastH);
-        if (wasAttached) { syncRefreshListener(); pushRefreshRate(); }
+        if (wasAttached) { syncRefreshListener(); pushRefreshRate(); pushClipboard(false); }
         fireHost((cbs, win, act) -> cbs.onHostResume(win, act));
         Log.i(TAG, "win " + id + " RESUME");
         /* capture state is daemon-owned: the SURFACE re-attach re-pushes
@@ -845,7 +826,7 @@ public class AwlWindowActivity extends Activity {
         AwlClient.focus(id, hasFocus);   /* focus notifies the wayland client (configure ACTIVATED) */
         if (hasFocus) {
             tryShowIme();        /* C_IME_SHOW may arrive before focus does (input state kept across re-attach) */
-            pushClipboard();     /* daemon restart / listener missed the change → re-push while focused */
+            pushClipboard(false);     /* daemon restart / listener missed the change → re-push while focused */
             applyPointerCapture();   /* the system broke the capture silently on focus loss — re-request (mode unchanged) */
         }
         Log.i(TAG, "win " + id + " focus=" + hasFocus);

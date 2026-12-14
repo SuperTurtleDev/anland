@@ -58,6 +58,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <string.h>
 #include <unistd.h>   /* close: receive fd */
 
@@ -85,8 +86,22 @@ static struct {
 } g_drag;
 
 static struct awl_data_source* g_selection;
+static uint64_t g_clip_generation; /* dd_lock: a slow pipe must not win over newer selections */
+static pthread_mutex_t g_clip_send = PTHREAD_MUTEX_INITIALIZER;
+#define AWL_CLIP_MAX (256 * 1024)
+#define AWL_CLIP_TIMEOUT_MS 2000
+
+static void clip_deliver(uint64_t generation, uint64_t win, const char* text) {
+    pthread_mutex_lock(&g_clip_send);
+    pthread_mutex_lock(&g_srv.dd_lock);
+    bool current = generation == g_clip_generation;
+    pthread_mutex_unlock(&g_srv.dd_lock);
+    if (current && g_srv.cbs.clipboard_text)
+        g_srv.cbs.clipboard_text(g_srv.cbs.user, win, text);
+    pthread_mutex_unlock(&g_clip_send);
+}
 static struct wl_client* g_dd_focus_client;   /* keyboard focus client (selection receiver) */
-static struct awl_data_source* g_clip_src;    /* resident internal source for the Android clipboard (res=NULL; created only by the T_CLIPBOARD thread) */
+static struct awl_data_source* g_clip_src;    /* resident internal source for the Android clipboard (res=NULL; created during setup) */
 static char* g_clip_text;                     /* current Android clipboard text (dd_lock; snapshotted by fill_fd) */
 
 static struct wl_client* client_of(struct wl_resource* res) {
@@ -362,7 +377,7 @@ static void ds_destroy(struct wl_client* c, struct wl_resource* res) {
 static void source_teardown_locked(struct awl_data_source* src, int* was_selection) {
     pthread_mutex_lock(&g_srv.dd_lock);
     *was_selection = g_selection == src;
-    if (*was_selection) g_selection = NULL;
+    if (*was_selection) { g_selection = NULL; ++g_clip_generation; }
     if (g_drag.active && g_drag.src == src) {
         g_drag.src = NULL;
         drag_cancel_locked();
@@ -476,6 +491,7 @@ static void dd_set_selection(struct wl_client* c, struct wl_resource* res,
     }
     struct awl_data_source* old = g_selection;
     g_selection = src;
+    uint64_t generation = ++g_clip_generation;
     LOGI("selection set: src=%p mimes=%d", (void*)src,
             src ? wl_list_length(&src->mimes) : 0);
     /* wl→Android push: with a source → fetch text on a detached thread
@@ -485,9 +501,8 @@ static void dd_set_selection(struct wl_client* c, struct wl_resource* res,
     if (src)
         selection_push_android_locked(src);
     pthread_mutex_unlock(&g_srv.dd_lock);
-    if (!src && g_srv.cbs.clipboard_text)
-        g_srv.cbs.clipboard_text(g_srv.cbs.user, 0, "");
-    if (old && old->res && old != g_clip_src) {   /* replaced source gets cancelled */
+    if (!src) clip_deliver(generation, 0, "");
+    if (old && old != src && old->res && old != g_clip_src) {   /* replaced source gets cancelled */
         wl_data_source_send_cancelled(old->res);
         wl_client_flush(client_of(old->res));
     }
@@ -560,7 +575,7 @@ void awl_datadev_internal_gone(struct awl_data_source* src) {
  * Bidirectional text bridge; Android clipboard reads and writes both go
  * through an Activity (background reads are restricted on Android 10+,
  * writes take the same channel for symmetry); echo suppression lives on the
- * APK side (static lastClipWritten/lastPushed, shared by all windows — same
+ * APK side (ClipboardSync, shared by all windows — same
  * process):
  *   wl→Android: client set_selection → a dedicated thread reads text/plain
  *     from the pipe (the blocking read keeps the dispatch thread free) →
@@ -570,21 +585,49 @@ void awl_datadev_internal_gone(struct awl_data_source* src) {
  *     via T_CLIPBOARD → awl_datadev_android_clip → the resident internal
  *     source takes over the selection + notifies the focus side. */
 
-/* Internal source data callback: write the cached text into the requester's
- * fd. Contract (awl_internal.h): the caller already holds rwl+dd — no locks
- * may be taken here; text ≤256KB, the requester (who initiated receive)
- * reads promptly, so the pipe write returns immediately. */
+/* Never block the Wayland dispatch thread (or hold dd_lock) waiting for
+ * a reader. The worker owns an immutable snapshot and the transferred fd. */
+struct clip_write { int fd; size_t len; char text[]; };
+static void* clip_write_thread(void* arg) {
+    struct clip_write* w = arg;
+    sigset_t mask;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGPIPE);
+    pthread_sigmask(SIG_BLOCK, &mask, NULL);
+    uint32_t deadline = awl_now_ms() + AWL_CLIP_TIMEOUT_MS;
+    size_t off = 0;
+    while (off < w->len) {
+        int32_t remaining = (int32_t)(deadline - awl_now_ms());
+        if (remaining <= 0) break;
+        struct pollfd pfd = {w->fd, POLLOUT, 0};
+        int ready = poll(&pfd, 1, remaining);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0 || !(pfd.revents & POLLOUT)) break;
+        size_t chunk = w->len - off;
+        ssize_t n = write(w->fd, w->text + off, chunk > 4096 ? 4096 : chunk);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (n <= 0) break;
+        off += (size_t)n;
+    }
+    close(w->fd);
+    free(w);
+    return NULL;
+}
+
 static void clip_fill_fd(struct awl_data_source* src, const char* mime, int fd) {
     (void)src; (void)mime;
     size_t len = g_clip_text ? strlen(g_clip_text) : 0;
-    size_t off = 0;
-    while (off < len) {
-        ssize_t n = write(fd, g_clip_text + off, len - off);
-        if (n <= 0) {
-            if (n < 0 && errno == EINTR) continue;
-            break;
+    struct clip_write* w = len ? malloc(sizeof(*w) + len) : NULL;
+    if (w) {
+        w->fd = fd;
+        w->len = len;
+        memcpy(w->text, g_clip_text, len);
+        pthread_t thread;
+        if (!pthread_create(&thread, NULL, clip_write_thread, w)) {
+            pthread_detach(thread);
+            return;
         }
-        off += (size_t)n;
+        free(w);
     }
     close(fd);
 }
@@ -593,13 +636,7 @@ static void clip_fill_fd(struct awl_data_source* src, const char* mime, int fd) 
  * empty string = clear the selection. Duplicate pushes of the same text
  * (including while our own source is in place) only update the cache. */
 void awl_datadev_android_clip(const char* utf8) {
-    if (!g_clip_src) {
-        g_clip_src = awl_datadev_internal_source(clip_fill_fd);
-        if (!g_clip_src) return;
-        awl_datadev_internal_mime(g_clip_src, "text/plain;charset=utf-8");
-        awl_datadev_internal_mime(g_clip_src, "text/plain");
-    }
-    if (!utf8) utf8 = "";
+    if (!g_clip_src || !utf8 || strlen(utf8) > AWL_CLIP_MAX) return;
     char* nt = strdup(utf8);
     if (!nt) return;
     pthread_rwlock_rdlock(&g_srv.rwl);
@@ -608,8 +645,10 @@ void awl_datadev_android_clip(const char* utf8) {
     struct awl_data_source* old = g_selection;
     free(g_clip_text);
     g_clip_text = nt;
-    if (!quiet)
+    if (!quiet) {
+        ++g_clip_generation;
         g_selection = *utf8 ? g_clip_src : NULL;
+    }
     pthread_mutex_unlock(&g_srv.dd_lock);
     if (!quiet && old && old != g_clip_src && old->res) {   /* external source being displaced */
         wl_data_source_send_cancelled(old->res);
@@ -623,10 +662,25 @@ void awl_datadev_android_clip(const char* utf8) {
 
 /* ---- wl→Android text extraction (dedicated thread, keeps the client dispatch thread free) ---- */
 
-#define AWL_CLIP_MAX (256 * 1024)   /* within the binder oneway limit */
-#define AWL_CLIP_TIMEOUT_MS 500
+/* Android strings and text/plain are UTF-8 here. Reject NUL, overlong
+ * encodings, truncated sequences, surrogate code points and > U+10ffff. */
+static bool clip_utf8(const unsigned char* text, size_t len) {
+    for (size_t i = 0; i < len;) {
+        unsigned c = text[i++];
+        if (c == 0) return false;
+        if (c < 0x80) continue;
+        if (c < 0xc2 || c > 0xf4) return false;
+        unsigned n = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
+        if (len - i < n || (c == 0xe0 && text[i] < 0xa0) ||
+            (c == 0xed && text[i] > 0x9f) || (c == 0xf0 && text[i] < 0x90) ||
+            (c == 0xf4 && text[i] > 0x8f)) return false;
+        while (n--) if ((text[i++] & 0xc0) != 0x80) return false;
+    }
+    return true;
+}
 
 struct clip_fetch {
+    uint64_t generation;
     int fd;
     uint64_t win;
 };
@@ -648,9 +702,10 @@ static void* clip_fetch_thread(void* arg) {
             ssize_t n = read(cf->fd, chunk, sizeof chunk);
             if (n < 0) { if (errno == EINTR || errno == EAGAIN) continue; break; }
             if (n == 0) { eof = 1; break; }
+            if (len + (size_t)n > AWL_CLIP_MAX) break;
             if (len + (size_t)n + 1 > cap) {
-                if (len + (size_t)n + 1 > AWL_CLIP_MAX) break;   /* over the limit, give up */
                 cap = (len + (size_t)n + 1) * 2;
+                if (cap > AWL_CLIP_MAX + 1) cap = AWL_CLIP_MAX + 1;
                 char* nd = realloc(data, cap);
                 if (!nd) break;
                 data = nd;
@@ -660,10 +715,9 @@ static void* clip_fetch_thread(void* arg) {
         }
     }
     close(cf->fd);
-    if (data && eof && len) {
+    if (data && eof && len && clip_utf8((const unsigned char*)data, len)) {
         data[len] = 0;
-        if (g_srv.cbs.clipboard_text)
-            g_srv.cbs.clipboard_text(g_srv.cbs.user, cf->win, data);
+        clip_deliver(cf->generation, cf->win, data);
     } else {
         LOGE("clip fetch: incomplete (eof=%d len=%zu) — dropped", eof, len);
     }
@@ -714,6 +768,7 @@ static void selection_push_android_locked(struct awl_data_source* src) {
     if (cf) {
         cf->fd = pfd[0];
         cf->win = win;
+        cf->generation = g_clip_generation;
         pthread_t t;
         pthread_attr_t attr;
         pthread_attr_init(&attr);
@@ -1094,6 +1149,11 @@ void awl_datadev_setup(void) {
     wl_list_init(&g_srv.data_sources);
     wl_list_init(&g_srv.data_offers);
     pthread_mutex_init(&g_srv.dd_lock, NULL);
+    g_clip_src = awl_datadev_internal_source(clip_fill_fd);
+    if (g_clip_src) {
+        awl_datadev_internal_mime(g_clip_src, "text/plain;charset=utf-8");
+        awl_datadev_internal_mime(g_clip_src, "text/plain");
+    }
     if (!wl_global_create(g_srv.display,
                           &wl_data_device_manager_interface,
                           AWL_DDM_VERSION, NULL, ddm_bind))

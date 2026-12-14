@@ -314,7 +314,7 @@ void awl_ime_text(uint64_t id, uint32_t op, const char* text, int32_t a, int32_t
  *      pushed over binder; any thread) ----
  * An internal source (text/plain;charset=utf-8) takes over the global
  * selection and notifies the focused client; an empty string clears the
- * selection. Echo suppression is the APK side's job (lastClipWritten). */
+ * selection. Echo suppression is the APK side's job (ClipboardSync). */
 void awl_datadev_android_clip(const char* utf8);
 
 /* ---- Adaptation layer → logic layer (render thread) ----

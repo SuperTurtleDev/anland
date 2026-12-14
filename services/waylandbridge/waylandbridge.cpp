@@ -1391,9 +1391,7 @@ static void cb_window_dirty(void* user, uint64_t id) {
  * does not require that window to be foreground). */
 static void cb_clipboard_text(void* user, uint64_t win, const char* utf8) {
     const char* t = utf8 ? utf8 : "";
-    LOGI("clipboard wl→android: win=%llu %zu bytes '%s'",
-         (unsigned long long)win, strlen(t),
-         strlen(t) > 24 ? "(trunc)" : t);
+    LOGI("clipboard wl→android: win=%llu %zu bytes", (unsigned long long)win, strlen(t));
     AIBinder* ctrl = win ? ctrl_of(win) : nullptr;
     if (!ctrl) {
         std::lock_guard<std::mutex> lk(g_state_lock);

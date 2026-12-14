@@ -262,17 +262,18 @@ final class AwlClient {
     }
 
     /* Android clipboard text push (ONEWAY; id:i64 text:string16) */
-    static void clipboard(long id, String text) {
+    static boolean clipboard(long id, String text) {
         IBinder b = get();
-        if (b == null) return;
+        if (b == null) return false;
         Parcel d = Parcel.obtain();
         try {
             d.writeInterfaceToken(DESCRIPTOR);
             d.writeLong(id);
             d.writeString(text == null ? "" : text);
-            b.transact(T_CLIPBOARD, d, null, IBinder.FLAG_ONEWAY);
+            return b.transact(T_CLIPBOARD, d, null, IBinder.FLAG_ONEWAY);
         } catch (Exception e) {
             s = null;
+            return false;
         } finally {
             d.recycle();
         }
