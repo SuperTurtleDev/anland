@@ -15,6 +15,55 @@ import android.widget.TextView;
  *  window-list long-press menu — all decisions live in the daemon, the APK
  *  has no policy left to configure.) */
 public class WlSettingsActivity extends Activity {
+    private final android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final java.util.Map<String, Integer> confirmed = new java.util.HashMap<>();
+    private boolean restoring;
+    private Runnable applyZoom, applySize;
+    private boolean zoomPending, sizePending;
+
+    private int read(String key, int fallback) {
+        int value = WlBinder.configGet(key);
+        if (value < 0) return confirmed.getOrDefault(key, fallback);
+        confirmed.put(key, value);
+        return value;
+    }
+    private boolean save(String key, int value) {
+        if (WlBinder.configSet(key, value) == 0) {
+            if ("init_size".equals(key)) {
+                confirmed.put("init_w", value >>> 16);
+                confirmed.put("init_h", value & 65535);
+            } else confirmed.put(key, value);
+            return true;
+        }
+        android.widget.Toast.makeText(this, R.string.settings_write_failed,
+                android.widget.Toast.LENGTH_LONG).show();
+        return false;
+    }
+    private android.widget.Switch localSwitch(String key, int text) {
+        android.content.SharedPreferences prefs = getSharedPreferences("awl", MODE_PRIVATE);
+        android.widget.Switch view = new android.widget.Switch(this);
+        view.setText(text);
+        view.setMinHeight(Math.round(48 * getResources().getDisplayMetrics().density));
+        view.setChecked(prefs.getBoolean(key, false));
+        view.setOnCheckedChangeListener((button, on) -> prefs.edit().putBoolean(key, on).apply());
+        return view;
+    }
+    private void bindSwitch(android.widget.Switch view, String key, int fallback) {
+        view.setChecked(read(key, fallback) == 1);
+        view.setOnCheckedChangeListener((button, on) -> {
+            if (restoring || save(key, on ? 1 : 0)) return;
+            restoring = true;
+            try { button.setChecked(read(key, fallback) == 1); }
+            finally { restoring = false; }
+        });
+    }
+    @Override protected void onPause() {
+        if (zoomPending) applyZoom.run();
+        if (sizePending) applySize.run();
+        handler.removeCallbacksAndMessages(null);
+        super.onPause();
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -28,6 +77,8 @@ public class WlSettingsActivity extends Activity {
         plugins.setText(com.anlandnext.awl.R.string.awl_plugins_title);
         plugins.setOnClickListener(v -> startActivity(new android.content.Intent(this, com.anlandnext.awl.AwlPluginSettingsActivity.class)));
         root.addView(plugins);
+        root.addView(localSwitch("background_audio", R.string.background_audio));
+        root.addView(localSwitch("clipboard_files", R.string.clipboard_files));
 
         /* ---- IME display mode ---- */
         TextView imeTip = new TextView(this);
@@ -65,7 +116,7 @@ public class WlSettingsActivity extends Activity {
         zoomVal.setTextSize(20);
         root.addView(zoomVal);
 
-        int got = WlBinder.configGet("zoom");
+        int got = read("zoom", 100);
         final int[] cur = {(got < 50 || got > 300) ? 100 : got};   /* daemon down / unknown → 100 */
 
         android.widget.SeekBar seek = new android.widget.SeekBar(this);
@@ -76,34 +127,36 @@ public class WlSettingsActivity extends Activity {
         /* 200ms drag debounce + immediate on release/preset — applies
          * dynamically without bombarding per tick (each set = a
          * preferred_scale broadcast + re-configure of every window) */
-        android.os.Handler h = new android.os.Handler(getMainLooper());
-        final Runnable[] pending = new Runnable[1];
-        Runnable apply = () -> WlBinder.configSet("zoom", cur[0]);
         java.util.function.IntConsumer showZoom = pct ->
                 zoomVal.setText(pct + "%  =  " + (pct / 100.0) + "×");
 
+        applyZoom = () -> {
+            handler.removeCallbacks(applyZoom);
+            zoomPending = false;
+            if (!save("zoom", cur[0])) {
+                cur[0] = read("zoom", 100);
+                seek.setProgress(cur[0] - 50);
+                showZoom.accept(cur[0]);
+            }
+        };
         java.util.function.IntConsumer setZoom = pct -> {
             cur[0] = pct;
             seek.setProgress(pct - 50);
             showZoom.accept(pct);
-            if (pending[0] != null) h.removeCallbacks(pending[0]);
-            h.post(apply);   /* preset: immediate */
+            applyZoom.run();
         };
         seek.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(android.widget.SeekBar sb, int prog, boolean fromUser) {
                 if (!fromUser) return;
                 cur[0] = prog + 50;
                 showZoom.accept(cur[0]);
-                if (pending[0] != null) h.removeCallbacks(pending[0]);
-                int pct = cur[0];
-                pending[0] = () -> WlBinder.configSet("zoom", pct);
-                h.postDelayed(pending[0], 200);
+                handler.removeCallbacks(applyZoom);
+                zoomPending = true;
+                handler.postDelayed(applyZoom, 200);
             }
             @Override public void onStartTrackingTouch(android.widget.SeekBar sb) { }
             @Override public void onStopTrackingTouch(android.widget.SeekBar sb) {
-                if (pending[0] != null) h.removeCallbacks(pending[0]);
-                pending[0] = null;
-                h.post(apply);   /* release: immediate */
+                if (zoomPending) applyZoom.run();
             }
         });
         showZoom.accept(cur[0]);
@@ -145,14 +198,17 @@ public class WlSettingsActivity extends Activity {
         scaleRg.addView(stretch);
         scaleRg.addView(fit);
         scaleRg.addView(center);
-        int gotMode = WlBinder.configGet("scale_mode");
+        int gotMode = read("scale_mode", 0);
         if (gotMode < 0 || gotMode > 2) gotMode = 0;   /* daemon down / unknown → stretch */
         (gotMode == 2 ? center : gotMode == 1 ? fit : stretch).setChecked(true);
         /* listener AFTER the initial setChecked: opening the page must not
          * fire a write back to the daemon */
-        scaleRg.setOnCheckedChangeListener((g, checkedId) ->
-                WlBinder.configSet("scale_mode",
-                        checkedId == 7 ? 2 : checkedId == 6 ? 1 : 0));
+        scaleRg.setOnCheckedChangeListener((g, checkedId) -> {
+            if (restoring || checkedId < 5 || checkedId > 7 || save("scale_mode", checkedId - 5)) return;
+            restoring = true;
+            try { g.check(5 + read("scale_mode", 0)); }
+            finally { restoring = false; }
+        });
         root.addView(scaleRg);
 
         /* ---- XWayland scaling (daemon config xwayland_scale: X11 clients
@@ -168,12 +224,7 @@ public class WlSettingsActivity extends Activity {
 
         android.widget.Switch xwaylandScaleSw = new android.widget.Switch(this);
         xwaylandScaleSw.setText(R.string.xwayland_scale);
-        int gotXwaylandScale = WlBinder.configGet("xwayland_scale");
-        xwaylandScaleSw.setChecked(gotXwaylandScale != 0); /* daemon default on */
-        /* listener AFTER the initial state: opening the page must not fire a
-         * write back to the daemon */
-        xwaylandScaleSw.setOnCheckedChangeListener((b, on) ->
-                WlBinder.configSet("xwayland_scale", on ? 1 : 0));
+        bindSwitch(xwaylandScaleSw, "xwayland_scale", 1);
         root.addView(xwaylandScaleSw);
 
         /* ---- Auto attach (daemon config auto_attach: on = the daemon am-starts
@@ -190,11 +241,7 @@ public class WlSettingsActivity extends Activity {
 
         android.widget.Switch autoSw = new android.widget.Switch(this);
         autoSw.setText(R.string.auto_attach);
-        int gotAuto = WlBinder.configGet("auto_attach");
-        autoSw.setChecked(gotAuto == 1);   /* daemon down / unknown → off */
-        /* listener AFTER the initial state: opening the page must not fire a
-         * write back to the daemon */
-        autoSw.setOnCheckedChangeListener((b, on) -> WlBinder.configSet("auto_attach", on ? 1 : 0));
+        bindSwitch(autoSw, "auto_attach", 0);
         root.addView(autoSw);
 
         /* ---- Initial window size (first-frame configure placeholder; #33,
@@ -234,28 +281,30 @@ public class WlSettingsActivity extends Activity {
         pickers.addView(hp, plp);
         root.addView(pickers);
 
-        int gw = WlBinder.configGet("init_w");
-        int gh = WlBinder.configGet("init_h");
+        int gw = read("init_w", 800);
+        int gh = read("init_h", 600);
         final int[] sz = {(gw >= 100 && gw <= 7680) ? gw : 800,   /* daemon down → defaults */
                           (gh >= 100 && gh <= 4320) ? gh : 600};
 
         /* debounce like zoom (a scroll fires many changes); presets apply
          * immediately */
-        final Runnable[] pendSz = new Runnable[1];
-        final Runnable applySz = () -> {
-            WlBinder.configSet("init_w", sz[0]);
-            WlBinder.configSet("init_h", sz[1]);
-        };
         final Runnable showSz = () -> sizeVal.setText(sz[0] + " × " + sz[1]);
+        applySize = () -> {
+            handler.removeCallbacks(applySize);
+            sizePending = false;
+            if (!save("init_size", (sz[0] << 16) | sz[1])) {
+                sz[0] = read("init_w", 800);
+                sz[1] = read("init_h", 600);
+                wp.setValue(sz[0]);
+                hp.setValue(sz[1]);
+                showSz.run();
+            }
+        };
         final Runnable changedSz = () -> {
             showSz.run();
-            if (pendSz[0] != null) h.removeCallbacks(pendSz[0]);
-            int w = sz[0], ht = sz[1];
-            pendSz[0] = () -> {
-                WlBinder.configSet("init_w", w);
-                WlBinder.configSet("init_h", ht);
-            };
-            h.postDelayed(pendSz[0], 300);
+            handler.removeCallbacks(applySize);
+            sizePending = true;
+            handler.postDelayed(applySize, 300);
         };
         android.widget.NumberPicker.OnValueChangeListener ncl = (p, o, n) -> {
             if (p == wp) sz[0] = n; else sz[1] = n;
@@ -279,14 +328,12 @@ public class WlSettingsActivity extends Activity {
             android.widget.Button btn = new android.widget.Button(this);
             btn.setText(s[0] + "×" + s[1]);
             btn.setOnClickListener(v -> {
-                if (pendSz[0] != null) h.removeCallbacks(pendSz[0]);
-                pendSz[0] = null;
                 sz[0] = s[0];
                 sz[1] = s[1];
                 wp.setValue(s[0]);
                 hp.setValue(s[1]);
                 showSz.run();
-                h.post(applySz);
+                applySize.run();
             });
             sizes.addView(btn, lp1());
         }

@@ -57,6 +57,8 @@ public final class Awl {
 
     /** Window lifecycle events (delivered on the main thread). */
     public interface Callback {
+        /** A recovered subscription needs a fresh snapshot: events are not replayed. */
+        default void onConnectionChanged(boolean connected) { }
         void onWindowCreated(long id, String title);
         void onWindowDestroyed(long id);
         void onWindowAttached(long id);
@@ -101,8 +103,28 @@ public final class Awl {
     private static volatile boolean subscribed;
     private static int refs;   /* AwlWindowActivity resume/pause pairs; main thread only */
 
-    /** daemon died → the next ensureSubscribed()/register re-subscribes */
-    private static final IBinder.DeathRecipient daemonDeath = () -> subscribed = false;
+    private static int retryMs = 500;
+    private static final Runnable RETRY = Awl::ensureSubscribed;
+    private static IBinder.DeathRecipient death;
+
+    private static void notifyConnection(boolean connected) {
+        for (Callback cb : CALLBACKS) cb.onConnectionChanged(connected);
+    }
+
+    private static void retry() {
+        MAIN.removeCallbacks(RETRY);
+        if (CALLBACKS.isEmpty() && refs == 0) return;
+        MAIN.postDelayed(RETRY, retryMs);
+        retryMs = Math.min(8000, retryMs * 2);
+    }
+
+    private static void lost(IBinder.DeathRecipient recipient) {
+        if (death != recipient) return; // An already replaced binder died late.
+        death = null;
+        subscribed = false;
+        notifyConnection(false);
+        retry();
+    }
 
     /** Register an event callback (subscribes on the first). Main thread. */
     public static void registerCallback(Callback cb) {
@@ -133,13 +155,30 @@ public final class Awl {
 
     private static void subscribe() {
         if (subscribed && AwlClient.available()) return;
+        MAIN.removeCallbacks(RETRY);
         int rc = AwlClient.subscribe(BINDER);
-        subscribed = rc == 0;
-        if (subscribed) AwlClient.monitorDeath(daemonDeath);
-        Log.i(TAG, "subscribe rc=" + rc);
+        subscribed = false;
+        if (rc == 0) {
+            IBinder.DeathRecipient recipient = new IBinder.DeathRecipient() {
+                @Override public void binderDied() { MAIN.post(() -> lost(this)); }
+            };
+            if (AwlClient.monitorDeath(recipient)) {
+                death = recipient;
+                subscribed = true;
+                retryMs = 500;
+                notifyConnection(true);
+                return;
+            }
+            AwlClient.unsubscribe(BINDER);
+        }
+        retry();
     }
 
     private static void unsubscribe() {
+        MAIN.removeCallbacks(RETRY);
+        retryMs = 500;
+        if (death != null) AwlClient.unmonitorDeath(death);
+        death = null;
         if (!subscribed) return;
         subscribed = false;
         AwlClient.unsubscribe(BINDER);

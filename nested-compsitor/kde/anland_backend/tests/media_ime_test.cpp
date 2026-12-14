@@ -99,6 +99,7 @@ struct MockServer {
     std::thread thread;
 
     wl_resource *rootSurface = nullptr;
+    wl_resource *outputs[2] = {};
     wl_resource *activityRes = nullptr;
     wl_resource *textInputRes = nullptr;
 
@@ -157,6 +158,13 @@ void compCreateSurface(wl_client *c, wl_resource *r, uint32_t id) {
     wl_resource *s = wl_resource_create(c, &wl_surface_interface, 4, id);
     wl_resource_set_implementation(s, &kSurfaceIface, srv, nullptr);
     srv->rootSurface = s;
+    assert(srv->outputs[0] && srv->outputs[1]);
+    wl_surface_send_enter(s, srv->outputs[0]);
+    wl_surface_send_leave(s, srv->outputs[0]);
+    wl_surface_send_enter(s, srv->outputs[1]);
+    // An unrelated display changes refresh after the move.
+    wl_output_send_mode(srv->outputs[0], WL_OUTPUT_MODE_CURRENT, 1280, 720, 90000);
+    wl_output_send_done(srv->outputs[0]);
 }
 void compCreateRegion(wl_client *c, wl_resource *, uint32_t id) {
     wl_resource *reg = wl_resource_create(c, &wl_region_interface, 1, id);
@@ -510,9 +518,14 @@ void bindComp(wl_client *c, void *d, uint32_t v, uint32_t id) {
 void bindWm(wl_client *c, void *d, uint32_t v, uint32_t id) {
     wl_resource_set_implementation(wl_resource_create(c, &xdg_wm_base_interface, v < 3 ? v : 3, id), &kWmIface, d, nullptr);
 }
-void bindOutput(wl_client *c, void *, uint32_t v, uint32_t id) {
+const struct wl_output_interface kOutputIface = {resDestroy};
+void bindOutput(wl_client *c, void *d, uint32_t v, uint32_t id) {
+    auto *srv = static_cast<MockServer *>(d);
+    int index = srv->outputs[0] ? 1 : 0;
     wl_resource *o = wl_resource_create(c, &wl_output_interface, v < 3 ? v : 3, id);
-    wl_output_send_mode(o, WL_OUTPUT_MODE_CURRENT, 1280, 720, 120000);
+    srv->outputs[index] = o;
+    wl_resource_set_implementation(o, &kOutputIface, srv, nullptr);
+    wl_output_send_mode(o, WL_OUTPUT_MODE_CURRENT, 1280, 720, index ? 59940 : 120000);
     wl_output_send_done(o);
 }
 void bindSeat(wl_client *c, void *d, uint32_t v, uint32_t id) {
@@ -551,6 +564,7 @@ void startMockServer(MockServer &srv) {
     assert(wl_display_init_shm(srv.display) == 0);
     wl_global_create(srv.display, &wl_compositor_interface, 4, &srv, bindComp);
     wl_global_create(srv.display, &xdg_wm_base_interface, 3, &srv, bindWm);
+    wl_global_create(srv.display, &wl_output_interface, 3, &srv, bindOutput);
     wl_global_create(srv.display, &wl_output_interface, 3, &srv, bindOutput);
     wl_global_create(srv.display, &wl_seat_interface, 5, &srv, bindSeat);
     wl_global_create(srv.display, &awl_activity_protocol_v1_interface, 1, &srv, bindActivity);
@@ -667,6 +681,8 @@ void testEndToEndProtocols() {
     assert(client.hasCameraProtocol());
     assert(client.hasTextInputProtocol());
     pumpUntil(client, [&] { return actReady && tiEntered; });
+    assert(client.refreshMhz() == 59940);
+    std::printf("PASS root follows external output and ignores primary mode changes\n");
 
     // --- 1. Audio end-to-end ---
     assert(client.openAudioEndpoint());

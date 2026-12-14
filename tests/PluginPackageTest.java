@@ -201,8 +201,10 @@ public final class PluginPackageTest {
                 expect("invalid entry " + bad, zip(base("<?xml version=\"1.0\"?><anland-plugin entry=\"" + bad + "\"/>")),
                         new File(root, "bad-entry-" + badEntries.indexOf(bad)), "arm64-v8a");
             File inner = new File(root, "inner");
-            PluginPackage.Manifest decorated = extract(zip(base("<?xml version=\"1.0\"?><anland-plugin "
-                    + "entry=\"com.anlandnext.plugin.decor.Decor$Entry\"/>")), inner, "arm64-v8a");
+            Map<String, byte[]> innerFiles = base("<anland-plugin entry=\"com.anlandnext.plugin.decor.Decor$Entry\"/>");
+            expect("entry defined only by another plugin", zip(innerFiles), new File(root, "missing-entry-class"), "arm64-v8a");
+            innerFiles.put(PluginPackage.CLASSES, dex("Lcom/anlandnext/plugin/decor/Decor$Entry;"));
+            PluginPackage.Manifest decorated = extract(zip(innerFiles), inner, "arm64-v8a");
             assert decorated.entry().equals("com.anlandnext.plugin.decor.Decor$Entry");
 
             // The dex lists the classes it defines; what it only references is no collision.
@@ -213,6 +215,35 @@ public final class PluginPackageTest {
             shared.retainAll(other);
             assert shared.equals(Collections.singleton("Lcom/anlandnext/plugin/Entry;"));
             assert PluginPackage.dexTypes(fileOf(root, "one.dex", dex("Lx/Y;"))).equals(Collections.singleton("Lx/Y;"));
+
+            // Simulate the on-disk state after an upgrade. The obsolete package
+            // still defines the same classes as the candidate, but cannot load.
+            File installed = new File(root, "installed");
+            File legacy = new File(installed, "legacy");
+            extract(zip(base(NO_JNI)), legacy, "arm64-v8a");
+            fileOf(legacy, PluginPackage.MANIFEST, "<anland-plugin/>".getBytes(StandardCharsets.UTF_8));
+            for (String id : Arrays.asList(".staging-tmp", "replacing", "bad-api", "disabled"))
+                extract(zip(base(NO_JNI)), new File(installed, id), "arm64-v8a");
+            List<String> skipped = new ArrayList<>(), loaded = new ArrayList<>();
+            PluginPackage.InstalledReader reader = dir -> {
+                PluginPackage.Manifest m = PluginPackage.readManifest(new File(dir, PluginPackage.MANIFEST));
+                if (dir.getName().equals("bad-api")) throw new NoClassDefFoundError("old API");
+                loaded.add(dir.getName());
+                return PluginPackage.declaredTypes(new File(dir, PluginPackage.CLASSES), m);
+            };
+            PluginPackage.checkInstalled(installed.listFiles(), "replacing", Collections.singleton("Lx/Y;"),
+                    reader, (dir, error) -> skipped.add(dir.getName()));
+            assert skipped.equals(Arrays.asList("bad-api", "legacy")) : skipped;
+            assert loaded.equals(Collections.singletonList("disabled")) : loaded;
+            try {
+                PluginPackage.checkInstalled(installed.listFiles(), "replacing", defined, reader, (dir, error) -> {});
+                throw new AssertionError("class collision with a disabled plugin went unnoticed");
+            } catch (IllegalArgumentException conflict) {
+                assert conflict.getMessage().contains("with disabled") : conflict;
+            }
+            assert PluginPackage.deleteTree(new File(installed, "disabled"));
+            PluginPackage.checkInstalled(installed.listFiles(), "replacing", defined, reader, (dir, error) -> {});
+            assert legacy.isDirectory(); // no cleanup without explicit user action
 
             byte[] valid = dex("Lx/Y;");
             String[] broken = {"truncated header", "truncated tables", "bad magic", "big endian", "class past the types",
@@ -237,7 +268,7 @@ public final class PluginPackageTest {
                 assert rejected : what;
             }
 
-            System.out.println("PASS .awlplug extraction, manifest entry, dex class table, JNI ABI selection and rejection paths");
+            System.out.println("PASS .awlplug extraction, entry ownership, legacy recovery, duplicate rejection and JNI ABI selection");
         } finally {
             PluginPackage.deleteTree(root);
         }

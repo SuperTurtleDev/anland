@@ -46,22 +46,17 @@ final class AwlClient {
     static final int E_ATTACHED = 3;
     static final int E_DETACHED = 4;
 
-    /* AWL_T_IME ops (match awl.h AWL_IME_*) */
-    static final int IME_COMMIT = 1;
-    static final int IME_PREEDIT = 2;
-    static final int IME_DELETE = 3;
-    static final int IME_CURSOR = 4;
-
     static final class WinInfo {
         long id;
         boolean attached;
         String title;
     }
 
-    private static IBinder s;
+    private static volatile IBinder s;
 
     private static IBinder get() {
-        if (s != null && s.pingBinder()) return s;
+        IBinder cached = s;
+        if (cached != null && cached.pingBinder()) return cached;
         s = null;
         try {
             Class<?> sm = Class.forName("android.os.ServiceManager");
@@ -142,7 +137,7 @@ final class AwlClient {
         }
     }
 
-    static int focus(long id, boolean hasFocus) {
+    static int focus(long id, boolean hasFocus, boolean files, long host) {
         IBinder b = get();
         if (b == null) return -1;
         Parcel d = Parcel.obtain();
@@ -151,6 +146,8 @@ final class AwlClient {
             d.writeInterfaceToken(DESCRIPTOR);
             d.writeLong(id);
             d.writeInt(hasFocus ? 1 : 0);
+            d.writeInt(hasFocus && files ? 1 : 0);
+            d.writeLong(host);
             b.transact(T_FOCUS, d, r, 0);
             return r.dataSize() >= 4 ? r.readInt() : -1;
         } catch (Exception e) {
@@ -238,18 +235,18 @@ final class AwlClient {
         return placement;
     }
 
-    static void refreshRate(long id, long host, int mhz) {
+    static void refreshRate(long id, long host, int mhz, int displayId) {
         IBinder b=get();if(b==null)return;
         Parcel d=Parcel.obtain();
         try {
-            d.writeInterfaceToken(DESCRIPTOR);d.writeLong(id);d.writeLong(host);d.writeInt(mhz);
+            d.writeInterfaceToken(DESCRIPTOR);d.writeLong(id);d.writeLong(host);d.writeInt(mhz);d.writeInt(displayId);
             b.transact(T_REFRESH_RATE,d,null,IBinder.FLAG_ONEWAY);
         } catch(RemoteException e){Log.w(TAG,"display refresh rate",e);} finally{d.recycle();}
     }
 
-    static void ime(long id, int op, int a, int b, String text) {
+    static boolean ime(long id, int op, int a, int b, String text) {
         IBinder bd = get();
-        if (bd == null) return;
+        if (bd == null) return false;
         Parcel d = Parcel.obtain();
         try {
             d.writeInterfaceToken(DESCRIPTOR);
@@ -258,26 +255,44 @@ final class AwlClient {
             d.writeInt(a);
             d.writeInt(b);
             d.writeString(text == null ? "" : text);
-            bd.transact(T_IME, d, null, IBinder.FLAG_ONEWAY);
+            return bd.transact(T_IME, d, null, IBinder.FLAG_ONEWAY);
         } catch (Exception e) {
             s = null;
+            return false;
         } finally {
             d.recycle();
         }
     }
 
-    /* Android clipboard text push (ONEWAY; id:i64 text:string16) */
-    static void clipboard(long id, String text) {
+    private static final int T_CLIP_FILE = 23;
+    static boolean clipboardFile(long id, long host, String mime, android.os.ParcelFileDescriptor fd) {
         IBinder b = get();
-        if (b == null) return;
+        if (b == null) return false;
+        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(DESCRIPTOR);
+            data.writeLong(id);
+            data.writeString(mime);
+            data.writeTypedObject(fd, 0);
+            data.writeLong(host);
+            return b.transact(T_CLIP_FILE, data, reply, 0) && reply.dataAvail() >= 4 && reply.readInt() == 0;
+        } catch (Exception e) { return false; }
+        finally { data.recycle(); reply.recycle(); }
+    }
+
+    /* Android clipboard text push (ONEWAY; id:i64 text:string16) */
+    static boolean clipboard(long id, String text) {
+        IBinder b = get();
+        if (b == null) return false;
         Parcel d = Parcel.obtain();
         try {
             d.writeInterfaceToken(DESCRIPTOR);
             d.writeLong(id);
             d.writeString(text == null ? "" : text);
-            b.transact(T_CLIPBOARD, d, null, IBinder.FLAG_ONEWAY);
+            return b.transact(T_CLIPBOARD, d, null, IBinder.FLAG_ONEWAY);
         } catch (Exception e) {
             s = null;
+            return false;
         } finally {
             d.recycle();
         }

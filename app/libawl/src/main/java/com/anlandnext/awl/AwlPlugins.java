@@ -27,8 +27,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
-import java.io.IOException;
-import org.json.JSONObject;
 
 /** App-local .awlplug catalog. No plugin names or graph are sent to the daemon. */
 public final class AwlPlugins {
@@ -38,6 +36,19 @@ public final class AwlPlugins {
     public static final String ALWAYS_ON="awl:always-on-services";
     /** Host-owned route id: plugins cannot register it or anything below it. */
     static final String TOAST="awl:toast";
+    /** Optional Application contract. Each ready period gets fresh plugin instances. */
+    public interface Provider {
+        List<AwlPlugin> bundledPlugins();
+    }
+    private static Map<String,AwlPlugin> bundled(Context context){
+        Map<String,AwlPlugin> result=new LinkedHashMap<>();
+        Context app=context.getApplicationContext();
+        if(app instanceof Provider provider)for(AwlPlugin plugin:provider.bundledPlugins()){
+            checkId(plugin.id());
+            result.put(plugin.id(),plugin);
+        }
+        return result;
+    }
     static final class Installed {
         final File file; final AwlPlugin plugin; final String title;
         Installed(File f,AwlPlugin p,String t){file=f;plugin=p;title=t;}
@@ -54,15 +65,19 @@ public final class AwlPlugins {
     /** One installed plugin; disabled plugins are listed but not registered. */
     public static final class Entry {
         public final String id,title;
-        public final boolean disabled;
+        public final boolean disabled,bundled,canAutoStart;
         public final List<Page> pages;
-        Entry(String id,String title,boolean disabled,List<Page> pages){
-            this.id=id;this.title=title;this.disabled=disabled;this.pages=pages;
+        Entry(Installed installed,boolean disabled,boolean canAutoStart,List<Page> pages){
+            id=installed.plugin.id();title=installed.title;bundled=installed.file==null;
+            this.disabled=disabled;this.canAutoStart=canAutoStart;this.pages=pages;
         }
     }
     public static final class Catalog {
         public final List<Entry> entries=new ArrayList<>();
         public final List<String> errors=new ArrayList<>();
+        // Keep the physical directory ID separate from arbitrary plugin exception text.
+        final Map<String,String> failedPackages=new TreeMap<>();
+        final List<String> failedBuiltins=new ArrayList<>();
     }
     /** One routed protocol request; an fd belongs to whoever holds the reply. */
     static final class Reply {
@@ -95,11 +110,23 @@ public final class AwlPlugins {
                 return true;
             });
         }
-        void add(Context context,Installed installed,Sessions sessions) throws Exception {
+        boolean add(Context context,Installed installed,Sessions sessions) throws Exception {
             AwlPlugin plugin=installed.plugin;
             Api api=new Api(context,plugin,preferences(context,plugin.id()),sessions);
             plugin.register(api);
             graph=api.next;routes=api.nextRoutes;pages=api.nextPages;apis.add(api);
+            return api.hasMainService;
+        }
+        void list(Context context,Installed installed,Sessions sessions,boolean disabled,boolean withSwitch) throws Exception {
+            String id=installed.plugin.id();
+            List<Page> settings=new ArrayList<>();
+            boolean canAutoStart=false;
+            if(!disabled){
+                canAutoStart=add(context,installed,sessions) && withSwitch;
+                if(canAutoStart && autoStart(context,id))graph.join("awl:"+id,ALWAYS_ON);
+                for(Page page:pages.values())if(page.pluginId.equals(id))settings.add(page);
+            }
+            catalog.entries.add(new Entry(installed,disabled,canAutoStart,Collections.unmodifiableList(settings)));
         }
         void ready(){if(activity!=null)for(Api api:apis)api.ready=true;}
         /** Registration handle; after the freeze the same object routes the plugin's own calls. */
@@ -108,7 +135,7 @@ public final class AwlPlugins {
             final ServiceGraph next=graph.copyRegistration();
             final KeyRoutes<Activity> nextRoutes=routes.copyRegistration();
             final Map<String,Page> nextPages=new LinkedHashMap<>(pages);
-            boolean ready;
+            boolean ready,hasMainService;
             Api(Context context,AwlPlugin plugin,SharedPreferences prefs,Sessions sessions){
                 this.context=context;this.plugin=plugin;this.prefs=prefs;this.sessions=sessions;
             }
@@ -126,6 +153,7 @@ public final class AwlPlugins {
             public void getFd(String id,KeyRoutes.GetFd<Activity> handler){reserve(id);nextRoutes.getFd(id,handler);}
             public void service(String id,AwlPlugin.ServiceFactory factory){
                 if(id.equals(ALWAYS_ON))throw new IllegalArgumentException("Reserved service");
+                if(factory!=null && id.equals("awl:"+plugin.id()))hasMainService=true;
                 next.service(id,factory==null?null:()->{
                     if(sessions==null)throw new IllegalStateException("No Activity session");
                     AwlPluginRuntime.Scope scope=sessions.create(plugin.id(),id);
@@ -160,6 +188,10 @@ public final class AwlPlugins {
     }
     public static SharedPreferences preferences(Context context,String id){return context.getSharedPreferences("awl.plugin."+id,Context.MODE_PRIVATE);}
     private static SharedPreferences state(Context context){return context.getSharedPreferences(STATE,Context.MODE_PRIVATE);}
+    static boolean autoStart(Context context,String id){return state(context).getBoolean("auto."+id,false);}
+    static void setAutoStart(Context context,String id,boolean enabled){
+        checkId(id);state(context).edit().putBoolean("auto."+id,enabled).apply();
+    }
     private static Set<String> disabledIds(Context context){return state(context).getStringSet(DISABLED,Collections.emptySet());}
     public static boolean isEnabled(Context context,String id){checkId(id);return !disabledIds(context).contains(id);}
     /** Persisted per plugin ID; takes effect at the next Activity ready. */
@@ -170,18 +202,13 @@ public final class AwlPlugins {
         boolean changed=enabled?disabled.remove(id):disabled.add(id);
         if(changed)prefs.edit().putStringSet(DISABLED,disabled).apply();
     }
-    private static boolean validId(String id){
+    static boolean validId(String id){
         return id!=null && id.matches("[A-Za-z0-9_.-]{1,80}") && !id.startsWith(".");
     }
     private static void checkId(String id){
         if(!validId(id))throw new IllegalArgumentException("Invalid plugin ID");
     }
     private static File directory(Context context){File dir=new File(context.getFilesDir(),"awl-plugins");if(!dir.exists()&&!dir.mkdirs())throw new IllegalStateException("Cannot create plugin directory");return dir;}
-    /** Real plugin directory, not a DexClassLoader oat/artifact or staging directory. */
-    private static boolean pluginDirectory(File dir){
-        return dir.isDirectory() && !dir.getName().startsWith(".") &&
-            (new File(dir,PluginPackage.MANIFEST).isFile() || new File(dir,PluginPackage.CLASSES).isFile());
-    }
     /** One plugin directory as shipped: its manifest and the classes its dex defines. */
     private static final class Package {
         final File dir; final PluginPackage.Manifest manifest; final File nativeDir; final Set<String> types;
@@ -192,7 +219,7 @@ public final class AwlPlugins {
     private static Package read(File dir) throws Exception {
         PluginPackage.Manifest manifest=PluginPackage.readManifest(new File(dir,PluginPackage.MANIFEST));
         return new Package(dir,manifest,PluginPackage.nativeDir(dir,Build.SUPPORTED_ABIS,manifest),
-            PluginPackage.dexTypes(new File(dir,PluginPackage.CLASSES)));
+            PluginPackage.declaredTypes(new File(dir,PluginPackage.CLASSES),manifest));
     }
     /** The plugin runtime: one loader for every package given, so their classes see each other. */
     private static ClassLoader loader(Context context,List<Package> packages){
@@ -214,8 +241,10 @@ public final class AwlPlugins {
         return new Installed(pkg.dir,plugin,title);
     }
     /** Loads one package by itself: a disabled plugin is only listed, and the import check must not need other plugins. */
-    private static Installed load(Context context,File dir) throws Exception {
-        Package pkg=read(dir);return open(context,pkg,loader(context,Collections.singletonList(pkg)));
+    private static Installed load(Context context,Package pkg) throws Exception {
+        Installed installed=open(context,pkg,loader(context,Collections.singletonList(pkg)));
+        if(!pkg.dir.getName().equals(installed.plugin.id()))throw new IllegalArgumentException("Plugin ID/directory mismatch");
+        return installed;
     }
     /** A class both packages define, or null: in one runtime the earlier one would shadow the later one. */
     private static String duplicate(Set<String> types,Set<String> others){
@@ -229,18 +258,19 @@ public final class AwlPlugins {
         Registry registry=new Registry(sessions!=null && context instanceof Activity?(Activity)context:null);
         registry.graph.service(ALWAYS_ON,null);registry.builtin();
         Set<String> disabled=disabledIds(context);
+        Map<String,AwlPlugin> defaults=bundled(context);
         File[] files=directory(context).listFiles();
         // Enabled packages share one runtime; a class a package shares with an earlier one keeps the later one out of it.
         Map<String,Package> runtime=new LinkedHashMap<>();
-        Map<String,String> owners=new HashMap<>(),errors=new TreeMap<>();
+        Map<String,String> owners=new HashMap<>(),errors=registry.catalog.failedPackages;
         if(files!=null){
             Arrays.sort(files);
-            for(File file:files)if(pluginDirectory(file))try{
+            for(File file:files)if(PluginPackage.installedDirectory(file))try{
                 Package pkg=read(file);
                 if(disabled.contains(file.getName())){ // listed only, never part of the runtime
-                    Installed listed=load(context,file);
-                    if(!file.getName().equals(listed.plugin.id()))throw new IllegalArgumentException("Plugin ID/directory mismatch");
-                    registry.catalog.entries.add(new Entry(listed.plugin.id(),listed.title,true,Collections.emptyList()));
+                    Installed listed=load(context,pkg);
+                    registry.list(context,listed,sessions,true,false);
+                    defaults.remove(file.getName());
                     continue;
                 }
                 String clash=duplicate(pkg.types,owners.keySet());
@@ -252,13 +282,20 @@ public final class AwlPlugins {
                 Installed installed=open(context,pending.getValue(),shared);
                 String id=installed.plugin.id();
                 if(!pending.getKey().equals(id))throw new IllegalArgumentException("Plugin ID/directory mismatch");
-                registry.add(context,installed,sessions);
-                List<Page> pages=new ArrayList<>();
-                for(Page page:registry.pages.values())if(page.pluginId.equals(id))pages.add(page);
-                registry.catalog.entries.add(new Entry(id,installed.title,false,Collections.unmodifiableList(pages)));
+                registry.list(context,installed,sessions,false,defaults.containsKey(id));
+                defaults.remove(id);
             }catch(Exception | LinkageError e){Log.e(TAG,"Load "+pending.getKey(),e);errors.put(pending.getKey(),reason(e));}
         }
+        for(AwlPlugin plugin:defaults.values())try{
+            Installed installed=new Installed(null,plugin,plugin.title(context));
+            registry.list(context,installed,sessions,disabled.contains(plugin.id()),true);
+        }catch(Exception | LinkageError e){
+            Log.e(TAG,"Bundled plugin "+plugin.id(),e);
+            registry.catalog.failedBuiltins.add(plugin.id()+": "+reason(e));
+        }
+        registry.catalog.entries.sort((a,b)->Boolean.compare(b.canAutoStart,a.canAutoStart));
         registry.graph.freeze();registry.routes.freeze();registry.ready();
+        registry.catalog.errors.addAll(registry.catalog.failedBuiltins);
         for(Map.Entry<String,String> error:errors.entrySet())registry.catalog.errors.add(error.getKey()+": "+error.getValue());
         return registry;
     }
@@ -272,17 +309,15 @@ public final class AwlPlugins {
             Installed candidate=open(context,pkg,loader(context,Collections.singletonList(pkg)));
             String id=candidate.plugin.id();
             Registry check=new Registry(null);
-            File[] files=directory(context).listFiles();
-            if(files!=null){Arrays.sort(files);for(File file:files){
-                if(!pluginDirectory(file)||file.getName().equals(id))continue;
-                // Every installed plugin keeps its classes once this one is enabled, disabled or not.
-                Set<String> types;
-                try{types=PluginPackage.dexTypes(new File(file,PluginPackage.CLASSES));}
-                catch(IllegalArgumentException | IOException unreadable){continue;}
-                String clash=duplicate(pkg.types,types);
-                if(clash!=null)throw new IllegalArgumentException("Duplicate class "+clash+" with "+file.getName());
-                check.add(context,load(context,file),null);
-            }}
+            Map<String,AwlPlugin> defaults=bundled(context);
+            defaults.remove(id); // importing an override of a bundled plugin
+            PluginPackage.checkInstalled(directory(context).listFiles(),id,pkg.types,file->{
+                Package existing=read(file);
+                check.add(context,load(context,existing),null);
+                defaults.remove(file.getName());
+                return existing.types;
+            },(file,error)->Log.w(TAG,"Skipping unusable installed plugin "+file.getName(),error));
+            for(AwlPlugin plugin:defaults.values())check.add(context,new Installed(null,plugin,plugin.title(context)),null);
             check.add(context,candidate,null);check.graph.freeze();check.routes.freeze();
             replace(staging,new File(directory(context),id));
             return id;

@@ -11,8 +11,11 @@ ANDROID_HOME=/path/to/android-sdk JAVA_HOME=/path/to/jdk \
 Install `build/outputs/awl-touchpad.awlplug` in App settings → Activity plugins →
 Import .awlplug. The package contains `classes.dex`,
 `AnlandPluginManifest.xml` and optional `lib/<abi>/*.so`. The SDK is compile-only
-and is not packaged into the plugin. The host APK/AAR do not include the touchpad
-plugin.
+and is not packaged into the plugin. The host APK also compiles these sources under a separate
+package name. An installed plugin with ID `touchpad` takes precedence. The libawl
+AAR has no dependency on this implementation. To start automatically in all
+windows, turn on the switch in Activity plugins. The nested compositor option
+remains independent.
 
 English/Chinese resources live in `src/main/res/values*/strings.xml`. Gradle
 checks translation completeness and generates a string table inside

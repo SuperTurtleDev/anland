@@ -32,4 +32,7 @@
     <string name="init_size_tip">Initial window size (first-frame placeholder before Android sizes the window, applies to new windows):</string>
     <string name="init_size_w">Width</string>
     <string name="init_size_h">Height</string>
+    <string name="settings_write_failed">Could not save settings. Check the Anland module and service connection.</string>
+    <string name="background_audio">Keep playing audio in the background (microphone and camera stop)</string>
+    <string name="clipboard_files">Sync images and individual files with Linux (up to 8 MiB)</string>
 </resources>

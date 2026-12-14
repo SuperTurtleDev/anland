@@ -2,7 +2,10 @@
 <resources>
   <string name="awl_plugins_title">Activity 插件</string>
   <string name="awl_plugins_import">导入 .awlplug</string>
-  <string name="awl_plugins_hint">点击插件进入设置，长按可禁用或删除。安装、移除和禁用均在窗口下次恢复时生效。</string>
+  <string name="awl_plugins_hint">点击插件名称进入设置，长按可启用、禁用或删除外部包。更改在窗口下次恢复时生效。</string>
+  <string name="awl_plugins_auto">在所有窗口自动启动</string>
+  <string name="awl_plugins_auto_description">在所有窗口自动启动%1$s</string>
+  <string name="awl_plugins_bundled">内置</string>
   <string name="awl_plugins_empty">尚未安装插件</string>
   <string name="awl_plugins_imported">已导入 %1$s</string>
   <string name="awl_plugins_error">插件错误</string>
@@ -12,11 +15,12 @@
     <item quantity="other">%1$d 个设置页</item>
   </plurals>
   <string name="awl_plugins_no_settings">该插件没有设置页</string>
-  <string name="awl_plugins_disabled_hint">插件已禁用，长按可启用或删除</string>
+  <string name="awl_plugins_disabled_hint">插件已禁用，长按可启用</string>
   <string name="awl_plugins_choose_page">选择设置页</string>
   <string name="awl_plugins_disable">禁用</string>
   <string name="awl_plugins_enable">启用</string>
   <string name="awl_plugins_delete">删除</string>
+  <string name="awl_plugins_delete_failed">移除加载失败的插件包 %1$s</string>
   <string name="awl_plugins_delete_title">删除插件</string>
   <string name="awl_plugins_delete_message">确定删除 %1$s（%2$s）？\n插件文件将被移除，此操作无法撤销。</string>
   <string name="awl_plugins_deleted">已删除 %1$s</string>

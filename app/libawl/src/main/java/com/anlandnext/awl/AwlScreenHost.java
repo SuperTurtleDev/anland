@@ -38,6 +38,11 @@ public final class AwlScreenHost {
         double value=pixels*25.4/dpi;
         return value>0&&value<=100000?Math.max(1,(int)Math.round(value)):0;
     }
+    static int refreshMhz(Display display) {
+        float hz = display.getRefreshRate();
+        long mhz = Float.isFinite(hz) && hz > 0 ? Math.round((double)hz * 1000) : 0;
+        return mhz <= Integer.MAX_VALUE ? (int)mhz : 0;
+    }
     private static void publish() {
         if(daemon==null||!daemon.isBinderAlive())System.exit(0);
         Parcel data=Parcel.obtain(), reply=Parcel.obtain();
@@ -56,6 +61,8 @@ public final class AwlScreenHost {
                 data.writeInt(mm(mode.getPhysicalWidth(),metrics.xdpi));data.writeInt(mm(mode.getPhysicalHeight(),metrics.ydpi));
                 data.writeInt(d.getRotation()*90);data.writeInt(metrics.densityDpi);
             }
+            // A trailing array keeps all legacy screen records readable by older daemons.
+            for(Display d:snapshot)data.writeInt(refreshMhz(d));
             if(!daemon.transact(20,data,reply,0))throw new IllegalStateException("screen snapshot rejected");
             Log.d(TAG,"published " + snapshot.size() + " displays");
         } catch(Exception e){Log.e(TAG,"display snapshot",e);System.exit(1);}
@@ -76,6 +83,10 @@ public final class AwlScreenHost {
                 java.lang.reflect.Field f=global.getDeclaredField(name);f.setAccessible(true);
                 mask|=((Number)f.get(null)).longValue();
             }
+            try {
+                java.lang.reflect.Field f=global.getDeclaredField("INTERNAL_EVENT_FLAG_DISPLAY_REFRESH_RATE");
+                f.setAccessible(true);mask|=((Number)f.get(null)).longValue();
+            } catch(NoSuchFieldException olderAndroid) { /* basic changes only */ }
             return mask;
         } catch(NoSuchFieldException olderAndroid) {return 7L;}
     }

@@ -66,7 +66,27 @@ struct WaylandClient::Impl {
     wl_compositor *compositor = nullptr;
     wl_shm *shm = nullptr;
     xdg_wm_base *wm = nullptr;
-    wl_output *output = nullptr;
+    struct Output {
+        uint32_t name;
+        wl_output *proxy;
+        int refresh = 0;
+    };
+    std::vector<Output> outputs;
+    wl_output *entered = nullptr;
+    bool sawEnter = false;
+
+    void updateRefresh() {
+        if (outputs.empty()) return;
+        // Older daemons announce a single output and never send enter.
+        auto *selected = sawEnter ? entered : outputs.front().proxy;
+        for (const auto &o : outputs) {
+            if (o.proxy == selected && o.refresh > 0 && o.refresh != refreshMhz) {
+                refreshMhz = o.refresh;
+                if (owner->onOutputChanged) owner->onOutputChanged();
+                return;
+            }
+        }
+    }
     wl_seat *seat = nullptr;
     wl_pointer *pointer = nullptr;
     wl_keyboard *keyboard = nullptr;
@@ -344,6 +364,7 @@ namespace {
 WaylandClient::Impl *impl(void *data) { return static_cast<WaylandClient::Impl *>(data); }
 
 extern const wl_seat_listener seatListener;
+extern const wl_output_listener outputListener;
 void ensureTextInput(WaylandClient::Impl *i);
 void applyTextInputState(WaylandClient::Impl *i);
 
@@ -357,7 +378,10 @@ void registryGlobal(void *data, wl_registry *registry, uint32_t name, const char
     } else if (std::strcmp(interface, xdg_wm_base_interface.name) == 0) {
         i->wm = static_cast<xdg_wm_base *>(wl_registry_bind(registry, name, &xdg_wm_base_interface, version < 3 ? version : 3));
     } else if (std::strcmp(interface, wl_output_interface.name) == 0) {
-        i->output = static_cast<wl_output *>(wl_registry_bind(registry, name, &wl_output_interface, version < 3 ? version : 3));
+        auto *output = static_cast<wl_output *>(wl_registry_bind(registry, name, &wl_output_interface, version < 3 ? version : 3));
+        if (!output) return;
+        i->outputs.push_back({name, output});
+        wl_output_add_listener(output, &outputListener, i);
     } else if (std::strcmp(interface, wl_seat_interface.name) == 0) {
         i->seat = static_cast<wl_seat *>(wl_registry_bind(registry, name, &wl_seat_interface, version < 5 ? version : 5));
         wl_seat_add_listener(i->seat, &seatListener, i);
@@ -380,7 +404,22 @@ void registryGlobal(void *data, wl_registry *registry, uint32_t name, const char
     }
 }
 
-void registryRemove(void *, wl_registry *, uint32_t) {}
+void releaseOutput(wl_output *output) {
+    if (wl_output_get_version(output) >= WL_OUTPUT_RELEASE_SINCE_VERSION) wl_output_release(output);
+    else wl_output_destroy(output);
+}
+
+void registryRemove(void *data, wl_registry *, uint32_t name) {
+    auto *i = impl(data);
+    for (auto it = i->outputs.begin(); it != i->outputs.end(); ++it) {
+        if (it->name != name) continue;
+        if (i->entered == it->proxy) i->entered = nullptr;
+        releaseOutput(it->proxy);
+        i->outputs.erase(it);
+        i->updateRefresh();
+        return;
+    }
+}
 
 const wl_registry_listener registryListener = {registryGlobal, registryRemove};
 
@@ -416,13 +455,27 @@ const xdg_toplevel_listener toplevelListener = {toplevelConfigure, toplevelClose
 
 // ---------------- output ----------------
 void outputGeometry(void *, wl_output *, int32_t, int32_t, int32_t, int32_t, int32_t, const char *, const char *, int32_t) {}
-void outputMode(void *data, wl_output *, uint32_t flags, int32_t, int32_t, int32_t refresh) {
+void outputMode(void *data, wl_output *output, uint32_t flags, int32_t, int32_t, int32_t refresh) {
+    if (!(flags & WL_OUTPUT_MODE_CURRENT)) return;
     auto *i = impl(data);
-    if ((flags & WL_OUTPUT_MODE_CURRENT) && refresh > 0 && refresh != i->refreshMhz) {
-        i->refreshMhz = refresh;
-        if (i->owner->onOutputChanged) i->owner->onOutputChanged();
+    for (auto &o : i->outputs) {
+        if (o.proxy != output) continue;
+        o.refresh = refresh;
+        i->updateRefresh();
+        return;
     }
 }
+void outputEnter(void *data, wl_surface *, wl_output *output) {
+    auto *i = impl(data);
+    i->sawEnter = true;
+    i->entered = output;
+    i->updateRefresh();
+}
+void outputLeave(void *data, wl_surface *, wl_output *output) {
+    auto *i = impl(data);
+    if (i->entered == output) i->entered = nullptr;
+}
+const wl_surface_listener rootListener = {outputEnter, outputLeave};
 void outputDone(void *, wl_output *) {}
 void outputScale(void *, wl_output *, int32_t) {}
 const wl_output_listener outputListener = {outputGeometry, outputMode, outputDone, outputScale, nullptr, nullptr};
@@ -1184,18 +1237,18 @@ bool WaylandClient::connect(const char *displayName) {
         disconnect();
         return false;
     }
-    if (!m_impl->compositor || !m_impl->shm || !m_impl->wm || !m_impl->output ||
+    if (!m_impl->compositor || !m_impl->shm || !m_impl->wm || m_impl->outputs.empty() ||
         !m_impl->activity || !m_impl->feature || !m_impl->anwManager || !m_impl->dmabufManager) {
         m_impl->fail("daemon is missing required globals");
         disconnect();
         return false;
     }
-    wl_output_add_listener(m_impl->output, &outputListener, m_impl.get());
     awl_activity_protocol_v1_add_listener(m_impl->activity, &activityListener, m_impl.get());
 
     // Root xdg toplevel.  The startup buffer is only for auto-attach: the ANW
     // Surface sits above it and the daemon EGL is disabled after Activity ready.
     m_impl->surface = wl_compositor_create_surface(m_impl->compositor);
+    wl_surface_add_listener(m_impl->surface, &rootListener, m_impl.get());
     m_impl->xdgSurface = xdg_wm_base_get_xdg_surface(m_impl->wm, m_impl->surface);
     xdg_surface_add_listener(m_impl->xdgSurface, &surfaceListener, m_impl.get());
     m_impl->toplevel = xdg_surface_get_toplevel(m_impl->xdgSurface);
@@ -1277,7 +1330,8 @@ void WaylandClient::disconnect() {
     if (m_impl->keyboard) wl_keyboard_destroy(m_impl->keyboard);
     if (m_impl->pointer) wl_pointer_destroy(m_impl->pointer);
     if (m_impl->seat) wl_seat_destroy(m_impl->seat);
-    if (m_impl->output) wl_output_destroy(m_impl->output);
+    for (const auto &o : m_impl->outputs) releaseOutput(o.proxy);
+    m_impl->outputs.clear();
     if (m_impl->wm) xdg_wm_base_destroy(m_impl->wm);
     if (m_impl->shm) wl_shm_destroy(m_impl->shm);
     if (m_impl->compositor) wl_compositor_destroy(m_impl->compositor);
@@ -1294,7 +1348,9 @@ void WaylandClient::disconnect() {
     m_impl->compositor = nullptr;
     m_impl->shm = nullptr;
     m_impl->wm = nullptr;
-    m_impl->output = nullptr;
+    m_impl->entered = nullptr;
+    m_impl->sawEnter = false;
+    m_impl->refreshMhz = 60000;
     m_impl->seat = nullptr;
     m_impl->pointer = nullptr;
     m_impl->keyboard = nullptr;

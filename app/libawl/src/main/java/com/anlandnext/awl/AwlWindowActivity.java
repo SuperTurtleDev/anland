@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.hardware.display.DisplayManager;
 import android.view.Display;
 import android.content.ClipData;
-import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.os.Binder;
 import android.os.Bundle;
@@ -100,7 +99,6 @@ public class AwlWindowActivity extends Activity {
     private static final int C_ICON = 10;      /* (has:i32) toplevel icon applied/reset
                                                   → re-fetch the pixels and re-apply
                                                   the task description */
-    private static final int STATE_RESET = 0x1;   /* v1 reset → clear composing state + restartInput */
     private static final int CAPTURE_NONE = 0;
     private static final int CAPTURE_CONFINE = 1;
     private static final int CAPTURE_LOCK = 2;
@@ -138,27 +136,18 @@ public class AwlWindowActivity extends Activity {
     private String taskTitle;          /* last known client title (Recents label) */
     private android.graphics.Bitmap taskIcon;   /* last fetched toplevel icon */
 
-    /* ---- Clipboard bridge (static shared = consistent across windows,
-     *      single process) ----
-     * lastClipWritten: text we wrote via C_CLIP_WRITE — setPrimaryClip fires
-     * the listener too, so compare-and-suppress the echo push (otherwise
-     * wl↔Android loops forever).
-     * lastClipPushed:  text last pushed to the daemon (repeated focus changes
-     * don't re-push). */
-    private static String sLastClipWritten;
-    private static String sLastClipPushed;
+    private static final ClipboardSync CLIPBOARD = new ClipboardSync();
     private ClipboardManager clipMgr;
+    private FileClipboard clipFiles;
+    private static final int C_CLIP_FILE = 18;
 
     /* ---- IME state (pushed by daemon ctrl + written by InputConnection; all on the UI thread) ---- */
 
-    private String surText = "";        /* client surrounding (no preedit) */
-    private int surCursor, surAnchor;   /* char indices into surText */
+    private final ImeEditor editor = new ImeEditor((op, a, b, value) ->
+            this.imeWanted && attached && id >= 0 && AwlClient.ime(id, op, a, b, value));
     private int imeHint, imePurpose;    /* zwp_text_input content type */
     private final int[] imeRect = new int[4];   /* cursor rect (surface coords) */
     private boolean imeWanted;          /* input wanted (kept across detach, basis for reopening) */
-    private String compText = "";       /* mirror of the preedit we sent (inserted at surCursor) */
-    private int compCursor;             /* char cursor inside the preedit */
-
     /* Consumer hosting hooks (Awl.attachWindow(ctx, win, HostCallbacks)):
      * fetched once per instance below; null = started by the daemon /
      * attached without hooks. Fired on the main thread inside the matching
@@ -272,7 +261,19 @@ public class AwlWindowActivity extends Activity {
                                               cx, cy, cw, ch, fl));
                 return true;
             }
+            if (code == C_CLIP_FILE) {
+                if (Binder.getCallingUid() != 0) return false;
+                String mime = data.readString();
+                android.os.ParcelFileDescriptor fd = data.readTypedObject(android.os.ParcelFileDescriptor.CREATOR);
+                if (fd == null) return false;
+                runOnUiThread(() -> {
+                    if (ctrl == this) clipFiles.receive(mime, fd);
+                    else FileClipboard.close(fd);
+                });
+                return true;
+            }
             if (code == C_CLIP_WRITE) {
+                if (Binder.getCallingUid() != 0) return false;
                 String t = data.readString();
                 final String text = t == null ? "" : t;
                 runOnUiThread(() -> writeClipboard(text));
@@ -320,9 +321,11 @@ public class AwlWindowActivity extends Activity {
             /* the wl-side selection died with the daemon — clear the push
              * bookkeeping; once a new daemon is up, the focused window
              * re-pushes the current clipboard */
-            sLastClipPushed = null;
-            sLastClipWritten = null;
-            runOnUiThread(() -> finishAndDropTask());
+            runOnUiThread(() -> {
+                clipFiles.forget();
+                CLIPBOARD.reset();
+                finishAndDropTask();
+            });
         }
     };
 
@@ -426,8 +429,7 @@ public class AwlWindowActivity extends Activity {
          * they are exactly what the catch-up below needs — resetting them
          * would deadlock the late bind (no further surfaceChanged comes for
          * an unchanged size) */
-        surText = ""; surCursor = surAnchor = 0;
-        compText = ""; compCursor = 0;
+        editor.update("", 0, 0, ImeEditor.RESET);
         imeWanted = false;
         LIVE.put(id, this);
 
@@ -502,6 +504,7 @@ public class AwlWindowActivity extends Activity {
         }
         imm = getSystemService(InputMethodManager.class);
         clipMgr = getSystemService(ClipboardManager.class);
+        clipFiles = new FileClipboard(this, () -> attached && audioResumed && hasWindowFocus() && !isFinishing(), CLIPBOARD);
 
         /* Local, NOT the field: bindWindowId's first line is
          * `if (newId == id) return;` — pre-assigning the field made the bind a
@@ -554,8 +557,9 @@ public class AwlWindowActivity extends Activity {
             }
             @Override public void surfaceDestroyed(SurfaceHolder holder) {
                 stopPlugins();
+                clipFiles.cancel();
                 if (attached) AwlClient.pause(id, host);
-                if (ctrl != null) { ctrl.audio.setActive(false); ctrl.camera.setActive(false); ctrl.anw.setActive(false); }
+                if (ctrl != null) { ctrl.audio.pause(backgroundAudio()); ctrl.camera.setActive(false); ctrl.anw.setActive(false); }
                 attached = false;
                 stopRefreshListener();
             }
@@ -578,7 +582,19 @@ public class AwlWindowActivity extends Activity {
             try { return dispatchSurfaceTouch(windowEvent); }
             finally { windowEvent.recycle(); }
         });
-        root = new FrameLayout(this);
+        root = new FrameLayout(this) {
+            @Override public boolean dispatchKeyEventPreIme(KeyEvent event) {
+                // With no editor Gboard can still take Enter/Space/Tab. Use the
+                // same plugin route as post-IME, and consume each event once.
+                if (id >= 0 && attached && hasWindowFocus() && !imeWanted
+                        && event.isFromSource(InputDevice.SOURCE_KEYBOARD)
+                        && !event.isSystem() && event.getAction() != KeyEvent.ACTION_MULTIPLE
+                        && AndroidKeyCode.toEvdev(event.getKeyCode()) != 0)
+                    return AwlWindowActivity.this.dispatchKeyEvent(event);
+                return super.dispatchKeyEventPreIme(event);
+            }
+        };
+        root.setFocusableInTouchMode(true);
         root.setFitsSystemWindows(false);
         // Margins are clamped to the root size: redo them when that changes (rotation, split screen)
         root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> { if(r-l!=or-ol||b-t!=ob-ot)applyKeyboardLayout(); });
@@ -594,6 +610,7 @@ public class AwlWindowActivity extends Activity {
             if (b-t != ob-ot) applyKeyboardLayout();
         });
         setContentView(root);
+        root.requestFocus();
 
         getSharedPreferences("awl",MODE_PRIVATE).registerOnSharedPreferenceChangeListener(keyboardSettings);
         setupFullscreen();   /* immersive */
@@ -671,17 +688,26 @@ public class AwlWindowActivity extends Activity {
             return;
         }
         if (plugins != null) plugins.startAlwaysOn();   /* daemon ready → host-owned auto services */
+        if (hasWindowFocus()) {
+            AwlClient.focus(id, true, clipFiles.enabled(), host);
+            pushClipboard(false);
+        }
         syncRefreshListener();
         pushRefreshRate();
         applyTaskIconAsync();   /* the daemon may already hold an icon (re-attach / set before map) */
+    }
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        pushRefreshRate();
     }
 
     private Display refreshDisplay() {
         return android.os.Build.VERSION.SDK_INT >= 30 ? getDisplay() : getWindowManager().getDefaultDisplay();
     }
     private final DisplayManager.DisplayListener refreshListener = new DisplayManager.DisplayListener() {
-        public void onDisplayAdded(int displayId) { }
-        public void onDisplayRemoved(int displayId) { }
+        public void onDisplayAdded(int displayId) { onDisplayChanged(displayId); }
+        public void onDisplayRemoved(int displayId) { pushRefreshRate(); }
         public void onDisplayChanged(int displayId) {
             Display d = refreshDisplay();
             if (d != null && d.getDisplayId() == displayId) pushRefreshRate();
@@ -708,61 +734,57 @@ public class AwlWindowActivity extends Activity {
         if (!refreshListening || !attached) return;
         Display d = refreshDisplay();
         if (d == null || !d.isValid()) return;
-        float hz = d.getRefreshRate();
-        long mhz = Float.isFinite(hz) && hz > 0 ? Math.round((double)hz * 1000) : 0;
-        AwlClient.refreshRate(id, host, mhz <= Integer.MAX_VALUE ? (int)mhz : 0);
+        AwlClient.refreshRate(id, host, AwlScreenHost.refreshMhz(d), d.getDisplayId());
     }
 
-    /* ---- Clipboard bridge ----
-     * Android→wl: read while focused (background reads restricted on
-     * Android 10+) → T_CLIPBOARD push; three entry points — listener +
-     * focus-gained + onResume (the latter two cover "listener missed the
-     * change" cases such as a daemon restart). Plain-text bridge only. */
+    private final ClipboardManager.OnPrimaryClipChangedListener clipListener = () -> pushClipboard(true);
 
-    private final ClipboardManager.OnPrimaryClipChangedListener clipListener =
-            new ClipboardManager.OnPrimaryClipChangedListener() {
-        @Override
-        public void onPrimaryClipChanged() {
-            pushClipboard();
-        }
-    };
-
-    /** Read the current clipboard as text; null when absent / not coercible
-     *  to text / read restricted. Any item is coerced (coerceToText handles
-     *  HTML/URI/Intent items). */
-    private String readClipText() {
-        if (clipMgr == null) return null;
+    private void pushClipboard(boolean changed) {
+        if (clipMgr == null || !attached || !hasWindowFocus() || !audioResumed || id < 0) return;
         try {
-            ClipData cd = clipMgr.getPrimaryClip();
-            if (cd == null || cd.getItemCount() == 0) return null;
-            ClipDescription d = cd.getDescription();
-            if (d != null && d.hasMimeType("image/*") && !d.hasMimeType("text/*"))
-                return null;   /* pure image clip: nothing to bridge */
-            CharSequence cs = cd.getItemAt(0).coerceToText(this);
-            if (cs == null || cs.length() == 0) return null;
-            return cs.toString();
-        } catch (SecurityException e) {
-            Log.w(TAG, "win " + id + ": clipboard read denied");
-            return null;
+            clipFiles.changed();
+            ClipData clip = clipMgr.getPrimaryClip();
+            String text;
+            if (clip == null) {
+                // A null result at resume can mean restricted access. Only a
+                // focused change notification can signal an explicit clear.
+                if (!changed || !hasWindowFocus() || clipMgr.hasPrimaryClip()) return;
+                text = "";
+            } else {
+                if (clip.getItemCount() == 0) return;
+                if (clip.getItemAt(0).getUri() != null && clipFiles.enabled()) {
+                    clipFiles.send(clip, id, host);
+                    return;
+                }
+                CharSequence value = clip.getItemAt(0).getText();
+                if (value == null) return; // Never open content URIs on the UI thread.
+                text = value.toString();
+            }
+            clipFiles.forget();
+            CLIPBOARD.push(text, t -> AwlClient.clipboard(id, t));
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Clipboard read unavailable");
         }
     }
 
-    private void pushClipboard() {
-        if (!hasWindowFocus()) return;   /* background reads restricted; re-pushed on focus-gained */
-        String t = readClipText();
-        if (t == null) return;
-        if (t.length() > 256 * 1024) t = t.substring(0, 256 * 1024);
-        if (t.equals(sLastClipWritten) || t.equals(sLastClipPushed)) return;
-        sLastClipPushed = t;
-        AwlClient.clipboard(id, t);
+    private void writeClipboard(String value) {
+        if (clipMgr == null || !attached || isFinishing()) return;
+        clipFiles.forget();
+        CLIPBOARD.write(value, text -> {
+            try {
+                if (text.isEmpty()) clipMgr.clearPrimaryClip();
+                else clipMgr.setPrimaryClip(ClipData.newPlainText("anland", text));
+                return true;
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Clipboard write unavailable");
+                return false;
+            }
+        });
     }
 
-    /** wl client set_selection → write the Android clipboard (UI thread; sent by daemon ctrl) */
-    private void writeClipboard(String t) {
-        sLastClipWritten = t;   /* record first: setPrimaryClip fires our own listener */
-        if (clipMgr == null) return;
-        if (t.isEmpty()) clipMgr.clearPrimaryClip();
-        else clipMgr.setPrimaryClip(ClipData.newPlainText("anland", t));
+    private boolean backgroundAudio() {
+        return !isFinishing() && !finishingByGone &&
+                getSharedPreferences("awl", MODE_PRIVATE).getBoolean("background_audio", false);
     }
 
     /* ---- Lifecycle → control-channel reports ---- */
@@ -798,7 +820,7 @@ public class AwlWindowActivity extends Activity {
                 && sv.getHolder().getSurface() != null
                 && sv.getHolder().getSurface().isValid())
             sendSurface(sv.getHolder(), lastW, lastH);
-        if (wasAttached) { syncRefreshListener(); pushRefreshRate(); }
+        if (wasAttached) { syncRefreshListener(); pushRefreshRate(); pushClipboard(false); }
         fireHost((cbs, win, act) -> cbs.onHostResume(win, act));
         Log.i(TAG, "win " + id + " RESUME");
         /* capture state is daemon-owned: the SURFACE re-attach re-pushes
@@ -810,8 +832,9 @@ public class AwlWindowActivity extends Activity {
         stopPlugins();
         cancelScreenInput();
         audioResumed = false;
+        clipFiles.cancel();
         stopRefreshListener();
-        if (ctrl != null) { ctrl.audio.setActive(false); ctrl.camera.setActive(false); ctrl.anw.setActive(false); }
+        if (ctrl != null) { ctrl.audio.pause(backgroundAudio()); ctrl.camera.setActive(false); ctrl.anw.setActive(false); }
         fireHost((cbs, win, act) -> cbs.onHostPause(win, act));
         if (clipMgr != null)
             clipMgr.removePrimaryClipChangedListener(clipListener);
@@ -833,10 +856,12 @@ public class AwlWindowActivity extends Activity {
         super.onWindowFocusChanged(hasFocus);
         if (id < 0) return;   /* awaiting: nothing to report focus for */
         if (!hasFocus) { if (plugins != null) plugins.focusLost(); cancelScreenInput(); endPadStream(); }
-        AwlClient.focus(id, hasFocus);   /* focus notifies the wayland client (configure ACTIVATED) */
+        if (!hasFocus) clipFiles.cancel();
+        AwlClient.focus(id, hasFocus, clipFiles.enabled(), host);   /* focus notifies the wayland client (configure ACTIVATED) */
         if (hasFocus) {
+            pushRefreshRate();
             tryShowIme();        /* C_IME_SHOW may arrive before focus does (input state kept across re-attach) */
-            pushClipboard();     /* daemon restart / listener missed the change → re-push while focused */
+            pushClipboard(false);     /* daemon restart / listener missed the change → re-push while focused */
             applyPointerCapture();   /* the system broke the capture silently on focus loss — re-request (mode unchanged) */
         }
         Log.i(TAG, "win " + id + " focus=" + hasFocus);
@@ -852,10 +877,11 @@ public class AwlWindowActivity extends Activity {
             @Override
             public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
                 super.onCreateInputConnection(outAttrs);
-                int sel = editorSelStart();
-                outAttrs.initialSelStart = sel;
-                outAttrs.initialSelEnd = sel;
-                outAttrs.initialCapsMode = TextUtils.getCapsMode(editorText(), sel,
+                outAttrs.initialSelStart = editor.start();
+                outAttrs.initialSelEnd = editor.end();
+                if (android.os.Build.VERSION.SDK_INT >= 30)
+                    outAttrs.setInitialSurroundingText(editor.text());
+                outAttrs.initialCapsMode = TextUtils.getCapsMode(editor.text(), editor.first(),
                         TextUtils.CAP_MODE_SENTENCES | TextUtils.CAP_MODE_WORDS
                         | TextUtils.CAP_MODE_CHARACTERS);
                 return new WlInputConnection(this);
@@ -982,6 +1008,7 @@ public class AwlWindowActivity extends Activity {
     private void onImeHide() {
         Log.i(TAG, "win " + id + ": ime hide");
         imeWanted = false;
+        editor.resetComposition();
         if (imm != null)
             imm.hideSoftInputFromWindow(hiddenInput.getWindowToken(), 0);
         if (hiddenInput.isEnabled()) {
@@ -989,6 +1016,7 @@ public class AwlWindowActivity extends Activity {
             hiddenInput.setFocusable(false);
             hiddenInput.setFocusableInTouchMode(false);
             hiddenInput.setEnabled(false);
+            root.requestFocus();
         }
     }
 
@@ -996,33 +1024,20 @@ public class AwlWindowActivity extends Activity {
     private void onImeState(String text, int curB, int ancB, int hint, int purpose,
                             int cx, int cy, int cw, int ch, int flags) {
         boolean typeChanged = hint != imeHint || purpose != imePurpose;
-        surText = text == null ? "" : text;
-        surCursor = Math.min(surText.length(), byteToChar(surText, curB));
-        surAnchor = Math.min(surText.length(), byteToChar(surText, ancB));
+        editor.update(text, curB, ancB, flags);
         imeHint = hint;
         imePurpose = purpose;
         imeRect[0] = cx; imeRect[1] = cy; imeRect[2] = cw; imeRect[3] = ch;
-        if ((flags & STATE_RESET) != 0) {
-            compText = "";
-            compCursor = 0;
-            if (imm != null) imm.restartInput(hiddenInput);
-            return;
-        }
         if (typeChanged) hiddenInput.setInputType(imeInputType());
+        if ((flags & ImeEditor.RESET) != 0 && imm != null) imm.restartInput(hiddenInput);
         notifyImeState();
     }
 
     /** Push selection/composing region/cursor anchor (IME candidate window follows the cursor, context stays in sync) */
     private void notifyImeState() {
         if (imm == null) return;
-        int sel = editorSelStart();
-        int candStart = -1, candEnd = -1;
-        int compAt = Math.min(surCursor, surText.length());
-        if (!compText.isEmpty()) {
-            candStart = compAt;
-            candEnd = compAt + compText.length();
-        }
-        imm.updateSelection(hiddenInput, sel, sel, candStart, candEnd);
+        imm.updateSelection(hiddenInput, editor.start(), editor.end(),
+                editor.compositionStart(), editor.compositionEnd());
         if (imeRect[2] > 0 && imeRect[3] > 0 && sv != null) {
             /* Positional parameters require a local→screen matrix
              * (CursorAnchorInfo.Builder.build throws IllegalArgumentException
@@ -1038,160 +1053,15 @@ public class AwlWindowActivity extends Activity {
                                                 imeRect[1] + imeRect[3],
                                                 imeRect[1] + imeRect[3],
                                                 CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION);
-            if (!compText.isEmpty()) {
-                b.setComposingText(compAt, compText);
-                b.setSelectionRange(compCursor, compCursor);
-            }
+            b.setSelectionRange(editor.start(), editor.end());
+            if (!editor.composition().isEmpty())
+                b.setComposingText(editor.compositionStart(), editor.composition());
             try {
                 imm.updateCursorAnchorInfo(hiddenInput, b.build());
             } catch (IllegalArgumentException e) {
                 Log.w(TAG, "win " + id + ": cursor anchor info rejected: " + e.getMessage());
             }
         }
-    }
-
-    private void clearComposing() {
-        compText = "";
-        compCursor = 0;
-        notifyImeState();
-    }
-
-    /* ---- Virtual editor (IME's view: surText + compText inserted at surCursor) ---- */
-
-    private String editorText() {
-        int c = Math.min(surCursor, surText.length());
-        if (compText.isEmpty()) return surText;
-        return surText.substring(0, c) + compText + surText.substring(c);
-    }
-
-    private int editorSelStart() {
-        return Math.min(surCursor, surText.length()) + compCursor;
-    }
-
-    /** Editor index → client surrounding index (subtract the composing-length offset) */
-    private int toSurroundingIndex(int editorIdx) {
-        int c = Math.min(surCursor, surText.length());
-        if (editorIdx <= c) return editorIdx;
-        return Math.max(c, editorIdx - compText.length());
-    }
-
-    /* ---- UTF-16 ↔ UTF-8 conversion (protocol byte offsets ↔ Java char indices) ---- */
-
-    private static int utf8Len(String s) {
-        int n = 0;
-        for (int i = 0; i < s.length(); ) {
-            int cp = s.codePointAt(i);
-            n += cp <= 0x7F ? 1 : cp <= 0x7FF ? 2 : cp <= 0xFFFF ? 3 : 4;
-            i += Character.charCount(cp);
-        }
-        return n;
-    }
-
-    /** Byte offset → char index (stops on a code point boundary) */
-    private static int byteToChar(String s, int byteOff) {
-        if (byteOff <= 0) return 0;
-        int chars = 0, bytes = 0;
-        for (int i = 0; i < s.length(); ) {
-            int cp = s.codePointAt(i);
-            int b = cp <= 0x7F ? 1 : cp <= 0x7FF ? 2 : cp <= 0xFFFF ? 3 : 4;
-            if (bytes + b > byteOff) return chars;
-            bytes += b;
-            int c = Character.charCount(cp);
-            chars += c;
-            i += c;
-        }
-        return chars;
-    }
-
-    /** Preedit cursor byte offset (newCp is relative to the end of the composing text, 1 = past the end; counted in code points) */
-    private static int preeditCursorBytes(String text, int newCp) {
-        int total = text.codePointCount(0, text.length());
-        int pos = Math.max(0, Math.min(total, total + 1 - newCp));
-        int bytes = 0, seen = 0;
-        for (int i = 0; i < text.length() && seen < pos; ) {
-            int cp = text.codePointAt(i);
-            bytes += cp <= 0x7F ? 1 : cp <= 0x7FF ? 2 : cp <= 0xFFFF ? 3 : 4;
-            seen++;
-            i += Character.charCount(cp);
-        }
-        return bytes;
-    }
-
-    /** Preedit cursor char offset (for the local mirror) */
-    private static int composingCursorChars(String text, int newCp) {
-        int total = text.codePointCount(0, text.length());
-        int pos = Math.max(0, Math.min(total, total + 1 - newCp));
-        int chars = 0, seen = 0;
-        for (int i = 0; i < text.length() && seen < pos; ) {
-            int cp = text.codePointAt(i);
-            int c = Character.charCount(cp);
-            chars += c;
-            seen++;
-            i += c;
-        }
-        return chars;
-    }
-
-    /* Step n code points backward / forward from idx (surrogate-pair safe) */
-    private static int cpBack(String s, int idx, int n) {
-        for (int i = 0; i < n && idx > 0; i++)
-            idx = snapBack(s, idx - 1);
-        return idx;
-    }
-    private static int cpFwd(String s, int idx, int n) {
-        for (int i = 0; i < n && idx < s.length(); i++)
-            idx = snap(s, idx + Character.charCount(s.codePointAt(idx)));
-        return idx;
-    }
-
-    /** Snap an index to a code point boundary (forward: absorb the second half of a surrogate pair) */
-    private static int snap(String s, int idx) {
-        if (idx <= 0) return 0;
-        if (idx >= s.length()) return s.length();
-        if (Character.isHighSurrogate(s.charAt(idx - 1))
-                && Character.isLowSurrogate(s.charAt(idx)))
-            return idx + 1;
-        return idx;
-    }
-
-    /** Snap an index to a code point boundary (backward: retreat to the first half of a surrogate pair) */
-    private static int snapBack(String s, int idx) {
-        if (idx <= 0) return 0;
-        if (idx >= s.length()) return s.length();
-        if (Character.isHighSurrogate(s.charAt(idx - 1))
-                && Character.isLowSurrogate(s.charAt(idx)))
-            return idx - 1;
-        return idx;
-    }
-
-    /* chars / code points around the cursor → bytes (converted on the client's surrounding) */
-    private int bytesBefore(int units) {
-        if (units <= 0) return 0;
-        int start = snapBack(surText, Math.max(0, surCursor - units));
-        return utf8Len(surText.substring(start, surCursor));
-    }
-    private int bytesAfter(int units) {
-        if (units <= 0) return 0;
-        int end = snap(surText, Math.min(surText.length(), surCursor + units));
-        return utf8Len(surText.substring(surCursor, end));
-    }
-    private int bytesBeforeCp(int cps) {
-        if (cps <= 0) return 0;
-        int i = surCursor, cnt = 0;
-        while (i > 0 && cnt < cps) {
-            i = snapBack(surText, i - 1);
-            cnt++;
-        }
-        return utf8Len(surText.substring(i, surCursor));
-    }
-    private int bytesAfterCp(int cps) {
-        if (cps <= 0) return 0;
-        int i = surCursor, cnt = 0;
-        while (i < surText.length() && cnt < cps) {
-            i = snap(surText, i + Character.charCount(surText.codePointAt(i)));
-            cnt++;
-        }
-        return utf8Len(surText.substring(surCursor, i));
     }
 
     /**
@@ -1205,75 +1075,24 @@ public class AwlWindowActivity extends Activity {
             super(target, false);
         }
 
-        /* --- text output --- */
-
-        @Override
-        public boolean commitText(CharSequence text, int newCursorPosition) {
-            String t = text == null ? "" : text.toString();
-            AwlClient.ime(id, AwlClient.IME_COMMIT, 0, 0, t);
-            /* keep the virtual editor in step: without this a commit-only
-             * session (English typing) leaves surText stale and the next
-             * backspace converts to a zero-byte delete (client-side no-op) */
-            if (!t.isEmpty()) {
-                int c = Math.min(surCursor, surText.length());
-                surText = surText.substring(0, c) + t + surText.substring(c);
-                surCursor = surAnchor = c + t.length();
-            }
-            clearComposing();
-            return true;
+        private boolean changed(boolean sent) {
+            if (sent) notifyImeState();
+            return sent;
         }
 
-        @Override
-        public boolean setComposingText(CharSequence text, int newCursorPosition) {
-            String t = text == null ? "" : text.toString();
-            int cb = preeditCursorBytes(t, newCursorPosition);
-            AwlClient.ime(id, AwlClient.IME_PREEDIT, cb, cb, t);
-            compText = t;
-            compCursor = composingCursorChars(t, newCursorPosition);
-            notifyImeState();
-            return true;
+        @Override public boolean commitText(CharSequence text, int newCursorPosition) {
+            // A Wayland commit always places the cursor after the payload.
+            return changed(editor.commit(text == null ? "" : text.toString()));
         }
-
-        @Override
-        public boolean finishComposingText() {
-            if (!compText.isEmpty()) {
-                AwlClient.ime(id, AwlClient.IME_PREEDIT, 0, 0, "");
-                clearComposing();
-            }
-            return true;
+        @Override public boolean setComposingText(CharSequence text, int newCursorPosition) {
+            return changed(editor.compose(text == null ? "" : text.toString(), newCursorPosition));
         }
-
-        @Override
-        public boolean deleteSurroundingText(int beforeLength, int afterLength) {
-            deleteAround(beforeLength, afterLength, false);
-            return true;
+        @Override public boolean finishComposingText() { return changed(editor.finish()); }
+        @Override public boolean deleteSurroundingText(int before, int after) {
+            return changed(editor.delete(before, after, false));
         }
-
-        @Override
-        public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
-            deleteAround(beforeLength, afterLength, true);
-            return true;
-        }
-
-        /* The editor must report the new selection after a successful delete
-         * (imm.updateSelection from notifyImeState). LatinIME re-issues a
-         * delete that produced no selection update — returning true while the
-         * state cache still shows the pre-delete editor makes it delete again,
-         * each retry eating another char until the field is empty. */
-        private void deleteAround(int beforeChars, int afterChars, boolean codePoints) {
-            AwlClient.ime(id, AwlClient.IME_DELETE,
-                    codePoints ? bytesBeforeCp(beforeChars) : bytesBefore(beforeChars),
-                    codePoints ? bytesAfterCp(afterChars) : bytesAfter(afterChars), "");
-            int c = Math.min(surCursor, surText.length());
-            int a = codePoints ? cpBack(surText, c, beforeChars)
-                               : snapBack(surText, Math.max(0, c - beforeChars));
-            int b = codePoints ? cpFwd(surText, c, afterChars)
-                               : snap(surText, Math.min(surText.length(), c + afterChars));
-            if (b > a) {
-                surText = surText.substring(0, a) + surText.substring(b);
-                surCursor = surAnchor = a;
-                notifyImeState();
-            }
+        @Override public boolean deleteSurroundingTextInCodePoints(int before, int after) {
+            return changed(editor.delete(before, after, true));
         }
 
         @Override
@@ -1291,115 +1110,38 @@ public class AwlWindowActivity extends Activity {
             return true;
         }
 
-        @Override
-        public boolean setComposingRegion(int start, int end) {
-            if (!compText.isEmpty()) {
-                AwlClient.ime(id, AwlClient.IME_PREEDIT, 0, 0, "");
-                compText = "";
-                compCursor = 0;
-            }
-            /* the region becomes preedit (long-press re-segmentation / transform); the deletion is computed around the cursor */
-            String et = editorText();
-            int a = snap(et, Math.max(0, Math.min(start, end)));
-            int b = snap(et, Math.min(et.length(), Math.max(start, end)));
-            if (a >= b) return true;
-            String region = et.substring(a, b);
-            int c = Math.min(surCursor, surText.length());
-            AwlClient.ime(id, AwlClient.IME_DELETE,
-                    utf8Len(et.substring(Math.min(a, c), Math.min(b, c))),
-                    utf8Len(et.substring(Math.max(a, c), Math.max(b, c))), "");
-            AwlClient.ime(id, AwlClient.IME_PREEDIT,
-                    utf8Len(region), utf8Len(region), region);
-            /* the field no longer holds the region (deleted above, resent as
-             * preedit) — strip it from the model too, or every query would
-             * report it twice (editorText = surText + compText) and the IME,
-             * seeing the stale copy after commit, re-applies its correction */
-            surText = surText.substring(0, a) + surText.substring(b);
-            surCursor = surAnchor = a;
-            compText = region;
-            compCursor = region.length();
-            notifyImeState();
-            return true;
+        @Override public boolean setComposingRegion(int start, int end) {
+            return changed(editor.region(start, end));
         }
-
-        @Override
-        public boolean setSelection(int start, int end) {
-            /* v1 cursor_position; v3 has no matching event (the client's state push self-heals) */
-            String et = editorText();
-            int a = toSurroundingIndex(snap(et, Math.max(0, Math.min(start, end))));
-            int b = toSurroundingIndex(snap(et, Math.min(et.length(), Math.max(start, end))));
-            AwlClient.ime(id, AwlClient.IME_CURSOR, a, b, "");
-            surCursor = a;
-            surAnchor = b;
-            notifyImeState();
-            return true;
+        @Override public boolean setSelection(int start, int end) {
+            return changed(editor.select(start, end));
         }
-
-        @Override
-        public boolean replaceText(int start, int end, CharSequence text,
-                                   int newCursorPosition, TextAttribute textAttribute) {
-            finishComposingText();
-            String et = editorText();
-            int a = snap(et, Math.max(0, Math.min(start, end)));
-            int b = snap(et, Math.min(et.length(), Math.max(start, end)));
-            int c = Math.min(surCursor, surText.length());
-            if (b > a) {
-                AwlClient.ime(id, AwlClient.IME_DELETE,
-                        utf8Len(et.substring(Math.min(a, c), Math.min(b, c))),
-                        utf8Len(et.substring(Math.max(a, c), Math.max(b, c))), "");
-                surCursor = surAnchor = toSurroundingIndex(a);
-            }
-            return commitText(text, newCursorPosition);
+        @Override public boolean replaceText(int start, int end, CharSequence text,
+                                              int newCursorPosition, TextAttribute attribute) {
+            return changed(editor.replace(start, end, text == null ? "" : text.toString()));
         }
-
-        /* --- context queries (data source for IME segmentation/prediction; answered locally) --- */
-
-        @Override
-        public CharSequence getTextBeforeCursor(int length, int flags) {
-            String et = editorText();
-            int sel = editorSelStart();
-            int start = snapBack(et, Math.max(0, sel - Math.max(0, length)));
-            return et.subSequence(start, sel);
+        @Override public CharSequence getTextBeforeCursor(int length, int flags) {
+            return editor.text().substring(editor.before(length), editor.first());
         }
-
-        @Override
-        public CharSequence getTextAfterCursor(int length, int flags) {
-            String et = editorText();
-            int sel = editorSelStart();
-            int end = snap(et, Math.min(et.length(), sel + Math.max(0, length)));
-            return et.subSequence(sel, end);
+        @Override public CharSequence getTextAfterCursor(int length, int flags) {
+            return editor.text().substring(editor.last(), editor.after(length));
         }
-
-        @Override
-        public CharSequence getSelectedText(int flags) {
-            if (surCursor == surAnchor || surText.isEmpty()) return null;
-            int a = Math.min(surCursor, surAnchor), b = Math.max(surCursor, surAnchor);
-            return surText.substring(a, b);
+        @Override public CharSequence getSelectedText(int flags) { return editor.selected(); }
+        @Override public SurroundingText getSurroundingText(int before, int after, int flags) {
+            int offset = editor.before(before);
+            return new SurroundingText(editor.text().substring(offset, editor.after(after)),
+                    editor.start() - offset, editor.end() - offset, offset);
         }
-
-        @Override
-        public SurroundingText getSurroundingText(int beforeLength, int afterLength, int flags) {
-            String et = editorText();
-            int sel = editorSelStart();
-            int startPos = snapBack(et, Math.max(0, sel - Math.max(0, beforeLength)));
-            int endPos = snap(et, Math.min(et.length(), sel + Math.max(0, afterLength)));
-            return new SurroundingText(et.substring(startPos, endPos),
-                                       sel - startPos, sel - startPos, startPos);
-        }
-
-        @Override
-        public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
+        @Override public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
             ExtractedText t = new ExtractedText();
-            t.text = editorText();
-            t.startOffset = 0;
-            t.selectionStart = editorSelStart();
-            t.selectionEnd = editorSelStart();
+            t.text = editor.text();
+            t.selectionStart = editor.start();
+            t.selectionEnd = editor.end();
+            t.partialStartOffset = -1;
             return t;
         }
-
-        @Override
-        public int getCursorCapsMode(int reqModes) {
-            return TextUtils.getCapsMode(editorText(), editorSelStart(), reqModes);
+        @Override public int getCursorCapsMode(int reqModes) {
+            return TextUtils.getCapsMode(editor.text(), editor.first(), reqModes);
         }
 
         /* --- misc --- */
@@ -1409,12 +1151,6 @@ public class AwlWindowActivity extends Activity {
             return true;   /* every state push already does updateCursorAnchorInfo */
         }
 
-        @Override
-        public void closeConnection() {
-            compText = "";
-            compCursor = 0;
-            super.closeConnection();
-        }
     }
 
     /* ---- Input passthrough: Android dispatch callbacks → binder literal
@@ -1425,7 +1161,7 @@ public class AwlWindowActivity extends Activity {
 
     private static final int PTR_ENTER = 1, PTR_LEAVE = 2, PTR_MOTION = 3,
             PTR_BUTTON = 4, PTR_AXIS = 5, PTR_REL = 6,
-            KEY = 9, TOUCH_DOWN = 11, TOUCH_MOTION = 12, TOUCH_UP = 13,
+            KEY = 9, MODIFIERS = 10, TOUCH_DOWN = 11, TOUCH_MOTION = 12, TOUCH_UP = 13,
             TOUCH_CANCEL = 14;
 
     /* ---- Pointer capture (zwp_pointer_constraints_v1 state sync) ----
@@ -1747,6 +1483,7 @@ public class AwlWindowActivity extends Activity {
      * handleMouseEvent. */
     private boolean dispatchSurfaceTouch(MotionEvent ev) {
         if (id < 0) return false;   /* awaiting */
+        syncPressModifiers(ev);
         if (!isMouse(ev) && screenTouch(ev)) return true;
         if (isMouse(ev)) {
             int cls = ev.getClassification();
@@ -1795,6 +1532,15 @@ public class AwlWindowActivity extends Activity {
         }
     }
 
+    /** Reconcile the fresh Android snapshot before forwarding its press. */
+    private void syncPressModifiers(MotionEvent ev) {
+        int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN
+                || action == MotionEvent.ACTION_BUTTON_PRESS) {
+            AwlClient.input(id, MODIFIERS, 0, 0, 0, 0, 0, ev.getMetaState());
+        }
+    }
+
     private void sendTouch(int type, MotionEvent ev, int idx) {
         int bit = 1 << ev.getPointerId(idx);
         if (type == TOUCH_DOWN) directTouchIds |= bit;
@@ -1819,6 +1565,7 @@ public class AwlWindowActivity extends Activity {
     @Override
     public boolean onGenericMotionEvent(MotionEvent ev) {
         if (id < 0) return super.onGenericMotionEvent(ev);   /* awaiting */
+        syncPressModifiers(ev);
         boolean capturedPad = captureMode != CAPTURE_NONE
                 && ev.isFromSource(InputDevice.SOURCE_TOUCHPAD);
         if (!isMouse(ev) && !capturedPad)
@@ -1915,15 +1662,17 @@ public class AwlWindowActivity extends Activity {
     private boolean dispatchKeyToWindow(KeyEvent ev) {
         if (id < 0) return super.dispatchKeyEvent(ev);   /* awaiting */
         int kc = ev.getKeyCode();
-        if (kc == KeyEvent.KEYCODE_VOLUME_UP || kc == KeyEvent.KEYCODE_VOLUME_DOWN
+        if (kc == KeyEvent.KEYCODE_BACK || kc == KeyEvent.KEYCODE_HOME
+                || kc == KeyEvent.KEYCODE_POWER || ev.getAction() == KeyEvent.ACTION_MULTIPLE
+                || kc == KeyEvent.KEYCODE_VOLUME_UP || kc == KeyEvent.KEYCODE_VOLUME_DOWN
                 || kc == KeyEvent.KEYCODE_VOLUME_MUTE)
             return super.dispatchKeyEvent(ev);
         if (kc == KeyEvent.KEYCODE_DEL && imeWanted) {
             if (ev.getAction() == KeyEvent.ACTION_DOWN) {
-                int bs = ev.getScanCode() != 0 ? ev.getScanCode() : fallbackSc(kc);
+                int bs = ev.getScanCode() != 0 ? ev.getScanCode() : AndroidKeyCode.toEvdev(kc);
                 if (bs > 0) {
                     AwlClient.input(id, KEY, bs, 0, 0, 1, 0, ev.getMetaState());
-                    AwlClient.input(id, KEY, bs, 0, 0, 0, 0, 0);
+                    AwlClient.input(id, KEY, bs, 0, 0, 0, 0, ev.getMetaState());
                 }
             }
             return true;   /* UP swallowed — already released with the tap */
@@ -1931,7 +1680,7 @@ public class AwlWindowActivity extends Activity {
         if (ev.getAction() == KeyEvent.ACTION_DOWN && ev.getRepeatCount() > 0)
             return true;   /* synthetic repeat — swallow (see above) */
         int sc = ev.getScanCode();
-        if (sc == 0) sc = fallbackSc(kc);
+        if (sc == 0) sc = AndroidKeyCode.toEvdev(kc);
         if (sc > 0) {
             AwlClient.input(id, KEY, sc, 0, 0,
                            ev.getAction() == KeyEvent.ACTION_DOWN ? 1 : 0, 0,
@@ -1939,28 +1688,6 @@ public class AwlWindowActivity extends Activity {
             return true;
         }
         return super.dispatchKeyEvent(ev);
-    }
-
-    /** IME-synthesized key (scanCode=0) → evdev code (matches the embedded keymap) */
-    private static int fallbackSc(int keyCode) {
-        switch (keyCode) {
-        case KeyEvent.KEYCODE_ENTER:
-        case KeyEvent.KEYCODE_NUMPAD_ENTER: return 0x1c;
-        case KeyEvent.KEYCODE_DEL:          return 0x0e;   /* Android DEL = backspace */
-        case KeyEvent.KEYCODE_FORWARD_DEL:  return 0x6f;
-        case KeyEvent.KEYCODE_TAB:          return 0x0f;
-        case KeyEvent.KEYCODE_ESCAPE:       return 0x01;
-        case KeyEvent.KEYCODE_SPACE:        return 0x39;
-        case KeyEvent.KEYCODE_DPAD_UP:      return 0x67;
-        case KeyEvent.KEYCODE_DPAD_DOWN:    return 0x6c;
-        case KeyEvent.KEYCODE_DPAD_LEFT:    return 0x69;
-        case KeyEvent.KEYCODE_DPAD_RIGHT:   return 0x6a;
-        case KeyEvent.KEYCODE_PAGE_UP:      return 0x68;
-        case KeyEvent.KEYCODE_PAGE_DOWN:    return 0x6d;
-        case KeyEvent.KEYCODE_MOVE_HOME:    return 0x66;
-        case KeyEvent.KEYCODE_MOVE_END:     return 0x6b;
-        default:                            return 0;
-        }
     }
 
     @Override

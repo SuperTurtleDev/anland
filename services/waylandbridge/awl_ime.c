@@ -166,7 +166,7 @@ static void push_state_impl(struct awl_ime_obj* o, uint32_t flags) {
     g_srv.cbs.ime_state(g_srv.cbs.user, s->id, o->text ? o->text : "",
                         (int32_t)o->cursor, (int32_t)o->anchor,
                         o->hint, o->purpose, cx, cy, cw, ch,
-                        flags);
+                        flags | AWL_IME_STATE_GROUPED | (o->ver == 1 ? AWL_IME_STATE_V1 : 0));
 }
 
 static void push_state(struct awl_ime_obj* o) {
@@ -238,9 +238,10 @@ static void ti3_set_surrounding_text(struct wl_client* c, struct wl_resource* re
     struct awl_ime_obj* o = wl_resource_get_user_data(res);
     if (!o || !o->pend_enabled) return;
     char* b = ime_txt(&o->pend_text);
-    if (b) snprintf(b, AWL_IME_TEXT_MAX + 1, "%s", text ? text : "");
+    if (!b || (text && strlen(text) > AWL_IME_TEXT_MAX)) return;
+    strcpy(b, text ? text : "");
     o->pend_cursor = cursor > 0 ? (uint32_t)cursor : 0;
-    o->pend_anchor = anchor > 0 ? (uint32_t)anchor : o->pend_cursor;
+    o->pend_anchor = anchor >= 0 ? (uint32_t)anchor : o->pend_cursor;
 }
 
 static void ti3_set_text_change_cause(struct wl_client* c, struct wl_resource* res,
@@ -394,6 +395,7 @@ static void ti1_activate(struct wl_client* c, struct wl_resource* res,
             o->entered = true;
         }
     }
+    push_state(o);
     push_show(o);
     pthread_rwlock_unlock(&g_srv.rwl);
 }
@@ -461,7 +463,8 @@ static void ti1_set_surrounding_text(struct wl_client* c, struct wl_resource* re
     struct awl_ime_obj* o = wl_resource_get_user_data(res);
     if (!o) return;
     char* b = ime_txt(&o->text);
-    if (b) snprintf(b, AWL_IME_TEXT_MAX + 1, "%s", text ? text : "");
+    if (!b || (text && strlen(text) > AWL_IME_TEXT_MAX)) return;
+    strcpy(b, text ? text : "");
     o->cursor = cursor;
     o->anchor = anchor;
     ti1_push_now(o);
@@ -633,6 +636,11 @@ void awl_ime_surface_gone(struct awl_surface* s) {
 
 void awl_ime_text(uint64_t id, uint32_t op, const char* text, int32_t a, int32_t b) {
     if (!text) text = "";
+    if (strlen(text) > AWL_IME_TEXT_MAX) return;
+    if (op == AWL_IME_DELETE || op == AWL_IME_REPLACE || op == AWL_IME_RECOMPOSE) {
+        if (a < 0 || b < 0 || a > AWL_IME_TEXT_MAX || b > AWL_IME_TEXT_MAX) return;
+        if (op == AWL_IME_RECOMPOSE && (size_t)(a + b) != strlen(text)) return;
+    }
     pthread_rwlock_rdlock(&g_srv.rwl);
     struct awl_surface* s = awl_surface_by_id(id);
     if (!s || !s->resource) {
@@ -645,10 +653,13 @@ void awl_ime_text(uint64_t id, uint32_t op, const char* text, int32_t a, int32_t
         if (wl_resource_get_client(o->res) != c) continue;
         if (!o->enabled || !o->entered) continue;
         struct awl_surface* ts = obj_surface(o);
-        if (!ts) ts = s;
+        if (!ts || awl_subsurface_root(ts) != awl_subsurface_root(s)) continue;
         pthread_mutex_lock(&ts->ev_lock);
         if (o->ver == 3) {
             switch (op) {
+            case AWL_IME_REPLACE:
+                zwp_text_input_v3_send_delete_surrounding_text(o->res, a, b);
+                /* fall through */
             case AWL_IME_COMMIT:
                 /* commit replaces the composition: no preedit in this done group */
                 if (o->pre_text) o->pre_text[0] = 0;
@@ -656,13 +667,16 @@ void awl_ime_text(uint64_t id, uint32_t op, const char* text, int32_t a, int32_t
                 zwp_text_input_v3_send_commit_string(o->res, text);
                 zwp_text_input_v3_send_done(o->res, o->serial);
                 break;
+            case AWL_IME_RECOMPOSE:
             case AWL_IME_PREEDIT: {
                 char* pb = ime_txt(&o->pre_text);
-                if (pb) snprintf(pb, AWL_IME_TEXT_MAX + 1, "%s", text);
+                if (!pb) break;
+                strcpy(pb, text);
+                if (op == AWL_IME_RECOMPOSE)
+                    zwp_text_input_v3_send_delete_surrounding_text(o->res, a, b);
                 o->pre_cb = a;
-                o->pre_ce = b;
-                zwp_text_input_v3_send_preedit_string(
-                        o->res, o->pre_text ? o->pre_text : "", a, b);
+                o->pre_ce = op == AWL_IME_RECOMPOSE ? a : b;
+                zwp_text_input_v3_send_preedit_string(o->res, pb, a, o->pre_ce);
                 zwp_text_input_v3_send_done(o->res, o->serial);
                 break;
             }
@@ -677,6 +691,9 @@ void awl_ime_text(uint64_t id, uint32_t op, const char* text, int32_t a, int32_t
             }
         } else {
             switch (op) {
+            case AWL_IME_REPLACE:
+                zwp_text_input_v1_send_delete_surrounding_text(o->res, -a, (uint32_t)(a + b));
+                /* fall through */
             case AWL_IME_COMMIT:
                 zwp_text_input_v1_send_commit_string(o->res, o->serial, text);
                 break;

@@ -47,6 +47,14 @@ static inline uint32_t awl_now_ms(void) {
 }
 
 /* ---- surface roles / xdg state ---- */
+struct awl_positioner {
+    int32_t size_w, size_h;
+    int32_t anchor_x, anchor_y, anchor_w, anchor_h;
+    uint32_t anchor, gravity;
+    int32_t off_x, off_y;
+    bool reactive;
+};
+
 enum awl_role {
     AWL_ROLE_NONE = 0,
     AWL_ROLE_TOPLEVEL,
@@ -223,8 +231,17 @@ struct awl_surface {
     union {
         struct {                            /* TOPLEVEL | POPUP */
             struct wl_resource* role_res;   /* xdg_toplevel / xdg_popup */
-            int32_t conf_w, conf_h;         /* most recent configure contents */
-            int32_t pend_w, pend_h;         /* cached when resize precedes map (Android owns sizing entirely) */
+            union {
+                struct {
+                    bool activated, maximized, fullscreen;
+                    int32_t conf_w, conf_h; /* most recent configure contents */
+                    int32_t pend_w, pend_h; /* resize before map */
+                };
+                struct {
+                    struct awl_positioner positioner; /* snapshot independent of client resource */
+                    int32_t x, y; /* last configure, relative to parent geometry */
+                } popup;
+            };
         } xdg;
         struct {                            /* XWAYLAND */
             struct wl_resource* res;        /* xwayland_surface_v1 (#32) */
@@ -253,7 +270,8 @@ struct awl_surface {
     int32_t geom_x, geom_y, geom_w, geom_h;
     int32_t pend_gx, pend_gy, pend_gw, pend_gh;
     int32_t phys_w, phys_h;          /* Android window size (recorded by awl_window_resize; 0=unknown) */
-    int32_t buf_scale;               /* wl_surface.set_buffer_scale (default 1; bookkeeping only) */
+    int32_t buf_scale;               /* wl_surface.set_buffer_scale, current (default 1) */
+    int32_t pend_buf_scale;          /* 0 = nothing pending */
     int32_t buf_transform;           /* wl_surface.set_buffer_transform, current (wl_output.transform
                                       * 0..7; 90/270 swap the logical size). Applied on commit like
                                       * viewport state — the render side reads it per frame. */
@@ -264,8 +282,11 @@ struct awl_surface {
     float pend_vps_x, pend_vps_y, pend_vps_w, pend_vps_h;
     int32_t sub_x, sub_y;                 /* applied position (buffer pixels, Y down) */
     int32_t pending_offset_x, pending_offset_y;
-    /* damage (wl_surface.damage/damage_buffer accumulated in pending —
-     * surface-local px, bbox merge; moved to cur on the commit/latch-apply).
+    /* damage accumulated separately until commit because wl_surface.damage is
+     * surface-local while damage_buffer is already buffer-local. psd/pbd are
+     * endpoint bboxes (int64 avoids int32 x+w overflow); commit converts psd
+     * through the then-current viewport/scale/transform and unions both into
+     * the buffer-coordinate cur rect.
      * cur_* = damage since a backend last uploaded the wl_shm content
      * (awl_surface_shm_begin/end) — dmabuf layers never read it (the GPU
      * samples the memory in place):
@@ -274,7 +295,8 @@ struct awl_surface {
      *   FULL    a commit attached a buffer with NO damage — protocol
      *           default: whole surface (client gave no information)
      * Over-copy is always safe, under-copy never. All owned by ev_lock. */
-    int32_t pd_x, pd_y, pd_w, pd_h;
+    int64_t psd_x1, psd_y1, psd_x2, psd_y2;
+    int64_t pbd_x1, pbd_y1, pbd_x2, pbd_y2;
     int32_t cur_damage_x, cur_damage_y, cur_damage_w, cur_damage_h;
 
     /* ---- flags: two bit-field words, split BY WRITER THREAD ----
@@ -302,7 +324,6 @@ struct awl_surface {
      * awl_bufferqueue.c). */
     unsigned configured : 1;            /* a configure has been sent */
     unsigned has_pending : 1;           /* resize cached before map */
-    unsigned activated : 1;             /* xdg ACTIVATED (Android foreground focus) */
     unsigned shm_live : 1;              /* committed content is a shm buffer (cleared by
                                           * attach(NULL) / a dmabuf attach) */
     unsigned shm_release_pending : 1;   /* wl_buffer.release for shm_res not sent yet */
@@ -313,6 +334,7 @@ struct awl_surface {
     int pend_acquire_fd;                /* -1 = none */
     uint64_t activity_generation; /* protected by awl_activity.c lock */
     bool activity_ready, activity_egl; /* protected by awl_activity.c lock */
+    uint32_t output_target; /* rwl: Android display ID + 1, zero when detached */
     atomic_int attached;                /* root only: an Android window is attached (renderer
                                           * alive). Commit-time drain is skipped while 0 so a
                                           * minimized window's client parks on buffer starvation
@@ -330,7 +352,8 @@ struct awl_surface {
                                           * applying leaves current alone) */
     bool sub_pos_pending : 1;
     bool pending_attached : 1;          /* this commit cycle attached */
-    bool pending_damage_empty : 1;      /* damage accumulator empty */
+    bool pending_surface_damage_empty : 1;
+    bool pending_buffer_damage_empty : 1;
     bool pend_vpd : 1;
     bool vp_has_src : 1;
     bool pend_vps : 1;
@@ -425,6 +448,7 @@ struct awl_data_source {
 };
 
 struct awl_data_offer {
+    uint64_t clip_generation;       /* binds an internal offer to one selection */
     struct wl_resource* res;
     struct awl_data_source* src;    /* weak reference: cleared to NULL when the source dies / on finish */
     uint32_t supported_actions;     /* target-side action set (set_actions) */
@@ -612,6 +636,8 @@ void awl_screen_setup(void);
 void awl_feature_setup(void);
 void awl_activity_setup(void);
 uint64_t awl_activity_query_root(struct wl_client *client, int *count);
+void awl_output_setup(void);
+void awl_output_snapshot(const awl_screen_info_t *screens, int count);
 void awl_screen_root_created(struct wl_client *client, struct awl_surface *surface, int *width, int *height);
 void awl_screen_surface_gone(uint64_t root);
 void awl_dmabuf_table_setup(void);
@@ -637,6 +663,7 @@ void awl_icon_surface_gone(struct awl_surface* s);
  * Input hooks must not be entered holding rwl (they take it internally; motion
  * needs the caller to resolve the layer hit under rwl.rd first, then drop it). */
 void awl_datadev_setup(void);
+void awl_datadev_shutdown(void);
 int  awl_datadev_drag_active(void);
 uint64_t awl_datadev_drag_icon_id(void);   /* excluded from hit-testing (0=no icon) */
 void awl_datadev_drag_motion(uint64_t win, uint64_t hit_id,
@@ -644,7 +671,7 @@ void awl_datadev_drag_motion(uint64_t win, uint64_t hit_id,
 void awl_datadev_drag_end(void);
 void awl_datadev_drag_cancel(void);
 void awl_datadev_key_mods(uint32_t mods);            /* AWL_DMOD_* */
-void awl_datadev_focus_enter(struct wl_client* c);   /* keyboard focus → selection receiver */
+void awl_datadev_focus_enter(uint64_t win);   /* keyboard focus → selection receiver */
 void awl_datadev_focus_leave(void);
 void awl_datadev_surface_gone(struct awl_surface* s);   /* caller holds rwl.wr */
 /* Internal source (Android clipboard bridge only; res=NULL) */
@@ -667,6 +694,7 @@ void awl_ime_set_focus(struct wl_client* c, uint64_t win);   /* tr_kbd_* writes 
  * The three Android → client window commands are sent directly from any
  * thread (rdlock+ev_lock, no marshalling) */
 void awl_xdg_setup(void);
+int awl_xdg_reconstrain_popups(struct awl_surface* parent); /* after parent commit */
 void awl_xdg_flush_pending(uint64_t id);   /* after map, re-sends the cached resize (dispatch thread) */
 /* popup grab check (press event; caller holds rwl.rd). Returns 1 = the press
  * was consumed by the popup grab (popup_done already sent, event must not be delivered). */
@@ -719,6 +747,9 @@ void awl_viewport_setup(void);
  * no buffer). viewport dst | source | buffer/buf_scale — shared by the render
  * dst and input hit-testing. */
 void awl_surface_logical_size(struct awl_surface* s, float* w, float* h);
+/* Promote viewport, buffer-scale and buffer-transform pending state at commit
+ * or synchronized-subsurface parent apply. Caller holds ev_lock. */
+void awl_surface_apply_mapping_state_locked(struct awl_surface* s);
 /* Content base size of a root (logical px; caller holds its ev_lock): the
  * xdg geometry rectangle when valid (chrome-like clients' viewport dst
  * carries shadow margins around it), else the surface logical size. Shared

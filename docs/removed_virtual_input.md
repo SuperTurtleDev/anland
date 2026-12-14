@@ -1,5 +1,7 @@
 # 虚拟输入扩展移除
 
+6.x 通过 [Activity 插件](v6-plugins.md) 提供可选触摸板和快捷键，沿用现有 Session 输入接口。以下记录描述旧协议的移除。
+
 移除 awl_virt_keyboard_protocol_v1 与 awl_virt_touchpad_protocol_v1 及其对象。
 不再发布这两个 Wayland global，也不保留对应 Binder 控制/回传入口。
 删除 app 配置的底部按钮栏、customkey/text 事件、协议控制的 IME 布局覆盖，

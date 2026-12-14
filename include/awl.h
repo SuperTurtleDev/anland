@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define AWL_ABI_VERSION 3
+#define AWL_ABI_VERSION 4
 
 /* ---- Window callbacks (implemented by the adaptation layer, invoked on the
  *      client's protocol dispatch thread: the main event thread or its
@@ -119,6 +119,11 @@ typedef struct awl_window_callbacks {
      * already matches the protocol's "inhibitor honored on a visible
      * surface" requirement, so no daemon-side visibility state exists. */
     void (*idle_inhibit)(void* user, uint64_t id, int on);
+
+    /* File descriptor borrowed only for this callback. The generation names
+     * the focused Activity that enabled file transfers. No fallback host. */
+    void (*clipboard_file)(void* user, uint64_t win_id, uint64_t generation,
+                           const char* mime, int fd);
 } awl_window_callbacks_t;
 
 typedef struct awl_display_info {
@@ -163,8 +168,9 @@ void awl_window_resize(uint64_t id, int32_t w, int32_t h);   /* xdg configure */
  * larger than the output had unreachable regions. Any thread. */
 void awl_output_grow(uint32_t w, uint32_t h);
 /* Current Activity display rate, in milli-Hz (0 = unknown). Any thread.
- * Update the shared virtual output and send mode/done to bound resources. */
-void awl_output_refresh(int32_t refresh_mhz);
+ * Report the actual hosting display, independently of launch placement. */
+void awl_output_refresh(uint64_t root, int32_t display, int32_t refresh_mhz);
+void awl_output_detach(uint64_t root);
 /* Android window resized → the renderer's cached ANativeWindow size for this
  * window is stale: drop it, the next frame re-queries and renders at the new
  * size (the original full-screen path). Called from awl_window_resize; any
@@ -298,10 +304,14 @@ enum {
     AWL_IME_COMMIT = 1,     /* text: committed text (v3 commit_string; v1 same) */
     AWL_IME_PREEDIT = 2,    /* text: preedit; a/b = cursor_begin/end (byte offsets into text) */
     AWL_IME_DELETE = 3,     /* a/b = before/after (bytes; the client converts against its cache) */
+    AWL_IME_REPLACE = 5,   /* delete a/b bytes then commit text in one event group */
+    AWL_IME_RECOMPOSE = 6, /* v3 only: delete a/b bytes then preedit, cursor at a */
     AWL_IME_CURSOR = 4,     /* a/b = index/anchor (v1 cursor_position; v3 ignores) */
 };
 
 /* ime_state flags */
+#define AWL_IME_STATE_GROUPED 0x2u
+#define AWL_IME_STATE_V1 0x4u
 #define AWL_IME_STATE_RESET 0x1u   /* v1 reset → Activity clears composing state + restartInput */
 
 void awl_ime_text(uint64_t id, uint32_t op, const char* text, int32_t a, int32_t b);
@@ -310,8 +320,12 @@ void awl_ime_text(uint64_t id, uint32_t op, const char* text, int32_t a, int32_t
  *      pushed over binder; any thread) ----
  * An internal source (text/plain;charset=utf-8) takes over the global
  * selection and notifies the focused client; an empty string clears the
- * selection. Echo suppression is the APK side's job (lastClipWritten). */
+ * selection. Echo suppression is the APK side's job (ClipboardSync). */
 void awl_datadev_android_clip(const char* utf8);
+/* Zero generation revokes permission for this window. Input fd is borrowed
+ * for the duration of this call. Returns zero only after a full snapshot. */
+void awl_datadev_clip_focus(uint64_t win_id, uint64_t generation);
+int awl_datadev_android_file(uint64_t win_id, uint64_t generation, const char* mime, int fd);
 
 /* ---- Adaptation layer → logic layer (render thread) ----
  * Frames reach the renderer through the surface's buffer queue
@@ -399,6 +413,7 @@ int  awl_surface_get_layers(uint64_t root_id, awl_layer_info_t* out, int max);
 typedef struct awl_screen_info {
     int32_t id; char name[256];
     int32_t kind, physical_w, physical_h, logical_w, logical_h, mm_w, mm_h, rotation, dpi;
+    int32_t refresh_mhz; /* -1 if omitted by an older snapshot producer */
 } awl_screen_info_t;
 void awl_screen_update(const awl_screen_info_t *screens, int count);
 int awl_screen_placement(uint64_t root, int *display, int *width, int *height);

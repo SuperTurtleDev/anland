@@ -14,7 +14,7 @@ import com.anlandnext.awl.plugin.AwlPlugin;
 import com.anlandnext.awl.plugin.Status;
 import java.util.Locale;
 
-/** Separately installed dex: the host does not know touchpad or nested-service IDs. */
+/** Built both as a standalone dex and a relocated optional APK plugin. */
 public final class Entry implements AwlPlugin {
     TouchpadService active; // one instance is this plugin's business: the host forwards every start
     public String id(){return "touchpad";}

@@ -32,4 +32,7 @@
     <string name="init_size_h">高</string>
     <string name="auto_attach_tip">自动 attach（wayland 窗口创建时 daemon 自动拉起宿主窗口; 关 = 窗口等待其应用发来 binder SURFACE）:</string>
     <string name="auto_attach">自动 attach 新窗口</string>
+    <string name="settings_write_failed">设置保存失败，请检查 Anland 模块版本和服务连接。</string>
+    <string name="background_audio">切到后台后继续播放音频（仍关闭麦克风和相机）</string>
+    <string name="clipboard_files">与 Linux 同步剪贴板图片和单个文件（最多 8 MiB）</string>
 </resources>

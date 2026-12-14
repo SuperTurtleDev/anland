@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="window_search_hint">按标题或编号查找窗口</string>
+    <string name="window_list_matches">匹配 %1$d 个，共 %2$d 个窗口</string>
+    <string name="window_list_no_matches">没有匹配的窗口</string>
+    <string name="window_list_summary">#%1$d · %2$s</string>
+    <string name="window_list_open">打开%1$s，窗口编号 %2$d，%3$s</string>
+    <string name="window_list_actions">%1$s 的操作，窗口编号 %2$d</string>
+    <string name="window_list_display">选择显示器打开…</string>
+    <string name="window_list_display_name">%1$s（编号 %2$d）</string>
+    <string name="window_list_unavailable">无法在此显示器打开窗口，请检查连接和显示权限。</string>
+    <string name="window_list_close_error">无法关闭此窗口。</string>
+</resources>

@@ -1,6 +1,7 @@
 #include "awl_internal.h"
 #include "awl-screen-protocol-v1-server-protocol.h"
 #include <string.h>
+#include <stddef.h>
 
 struct subscription {
     struct wl_list link;
@@ -18,6 +19,7 @@ struct placement {
 };
 static struct wl_list subscribers, placements;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t publisher=PTHREAD_MUTEX_INITIALIZER;
 static awl_screen_info_t screens[64];
 static int screen_count;
 static bool available;
@@ -27,7 +29,10 @@ static int index_of(const awl_screen_info_t *list,int count,int id){
 /* All resource lifetime and sends are protected by this lock. Never call the
  * Android adapter or acquire topology locks inside it. */
 void awl_screen_update(const awl_screen_info_t *next,int count){
-    if(count>64||count< -1)return;
+    if(count>64||count< -1||(count>0&&!next))return;
+    /* Keep producer order across both protocols without nesting lock and rwl. */
+    pthread_mutex_lock(&publisher);
+    if(count>=0)awl_output_snapshot(next,count);
     pthread_mutex_lock(&lock);
     struct subscription*s;
     wl_list_for_each(s,&subscribers,link){
@@ -37,7 +42,7 @@ void awl_screen_update(const awl_screen_info_t *next,int count){
             for(int i=0;i<count;i++){
                 int old=s->initial?-1:index_of(screens,screen_count,next[i].id);
                 if(old<0)awl_screen_protocol_v1_send_added(s->resource,next[i].id);
-                else if(memcmp(&screens[old],&next[i],sizeof(next[i])))awl_screen_protocol_v1_send_changed(s->resource,next[i].id);
+                else if(memcmp(&screens[old],&next[i],offsetof(awl_screen_info_t,refresh_mhz)))awl_screen_protocol_v1_send_changed(s->resource,next[i].id);
             }
         }
         if(count>=0)s->initial=false;
@@ -46,8 +51,9 @@ void awl_screen_update(const awl_screen_info_t *next,int count){
     /* Unknown is not a physical unplug. Keep the last snapshot for comparison,
      * but gate queries until the producer reconnects. */
     available=count>=0;
-    if(available){memcpy(screens,next,(size_t)count*sizeof(*next));screen_count=count;}
+    if(available){if(count)memcpy(screens,next,(size_t)count*sizeof(*next));screen_count=count;}
     pthread_mutex_unlock(&lock);
+    pthread_mutex_unlock(&publisher);
 }
 static void send_screen(struct wl_resource*r,uint32_t serial,const awl_screen_info_t*s){
     awl_screen_protocol_v1_send_screen(r,serial,s->id,s->name,s->kind,s->physical_w,s->physical_h,
@@ -128,5 +134,6 @@ void awl_screen_surface_gone(uint64_t root){
 }
 void awl_screen_setup(void){
     wl_list_init(&subscribers);wl_list_init(&placements);
+    screen_count=0;available=false;
     if(!wl_global_create(g_srv.display,&awl_screen_protocol_v1_interface,1,NULL,bind_screen))LOGE("screen global create failed");
 }
