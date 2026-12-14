@@ -542,7 +542,7 @@ public class AwlWindowActivity extends Activity {
             @Override public void surfaceDestroyed(SurfaceHolder holder) {
                 stopPlugins();
                 if (attached) AwlClient.pause(id, host);
-                if (ctrl != null) { ctrl.audio.setActive(false); ctrl.camera.setActive(false); ctrl.anw.setActive(false); }
+                if (ctrl != null) { ctrl.audio.pause(backgroundAudio()); ctrl.camera.setActive(false); ctrl.anw.setActive(false); }
                 attached = false;
                 stopRefreshListener();
             }
@@ -758,6 +758,11 @@ public class AwlWindowActivity extends Activity {
         });
     }
 
+    private boolean backgroundAudio() {
+        return !isFinishing() && !finishingByGone &&
+                getSharedPreferences("awl", MODE_PRIVATE).getBoolean("background_audio", false);
+    }
+
     /* ---- Lifecycle → control-channel reports ---- */
 
     @Override
@@ -804,7 +809,7 @@ public class AwlWindowActivity extends Activity {
         cancelScreenInput();
         audioResumed = false;
         stopRefreshListener();
-        if (ctrl != null) { ctrl.audio.setActive(false); ctrl.camera.setActive(false); ctrl.anw.setActive(false); }
+        if (ctrl != null) { ctrl.audio.pause(backgroundAudio()); ctrl.camera.setActive(false); ctrl.anw.setActive(false); }
         fireHost((cbs, win, act) -> cbs.onHostPause(win, act));
         if (clipMgr != null)
             clipMgr.removePrimaryClipChangedListener(clipListener);

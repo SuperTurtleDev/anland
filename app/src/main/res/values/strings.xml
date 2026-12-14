@@ -33,4 +33,5 @@
     <string name="init_size_w">Width</string>
     <string name="init_size_h">Height</string>
     <string name="settings_write_failed">Could not save settings. Check the Anland module and service connection.</string>
+    <string name="background_audio">Keep playing audio in the background (microphone and camera stop)</string>
 </resources>

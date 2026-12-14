@@ -39,6 +39,15 @@ public class WlSettingsActivity extends Activity {
                 android.widget.Toast.LENGTH_LONG).show();
         return false;
     }
+    private android.widget.Switch localSwitch(String key, int text) {
+        android.content.SharedPreferences prefs = getSharedPreferences("awl", MODE_PRIVATE);
+        android.widget.Switch view = new android.widget.Switch(this);
+        view.setText(text);
+        view.setMinHeight(Math.round(48 * getResources().getDisplayMetrics().density));
+        view.setChecked(prefs.getBoolean(key, false));
+        view.setOnCheckedChangeListener((button, on) -> prefs.edit().putBoolean(key, on).apply());
+        return view;
+    }
     private void bindSwitch(android.widget.Switch view, String key, int fallback) {
         view.setChecked(read(key, fallback) == 1);
         view.setOnCheckedChangeListener((button, on) -> {
@@ -68,6 +77,7 @@ public class WlSettingsActivity extends Activity {
         plugins.setText(com.anlandnext.awl.R.string.awl_plugins_title);
         plugins.setOnClickListener(v -> startActivity(new android.content.Intent(this, com.anlandnext.awl.AwlPluginSettingsActivity.class)));
         root.addView(plugins);
+        root.addView(localSwitch("background_audio", R.string.background_audio));
 
         /* ---- IME display mode ---- */
         TextView imeTip = new TextView(this);
