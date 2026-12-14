@@ -26,7 +26,7 @@ static void send_configure_locked(struct awl_surface* s,
         uint32_t* p = wl_array_add(&arr, nstates * sizeof(uint32_t));
         if (p) memcpy(p, states, nstates * sizeof(uint32_t));
     }
-    uint32_t serial = wl_display_get_serial(g_srv.display);
+    uint32_t serial = wl_display_next_serial(g_srv.display);
     s->u.xdg.conf_w = w;
     s->u.xdg.conf_h = h;
     s->configured = 1;
@@ -553,7 +553,7 @@ static void xdg_surface_get_popup(struct wl_client* c, struct wl_resource* res,
     s->sub_y = y + pgy;
     s->configured = 1;
     xdg_popup_send_configure(pr, x, y, sw, sh);
-    xdg_surface_send_configure(res, wl_display_get_serial(g_srv.display));
+    xdg_surface_send_configure(res, wl_display_next_serial(g_srv.display));
     pthread_mutex_unlock(&s->ev_lock);
     LOGI("popup %llu of %llu at %d,%d %dx%d",
             (unsigned long long)s->id, (unsigned long long)parent->id,
