@@ -209,11 +209,6 @@ public final class AwlPlugins {
         if(!validId(id))throw new IllegalArgumentException("Invalid plugin ID");
     }
     private static File directory(Context context){File dir=new File(context.getFilesDir(),"awl-plugins");if(!dir.exists()&&!dir.mkdirs())throw new IllegalStateException("Cannot create plugin directory");return dir;}
-    /** Real plugin directory, not a DexClassLoader oat/artifact or staging directory. */
-    private static boolean pluginDirectory(File dir){
-        return dir.isDirectory() && !dir.getName().startsWith(".") &&
-            (new File(dir,PluginPackage.MANIFEST).isFile() || new File(dir,PluginPackage.CLASSES).isFile());
-    }
     /** One plugin directory as shipped: its manifest and the classes its dex defines. */
     private static final class Package {
         final File dir; final PluginPackage.Manifest manifest; final File nativeDir; final Set<String> types;
@@ -270,7 +265,7 @@ public final class AwlPlugins {
         Map<String,String> owners=new HashMap<>(),errors=registry.catalog.failedPackages;
         if(files!=null){
             Arrays.sort(files);
-            for(File file:files)if(pluginDirectory(file))try{
+            for(File file:files)if(PluginPackage.installedDirectory(file))try{
                 Package pkg=read(file);
                 if(disabled.contains(file.getName())){ // listed only, never part of the runtime
                     Installed listed=load(context,pkg);
@@ -316,24 +311,12 @@ public final class AwlPlugins {
             Registry check=new Registry(null);
             Map<String,AwlPlugin> defaults=bundled(context);
             defaults.remove(id); // importing an override of a bundled plugin
-            File[] files=directory(context).listFiles();
-            if(files!=null){Arrays.sort(files);for(File file:files){
-                if(!pluginDirectory(file)||file.getName().equals(id))continue;
-                // Old packages can still have intact dex files but no usable manifest or API.
-                // Registry.add commits a registration only after register succeeds.
-                Package existing;
-                try{
-                    existing=read(file);
-                    check.add(context,load(context,existing),null);
-                    defaults.remove(file.getName());
-                }catch(Exception | LinkageError incompatible){
-                    Log.w(TAG,"Skipping unusable installed plugin "+file.getName(),incompatible);
-                    continue;
-                }
-                // Keep clashes with usable plugins (including disabled ones) fatal.
-                String clash=duplicate(pkg.types,existing.types);
-                if(clash!=null)throw new IllegalArgumentException("Duplicate class "+clash+" with "+file.getName());
-            }}
+            PluginPackage.checkInstalled(directory(context).listFiles(),id,pkg.types,file->{
+                Package existing=read(file);
+                check.add(context,load(context,existing),null);
+                defaults.remove(file.getName());
+                return existing.types;
+            },(file,error)->Log.w(TAG,"Skipping unusable installed plugin "+file.getName(),error));
             for(AwlPlugin plugin:defaults.values())check.add(context,new Installed(null,plugin,plugin.title(context)),null);
             check.add(context,candidate,null);check.graph.freeze();check.routes.freeze();
             replace(staging,new File(directory(context),id));

@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -15,6 +16,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.nio.charset.StandardCharsets;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
@@ -56,6 +58,33 @@ public final class PluginPackage {
     }
 
     private PluginPackage() {}
+
+    public static boolean installedDirectory(File dir) {
+        return dir.isDirectory() && !dir.getName().startsWith(".") &&
+                (new File(dir, MANIFEST).isFile() || new File(dir, CLASSES).isFile());
+    }
+
+    /** Register a pre-existing package transactionally and return the classes it owns. */
+    public interface InstalledReader { Set<String> register(File dir) throws Exception; }
+
+    /** Only the installed side may be skipped. Candidate conflicts remain fatal. */
+    public static void checkInstalled(File[] directories, String id, Set<String> candidate,
+                                      InstalledReader reader, BiConsumer<File, Throwable> report) {
+        if (directories == null) return;
+        Arrays.sort(directories);
+        for (File dir : directories) {
+            if (!installedDirectory(dir) || dir.getName().equals(id)) continue;
+            Set<String> types;
+            try {
+                types = reader.register(dir);
+            } catch (Exception | LinkageError incompatible) {
+                report.accept(dir, incompatible);
+                continue;
+            }
+            for (String type : candidate) if (types.contains(type))
+                throw new IllegalArgumentException("Duplicate class " + type + " with " + dir.getName());
+        }
+    }
 
     /**
      * Extracts and validates an archive into a fresh directory. Only the first
