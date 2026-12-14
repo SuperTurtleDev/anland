@@ -13,6 +13,11 @@ import java.util.function.BooleanSupplier;
 final class FileClipboard {
     private static final ThreadPoolExecutor IO = new ThreadPoolExecutor(2, 2, 30,
             TimeUnit.SECONDS, new ArrayBlockingQueue<>(4));
+    // A provider can block while opening a URI. Never send cancellation on
+    // the UI thread or on the two workers waiting for that same provider.
+    private static final ScheduledThreadPoolExecutor WATCH = new ScheduledThreadPoolExecutor(2);
+    static { WATCH.setRemoveOnCancelPolicy(true); }
+    private static final long TIMEOUT_MS = 10_000;
     private static final AtomicLong serial = new AtomicLong();
     private static final Handler UI = new Handler(Looper.getMainLooper());
     private Uri synced;
@@ -49,19 +54,26 @@ final class FileClipboard {
         // A callback from setPrimaryClip can run before the framework stamps the item.
         if (uri.equals(synced) && ClipProvider.authority(context).equals(uri.getAuthority())) return;
         long token = epoch;
+        String mime = fileType(item.getDescription());
         try {
             text.enqueueFile(IO, () -> {
                 if (!current(token)) return;
                 File file = null;
                 try {
-                    ContentResolver resolver = context.getContentResolver();
-                    String type = resolver.getType(uri);
-                    String mime = ClipFiles.extension(type) == null ? ClipFiles.BINARY : type;
-                    try (android.content.res.AssetFileDescriptor asset = resolver.openAssetFileDescriptor(uri, "r")) {
-                        if (asset == null || !current(token)) return;
-                        try (InputStream in = asset.createInputStream()) {
-                            file = ClipFiles.copy(new File(context.getCacheDir(), "awl-out"), in, mime, asset.getLength());
-                        }
+                    CancellationSignal signal = new CancellationSignal();
+                    long end = SystemClock.elapsedRealtime() + TIMEOUT_MS;
+                    ScheduledFuture<?> timer = WATCH.scheduleWithFixedDelay(() -> {
+                        if (epoch != token || serial.get() != token || SystemClock.elapsedRealtime() >= end)
+                            signal.cancel();
+                    }, 100, 100, TimeUnit.MILLISECONDS);
+                    try (android.content.res.AssetFileDescriptor asset = context.getContentResolver()
+                            .openAssetFileDescriptor(uri, "r", signal)) {
+                        timer.cancel(false);
+                        if (asset == null || signal.isCanceled() || SystemClock.elapsedRealtime() >= end || !current(token)) return;
+                        file = ClipInput.copy(new File(context.getCacheDir(), "awl-out"), asset, mime,
+                                () -> current(token), TIMEOUT_MS);
+                    } finally {
+                        timer.cancel(false);
                     }
                     if (!current(token)) return;
                     try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)) {
@@ -73,6 +85,13 @@ final class FileClipboard {
                 finally { if (file != null) file.delete(); }
             });
         } catch (RejectedExecutionException busy) { Log.w("Anland", "Clipboard busy"); }
+    }
+    private static String fileType(ClipDescription description) {
+        for (int i = 0; i < description.getMimeTypeCount(); ++i) {
+            String mime = description.getMimeType(i);
+            if (ClipFiles.extension(mime) != null && !ClipFiles.BINARY.equals(mime)) return mime;
+        }
+        return ClipFiles.BINARY;
     }
     void receive(String mime, ParcelFileDescriptor fd) {
         if (!enabled() || !focused.getAsBoolean() || ClipFiles.extension(mime) == null) { close(fd); return; }
