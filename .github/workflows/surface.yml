@@ -1,4 +1,4 @@
-name: Android Surface probe
+name: Android Surface and clipboard probes
 on:
   workflow_dispatch:
   push:
@@ -6,6 +6,9 @@ on:
     paths:
       - '.github/workflows/surface.yml'
       - 'tests/android/*urface*'
+      - 'tests/android/*lipboard*'
+      - 'app/libawl/src/main/java/com/anlandnext/awl/ClipInput.java'
+      - 'app/libawl/src/main/java/com/anlandnext/awl/ClipFiles.java'
       - 'tests/android/with-emulator.sh'
       - 'services/waylandbridge/compat/Bridge.java'
       - 'services/waylandbridge/awl_compat.cpp'
@@ -43,6 +46,10 @@ jobs:
           yes | "$tools/sdkmanager" --licenses >/dev/null 2>&1 || true
           "$tools/sdkmanager" 'platform-tools' 'emulator' 'platforms;android-36' \
               "build-tools;$BT_VERSION" "ndk;$NDK_VERSION" "$image" >/dev/null
-      - name: Boot x86_64 emulator and exercise both readers where available
+      - name: Test Surface readers and clipboard input on one x86_64 emulator
         shell: bash
-        run: bash tests/android/with-emulator.sh "$API" tests/android/check-surface.sh "$API"
+        run: |
+          bash tests/android/with-emulator.sh "$API" bash -ec '
+            tests/android/check-surface.sh "$API"
+            tests/android/check-clipboard.sh "$API"
+          '
