@@ -37,8 +37,8 @@ android {
         applicationId 'com.anlandnext'
         minSdk 29
         targetSdk 29
-        versionCode 6020101
-        versionName '6.2.1-fix.1'
+        versionCode 6020102
+        versionName '6.2.1-fix.2'
     }
 
     compileOptions {

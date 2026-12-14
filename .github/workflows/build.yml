@@ -11,6 +11,7 @@ name: build
 on:
   push:
     branches: [main, anland-v6-fixes]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -138,3 +139,30 @@ jobs:
           name: anland-ui
           path: ui/
           if-no-files-found: warn
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: anland-build
+          path: dist
+      - name: Verify checksums
+        working-directory: dist
+        run: sha256sum -c SHA256SUMS
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Anland ${{ github.ref_name }}
+          prerelease: true
+          files: |
+            dist/anland-awl.zip
+            dist/anland-wayland.apk
+            dist/anlandx.tar.gz
+            dist/anland-awllib.aar
+            dist/SHA256SUMS
