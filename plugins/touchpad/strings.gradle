@@ -1,0 +1,47 @@
+import groovy.xml.XmlSlurper
+import groovy.json.JsonOutput
+
+// The dex has no Android resource table. Compile translated string resources into
+// Java constants, chosen using the current Android Configuration locale.
+ext.touchpadStrings = { File source, def generatedStrings, String relocatedPackage ->
+    def manifest = new File(source, 'main/AnlandPluginManifest.xml')
+    def resources = new File(source, 'main/res')
+    tasks.register('generatePluginStrings') {
+        inputs.dir(resources)
+        inputs.file(manifest)
+        inputs.property('relocatedPackage', relocatedPackage)
+        outputs.dir(generatedStrings)
+        doLast {
+            generatedStrings.get().asFile.deleteDir() // a renamed entry must not leave its old generated class in the dex
+            def tables = [:]
+            fileTree(resources).matching { include 'values*/strings.xml' }.files.sort().each { xml ->
+                def qualifier = xml.parentFile.name
+                def locale = qualifier == 'values' ? '' : qualifier.substring('values-'.length())
+                def values = [:]
+                new XmlSlurper().parse(xml).string.each { values[it.@name.text()] = it.text() }
+                tables[locale] = values
+            }
+            if (!tables.containsKey('')) tables[''] = [:]
+            tables.each { locale, values ->
+                if (locale && values.keySet() != tables[''].keySet())
+                    throw new GradleException("Incomplete translation: ${locale}")
+            }
+            def quote = { value -> JsonOutput.toJson(value) }
+            // All plugins share one class loader: the generated class lives in the entry's own package
+            def pkg = relocatedPackage ?: new XmlSlurper().parse(manifest).@entry.text().replaceAll(/\.[^.]*$/, '')
+            def code = new StringBuilder('package ' + pkg + ';\nfinal class Strings {\nstatic String get(android.content.Context context,String key) {\nString language=context.getResources().getConfiguration().getLocales().get(0).getLanguage();\n')
+            tables.each { locale, values ->
+                if (locale) {
+                    code.append("if (language.equals(${quote(locale)})) { switch(key) {\n")
+                    values.each { key,value -> code.append("case ${quote(key)}: return ${quote(value)};\n") }
+                    code.append('} }\n')
+                }
+            }
+            code.append('switch(key) {\n')
+            tables[''].each { key,value -> code.append("case ${quote(key)}: return ${quote(value)};\n") }
+            code.append('default: throw new IllegalArgumentException(key);\n}\n}\n}\n')
+            def output = new File(generatedStrings.get().asFile, pkg.replace('.', '/') + '/Strings.java')
+            output.parentFile.mkdirs(); output.setText(code.toString(),'UTF-8')
+        }
+    }
+}

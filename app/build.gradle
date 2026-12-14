@@ -7,7 +7,29 @@ plugins {
     id 'com.android.application' version '9.4.0'
 }
 
+// Compile the same touchpad sources as the standalone plugin under a separate
+// name, so DexClassLoader can still load an installed version of that plugin.
+apply from: '../plugins/touchpad/strings.gradle'
+def touchpad = file('../plugins/touchpad/src')
+def bundledPackage = 'com.anlandnext.builtin.touchpad'
+def bundledSources = layout.buildDirectory.dir('generated/bundledTouchpad')
+def bundledStrings = layout.buildDirectory.dir('generated/bundledStrings')
+def translations = touchpadStrings(touchpad, bundledStrings, bundledPackage)
+def relocateTouchpad = tasks.register('relocateTouchpad', Sync) {
+    inputs.property('bundledPackage', bundledPackage)
+    from(new File(touchpad, 'com/anlandnext/plugin/touchpad')) {
+        include '*.java'
+        filter { line -> line.replace('package com.anlandnext.plugin.touchpad;', "package "+bundledPackage+";") }
+        into bundledPackage.replace('.', '/')
+    }
+    filteringCharset = 'UTF-8'
+    into bundledSources
+}
+tasks.matching { it.name == 'preBuild' }.configureEach { dependsOn translations, relocateTouchpad }
+
 android {
+    sourceSets.main.java.srcDir(bundledSources)
+    sourceSets.main.java.srcDir(bundledStrings)
     namespace 'com.anlandnext'
     compileSdk 36
 

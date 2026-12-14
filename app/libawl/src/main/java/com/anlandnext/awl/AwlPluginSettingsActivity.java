@@ -15,12 +15,13 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.ScrollView;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.InputStream;
 import java.util.Map;
 
-/** Plugin list: tap opens settings, long-press opens disable/delete. No plugins are bundled. */
+/** Plugin list: settings, opt-in automatic startup and package management. */
 public final class AwlPluginSettingsActivity extends Activity {
     private boolean page;
     @Override protected void onCreate(Bundle state){super.onCreate(state);showCatalog();}
@@ -66,6 +67,7 @@ public final class AwlPluginSettingsActivity extends Activity {
         if(!catalog.errors.isEmpty()){
             TextView header=new TextView(this);header.setText(R.string.awl_plugins_errors_title);
             header.setTypeface(Typeface.DEFAULT_BOLD);header.setPadding(0,dp(24),0,dp(4));content.addView(header);
+            for(String message:catalog.failedBuiltins)text(content,message,Color.rgb(176,0,32));
             for(Map.Entry<String,String> failure:catalog.failedPackages.entrySet()){
                 String id=failure.getKey();
                 text(content,id+": "+failure.getValue(),Color.rgb(176,0,32));
@@ -89,6 +91,7 @@ public final class AwlPluginSettingsActivity extends Activity {
         labels.addView(title);
 
         StringBuilder meta=new StringBuilder(entry.id);
+        if(entry.bundled)meta.append(" · ").append(getString(R.string.awl_plugins_bundled));
         if(entry.disabled)meta.append(" · ").append(getString(R.string.awl_plugins_state_disabled));
         else if(!entry.pages.isEmpty()){
             int count=entry.pages.size();
@@ -96,6 +99,17 @@ public final class AwlPluginSettingsActivity extends Activity {
         }
         TextView detail=new TextView(this);detail.setText(meta);detail.setTextSize(13);detail.setTextColor(Color.GRAY);
         detail.setPadding(0,dp(4),0,0);labels.addView(detail);
+        row.setOnClickListener(v->openSettings(entry));
+        if(entry.canAutoStart){
+            Switch start=new Switch(this);
+            start.setText(R.string.awl_plugins_auto);
+            start.setContentDescription(getString(R.string.awl_plugins_auto_description,entry.title));
+            start.setMinHeight(dp(48));
+            start.setChecked(AwlPlugins.autoStart(this,entry.id));
+            start.setOnCheckedChangeListener((v,on)->AwlPlugins.setAutoStart(this,entry.id,on));
+            labels.addView(start);
+            if(entry.pages.isEmpty())row.setOnClickListener(v->start.toggle());
+        }
         row.addView(labels,new LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f));
 
         if(!entry.disabled && !entry.pages.isEmpty()){
@@ -103,7 +117,6 @@ public final class AwlPluginSettingsActivity extends Activity {
             arrow.setTextColor(Color.GRAY);arrow.setPadding(dp(12),0,0,0);row.addView(arrow);
         }
 
-        row.setOnClickListener(v->openSettings(entry));
         row.setOnLongClickListener(v->{advancedMenu(v,entry);return true;});
         return row;
     }
@@ -127,7 +140,7 @@ public final class AwlPluginSettingsActivity extends Activity {
     private void advancedMenu(View anchor,AwlPlugins.Entry entry){
         PopupMenu menu=new PopupMenu(this,anchor);
         menu.getMenu().add(Menu.NONE,1,Menu.NONE,entry.disabled?R.string.awl_plugins_enable:R.string.awl_plugins_disable);
-        menu.getMenu().add(Menu.NONE,2,Menu.NONE,R.string.awl_plugins_delete);
+        if(!entry.bundled)menu.getMenu().add(Menu.NONE,2,Menu.NONE,R.string.awl_plugins_delete);
         menu.setOnMenuItemClickListener(item->{
             if(item.getItemId()==1){
                 AwlPlugins.setEnabled(this,entry.id,entry.disabled);
