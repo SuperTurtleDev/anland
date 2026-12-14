@@ -5,14 +5,17 @@
 #   - wayland-scanner 1.24 — built from the pinned third_party/wayland fork so
 #     the scanner version matches the cross-compiled libwayland sources
 #   - libffi configure — the git submodule ships none (autogen fails on the
-#     runner's libtool 2.4.7); the v3.4.6 release tarball is overlaid instead
+#     runner's libtool 2.4.7); the v3.8.0 release tarball is overlaid instead
 name: build
 
 on:
   push:
-    branches: [main]
+    branches: [main, anland-v6-fixes]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -36,16 +39,17 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            meson ninja-build pkg-config m4 patch
+            meson ninja-build pkg-config m4 patch libexpat1-dev libxml2-dev
 
-      # libffi: overlay the v3.4.6 release tarball (same pin as the
+      # libffi: overlay the v3.8.0 release tarball (same pin as the
       # submodule) over third_party/libffi — it ships a generated configure,
       # so `make libffi` skips autogen.sh. Ubuntu 24.04's libtool 2.4.7
       # predates LT_SYS_SYMBOL_USCORE and cannot autogen the git checkout.
       - name: libffi release tarball (pre-generated configure)
         run: |
-          curl -fsSL https://github.com/libffi/libffi/releases/download/v3.4.6/libffi-3.4.6.tar.gz \
-            | tar xz --strip-components=1 -C third_party/libffi
+          curl -fsSL --retry 3 https://github.com/libffi/libffi/releases/download/v3.8.0/libffi-3.8.0.tar.gz -o /tmp/libffi.tar.gz
+          echo '7da3e2d9a171eb0a038f592ecad3ff2bb2550f3496d87b3b29ad0cf4430c0db4  /tmp/libffi.tar.gz' | sha256sum -c -
+          tar xzf /tmp/libffi.tar.gz --strip-components=1 -C third_party/libffi
           test -x third_party/libffi/configure
 
       - name: wayland-scanner (host, from the pinned fork)
@@ -70,11 +74,14 @@ jobs:
           key: android-${{ env.NDK_VERSION }}-${{ env.BT_VERSION }}-${{ env.PLATFORM_VER }}
 
       - name: SDK components (NDK, build-tools, platform)
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: steps.sdk.outputs.cache-hit != 'true'
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "ndk;${NDK_VERSION}" "build-tools;${BT_VERSION}" "platforms;${PLATFORM_VER}" >/dev/null
+
+      - name: Host regression tests
+        run: bash tests/check-host.sh
 
       # app/debug.keystore is gitignored and Makefile-generated; cache it so
       # successive CI APKs stay signature-compatible (upgrade-install over
@@ -94,13 +101,12 @@ jobs:
       - name: Build (native + apk + module)
         run: make
 
+      - name: Verify APK, module and Android 13 imports
+        run: bash tests/verify-build.sh
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: anland-build
-          path: |
-            build/anland-wayland.apk
-            build/anland-awllib.aar
-            build/module/anland-awl.zip
-            build/anlandx.tar.gz
+          path: build/dist/
           if-no-files-found: error
