@@ -1,6 +1,7 @@
 package com.anlandnext.awl;
 
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.Executor;
 
 /** Shared by the windows of one process, called on the main thread only. */
 final class ClipboardSync {
@@ -10,6 +11,12 @@ final class ClipboardSync {
     private boolean writing;
 
     void reset() { synced = null; }
+    void enqueueFile(Executor executor, Runnable transfer) {
+        // Either peer may already have replaced the text. A repeat must pass
+        // even while the copy is queued or after cancellation or rejection.
+        reset();
+        executor.execute(transfer);
+    }
     private static boolean valid(String text) {
         return text != null && text.length() <= MAX_BYTES && text.indexOf('\0') < 0
                 && text.getBytes(StandardCharsets.UTF_8).length <= MAX_BYTES

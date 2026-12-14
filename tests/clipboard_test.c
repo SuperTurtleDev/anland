@@ -189,6 +189,11 @@ static void test_snapshot(struct wl_client *a, struct wl_client *b) {
     mode = REPLACE;
     assert(awl_datadev_android_file(1, grant, png, fd) < 0);
     assert(g_selection == g_clip_src && !strcmp(g_clip_text, "newer"));
+    /* Repeating the current text during pread also supersedes the file,
+     * without re-announcing an identical text selection. */
+    uint64_t generation = g_clip_generation;
+    assert(awl_datadev_android_file(1, grant, png, fd) < 0);
+    assert(g_clip_generation == generation && g_selection == g_clip_src && !g_file_data);
     mode = REVOKE;
     assert(awl_datadev_android_file(1, grant, png, fd) < 0);
     mode = NORMAL;

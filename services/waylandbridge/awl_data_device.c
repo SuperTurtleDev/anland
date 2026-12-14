@@ -770,6 +770,8 @@ void awl_datadev_android_clip(const char* utf8) {
     pthread_rwlock_rdlock(&g_srv.rwl);
     pthread_mutex_lock(&g_srv.dd_lock);
     int quiet = g_selection == g_clip_src && g_clip_text && !strcmp(g_clip_text, utf8);
+    /* Even a duplicate text event supersedes an in-flight file snapshot. */
+    ++g_file_request;
     struct awl_data_source* old = g_selection;
     drop_file_locked();
     free(g_clip_text);

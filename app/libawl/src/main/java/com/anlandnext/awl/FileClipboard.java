@@ -50,7 +50,7 @@ final class FileClipboard {
         if (uri.equals(synced) && ClipProvider.authority(context).equals(uri.getAuthority())) return;
         long token = epoch;
         try {
-            IO.execute(() -> {
+            text.enqueueFile(IO, () -> {
                 if (!current(token)) return;
                 File file = null;
                 try {
@@ -66,7 +66,7 @@ final class FileClipboard {
                     if (!current(token)) return;
                     try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)) {
                         if (current(token) && AwlClient.clipboardFile(id, host, mime, fd)) UI.post(() -> {
-                            if (current(token)) { synced = uri; syncedAt = timestamp; text.reset(); }
+                            if (current(token)) { synced = uri; syncedAt = timestamp; }
                         });
                     }
                 } catch (IOException | RuntimeException e) { Log.w("Anland", "Clipboard file unavailable"); }
@@ -76,10 +76,10 @@ final class FileClipboard {
     }
     void receive(String mime, ParcelFileDescriptor fd) {
         if (!enabled() || !focused.getAsBoolean() || ClipFiles.extension(mime) == null) { close(fd); return; }
-        changed();
+        forget();
         long token = epoch;
         try {
-            IO.execute(() -> {
+            text.enqueueFile(IO, () -> {
                 File file = null;
                 try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(fd)) {
                     long size = fd.getStatSize();
@@ -101,7 +101,6 @@ final class FileClipboard {
             synced = uri;
             syncedAt = 0;
             manager.setPrimaryClip(new ClipData("Anland", new String[]{mime}, new ClipData.Item(uri)));
-            text.reset();
         } catch (RuntimeException e) {
             synced = null;
             file.delete();
