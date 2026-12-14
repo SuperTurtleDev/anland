@@ -100,7 +100,6 @@ public class AwlWindowActivity extends Activity {
     private static final int C_ICON = 10;      /* (has:i32) toplevel icon applied/reset
                                                   → re-fetch the pixels and re-apply
                                                   the task description */
-    private static final int STATE_RESET = 0x1;   /* v1 reset → clear composing state + restartInput */
     private static final int CAPTURE_NONE = 0;
     private static final int CAPTURE_CONFINE = 1;
     private static final int CAPTURE_LOCK = 2;
@@ -151,14 +150,11 @@ public class AwlWindowActivity extends Activity {
 
     /* ---- IME state (pushed by daemon ctrl + written by InputConnection; all on the UI thread) ---- */
 
-    private String surText = "";        /* client surrounding (no preedit) */
-    private int surCursor, surAnchor;   /* char indices into surText */
+    private final ImeEditor editor = new ImeEditor((op, a, b, value) ->
+            this.imeWanted && attached && id >= 0 && AwlClient.ime(id, op, a, b, value));
     private int imeHint, imePurpose;    /* zwp_text_input content type */
     private final int[] imeRect = new int[4];   /* cursor rect (surface coords) */
     private boolean imeWanted;          /* input wanted (kept across detach, basis for reopening) */
-    private String compText = "";       /* mirror of the preedit we sent (inserted at surCursor) */
-    private int compCursor;             /* char cursor inside the preedit */
-
     /* Consumer hosting hooks (Awl.attachWindow(ctx, win, HostCallbacks)):
      * fetched once per instance below; null = started by the daemon /
      * attached without hooks. Fired on the main thread inside the matching
@@ -426,8 +422,7 @@ public class AwlWindowActivity extends Activity {
          * they are exactly what the catch-up below needs — resetting them
          * would deadlock the late bind (no further surfaceChanged comes for
          * an unchanged size) */
-        surText = ""; surCursor = surAnchor = 0;
-        compText = ""; compCursor = 0;
+        editor.update("", 0, 0, ImeEditor.RESET);
         imeWanted = false;
         LIVE.put(id, this);
 
@@ -866,10 +861,11 @@ public class AwlWindowActivity extends Activity {
             @Override
             public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
                 super.onCreateInputConnection(outAttrs);
-                int sel = editorSelStart();
-                outAttrs.initialSelStart = sel;
-                outAttrs.initialSelEnd = sel;
-                outAttrs.initialCapsMode = TextUtils.getCapsMode(editorText(), sel,
+                outAttrs.initialSelStart = editor.start();
+                outAttrs.initialSelEnd = editor.end();
+                if (android.os.Build.VERSION.SDK_INT >= 30)
+                    outAttrs.setInitialSurroundingText(editor.text());
+                outAttrs.initialCapsMode = TextUtils.getCapsMode(editor.text(), editor.first(),
                         TextUtils.CAP_MODE_SENTENCES | TextUtils.CAP_MODE_WORDS
                         | TextUtils.CAP_MODE_CHARACTERS);
                 return new WlInputConnection(this);
@@ -996,6 +992,7 @@ public class AwlWindowActivity extends Activity {
     private void onImeHide() {
         Log.i(TAG, "win " + id + ": ime hide");
         imeWanted = false;
+        editor.resetComposition();
         if (imm != null)
             imm.hideSoftInputFromWindow(hiddenInput.getWindowToken(), 0);
         if (hiddenInput.isEnabled()) {
@@ -1011,33 +1008,20 @@ public class AwlWindowActivity extends Activity {
     private void onImeState(String text, int curB, int ancB, int hint, int purpose,
                             int cx, int cy, int cw, int ch, int flags) {
         boolean typeChanged = hint != imeHint || purpose != imePurpose;
-        surText = text == null ? "" : text;
-        surCursor = Math.min(surText.length(), byteToChar(surText, curB));
-        surAnchor = Math.min(surText.length(), byteToChar(surText, ancB));
+        editor.update(text, curB, ancB, flags);
         imeHint = hint;
         imePurpose = purpose;
         imeRect[0] = cx; imeRect[1] = cy; imeRect[2] = cw; imeRect[3] = ch;
-        if ((flags & STATE_RESET) != 0) {
-            compText = "";
-            compCursor = 0;
-            if (imm != null) imm.restartInput(hiddenInput);
-            return;
-        }
         if (typeChanged) hiddenInput.setInputType(imeInputType());
+        if ((flags & ImeEditor.RESET) != 0 && imm != null) imm.restartInput(hiddenInput);
         notifyImeState();
     }
 
     /** Push selection/composing region/cursor anchor (IME candidate window follows the cursor, context stays in sync) */
     private void notifyImeState() {
         if (imm == null) return;
-        int sel = editorSelStart();
-        int candStart = -1, candEnd = -1;
-        int compAt = Math.min(surCursor, surText.length());
-        if (!compText.isEmpty()) {
-            candStart = compAt;
-            candEnd = compAt + compText.length();
-        }
-        imm.updateSelection(hiddenInput, sel, sel, candStart, candEnd);
+        imm.updateSelection(hiddenInput, editor.start(), editor.end(),
+                editor.compositionStart(), editor.compositionEnd());
         if (imeRect[2] > 0 && imeRect[3] > 0 && sv != null) {
             /* Positional parameters require a local→screen matrix
              * (CursorAnchorInfo.Builder.build throws IllegalArgumentException
@@ -1053,160 +1037,15 @@ public class AwlWindowActivity extends Activity {
                                                 imeRect[1] + imeRect[3],
                                                 imeRect[1] + imeRect[3],
                                                 CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION);
-            if (!compText.isEmpty()) {
-                b.setComposingText(compAt, compText);
-                b.setSelectionRange(compCursor, compCursor);
-            }
+            b.setSelectionRange(editor.start(), editor.end());
+            if (!editor.composition().isEmpty())
+                b.setComposingText(editor.compositionStart(), editor.composition());
             try {
                 imm.updateCursorAnchorInfo(hiddenInput, b.build());
             } catch (IllegalArgumentException e) {
                 Log.w(TAG, "win " + id + ": cursor anchor info rejected: " + e.getMessage());
             }
         }
-    }
-
-    private void clearComposing() {
-        compText = "";
-        compCursor = 0;
-        notifyImeState();
-    }
-
-    /* ---- Virtual editor (IME's view: surText + compText inserted at surCursor) ---- */
-
-    private String editorText() {
-        int c = Math.min(surCursor, surText.length());
-        if (compText.isEmpty()) return surText;
-        return surText.substring(0, c) + compText + surText.substring(c);
-    }
-
-    private int editorSelStart() {
-        return Math.min(surCursor, surText.length()) + compCursor;
-    }
-
-    /** Editor index → client surrounding index (subtract the composing-length offset) */
-    private int toSurroundingIndex(int editorIdx) {
-        int c = Math.min(surCursor, surText.length());
-        if (editorIdx <= c) return editorIdx;
-        return Math.max(c, editorIdx - compText.length());
-    }
-
-    /* ---- UTF-16 ↔ UTF-8 conversion (protocol byte offsets ↔ Java char indices) ---- */
-
-    private static int utf8Len(String s) {
-        int n = 0;
-        for (int i = 0; i < s.length(); ) {
-            int cp = s.codePointAt(i);
-            n += cp <= 0x7F ? 1 : cp <= 0x7FF ? 2 : cp <= 0xFFFF ? 3 : 4;
-            i += Character.charCount(cp);
-        }
-        return n;
-    }
-
-    /** Byte offset → char index (stops on a code point boundary) */
-    private static int byteToChar(String s, int byteOff) {
-        if (byteOff <= 0) return 0;
-        int chars = 0, bytes = 0;
-        for (int i = 0; i < s.length(); ) {
-            int cp = s.codePointAt(i);
-            int b = cp <= 0x7F ? 1 : cp <= 0x7FF ? 2 : cp <= 0xFFFF ? 3 : 4;
-            if (bytes + b > byteOff) return chars;
-            bytes += b;
-            int c = Character.charCount(cp);
-            chars += c;
-            i += c;
-        }
-        return chars;
-    }
-
-    /** Preedit cursor byte offset (newCp is relative to the end of the composing text, 1 = past the end; counted in code points) */
-    private static int preeditCursorBytes(String text, int newCp) {
-        int total = text.codePointCount(0, text.length());
-        int pos = Math.max(0, Math.min(total, total + 1 - newCp));
-        int bytes = 0, seen = 0;
-        for (int i = 0; i < text.length() && seen < pos; ) {
-            int cp = text.codePointAt(i);
-            bytes += cp <= 0x7F ? 1 : cp <= 0x7FF ? 2 : cp <= 0xFFFF ? 3 : 4;
-            seen++;
-            i += Character.charCount(cp);
-        }
-        return bytes;
-    }
-
-    /** Preedit cursor char offset (for the local mirror) */
-    private static int composingCursorChars(String text, int newCp) {
-        int total = text.codePointCount(0, text.length());
-        int pos = Math.max(0, Math.min(total, total + 1 - newCp));
-        int chars = 0, seen = 0;
-        for (int i = 0; i < text.length() && seen < pos; ) {
-            int cp = text.codePointAt(i);
-            int c = Character.charCount(cp);
-            chars += c;
-            seen++;
-            i += c;
-        }
-        return chars;
-    }
-
-    /* Step n code points backward / forward from idx (surrogate-pair safe) */
-    private static int cpBack(String s, int idx, int n) {
-        for (int i = 0; i < n && idx > 0; i++)
-            idx = snapBack(s, idx - 1);
-        return idx;
-    }
-    private static int cpFwd(String s, int idx, int n) {
-        for (int i = 0; i < n && idx < s.length(); i++)
-            idx = snap(s, idx + Character.charCount(s.codePointAt(idx)));
-        return idx;
-    }
-
-    /** Snap an index to a code point boundary (forward: absorb the second half of a surrogate pair) */
-    private static int snap(String s, int idx) {
-        if (idx <= 0) return 0;
-        if (idx >= s.length()) return s.length();
-        if (Character.isHighSurrogate(s.charAt(idx - 1))
-                && Character.isLowSurrogate(s.charAt(idx)))
-            return idx + 1;
-        return idx;
-    }
-
-    /** Snap an index to a code point boundary (backward: retreat to the first half of a surrogate pair) */
-    private static int snapBack(String s, int idx) {
-        if (idx <= 0) return 0;
-        if (idx >= s.length()) return s.length();
-        if (Character.isHighSurrogate(s.charAt(idx - 1))
-                && Character.isLowSurrogate(s.charAt(idx)))
-            return idx - 1;
-        return idx;
-    }
-
-    /* chars / code points around the cursor → bytes (converted on the client's surrounding) */
-    private int bytesBefore(int units) {
-        if (units <= 0) return 0;
-        int start = snapBack(surText, Math.max(0, surCursor - units));
-        return utf8Len(surText.substring(start, surCursor));
-    }
-    private int bytesAfter(int units) {
-        if (units <= 0) return 0;
-        int end = snap(surText, Math.min(surText.length(), surCursor + units));
-        return utf8Len(surText.substring(surCursor, end));
-    }
-    private int bytesBeforeCp(int cps) {
-        if (cps <= 0) return 0;
-        int i = surCursor, cnt = 0;
-        while (i > 0 && cnt < cps) {
-            i = snapBack(surText, i - 1);
-            cnt++;
-        }
-        return utf8Len(surText.substring(i, surCursor));
-    }
-    private int bytesAfterCp(int cps) {
-        if (cps <= 0) return 0;
-        int i = surCursor, cnt = 0;
-        while (i < surText.length() && cnt < cps) {
-            i = snap(surText, i + Character.charCount(surText.codePointAt(i)));
-            cnt++;
-        }
-        return utf8Len(surText.substring(surCursor, i));
     }
 
     /**
@@ -1220,75 +1059,24 @@ public class AwlWindowActivity extends Activity {
             super(target, false);
         }
 
-        /* --- text output --- */
-
-        @Override
-        public boolean commitText(CharSequence text, int newCursorPosition) {
-            String t = text == null ? "" : text.toString();
-            AwlClient.ime(id, AwlClient.IME_COMMIT, 0, 0, t);
-            /* keep the virtual editor in step: without this a commit-only
-             * session (English typing) leaves surText stale and the next
-             * backspace converts to a zero-byte delete (client-side no-op) */
-            if (!t.isEmpty()) {
-                int c = Math.min(surCursor, surText.length());
-                surText = surText.substring(0, c) + t + surText.substring(c);
-                surCursor = surAnchor = c + t.length();
-            }
-            clearComposing();
-            return true;
+        private boolean changed(boolean sent) {
+            if (sent) notifyImeState();
+            return sent;
         }
 
-        @Override
-        public boolean setComposingText(CharSequence text, int newCursorPosition) {
-            String t = text == null ? "" : text.toString();
-            int cb = preeditCursorBytes(t, newCursorPosition);
-            AwlClient.ime(id, AwlClient.IME_PREEDIT, cb, cb, t);
-            compText = t;
-            compCursor = composingCursorChars(t, newCursorPosition);
-            notifyImeState();
-            return true;
+        @Override public boolean commitText(CharSequence text, int newCursorPosition) {
+            // A Wayland commit always places the cursor after the payload.
+            return changed(editor.commit(text == null ? "" : text.toString()));
         }
-
-        @Override
-        public boolean finishComposingText() {
-            if (!compText.isEmpty()) {
-                AwlClient.ime(id, AwlClient.IME_PREEDIT, 0, 0, "");
-                clearComposing();
-            }
-            return true;
+        @Override public boolean setComposingText(CharSequence text, int newCursorPosition) {
+            return changed(editor.compose(text == null ? "" : text.toString(), newCursorPosition));
         }
-
-        @Override
-        public boolean deleteSurroundingText(int beforeLength, int afterLength) {
-            deleteAround(beforeLength, afterLength, false);
-            return true;
+        @Override public boolean finishComposingText() { return changed(editor.finish()); }
+        @Override public boolean deleteSurroundingText(int before, int after) {
+            return changed(editor.delete(before, after, false));
         }
-
-        @Override
-        public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
-            deleteAround(beforeLength, afterLength, true);
-            return true;
-        }
-
-        /* The editor must report the new selection after a successful delete
-         * (imm.updateSelection from notifyImeState). LatinIME re-issues a
-         * delete that produced no selection update — returning true while the
-         * state cache still shows the pre-delete editor makes it delete again,
-         * each retry eating another char until the field is empty. */
-        private void deleteAround(int beforeChars, int afterChars, boolean codePoints) {
-            AwlClient.ime(id, AwlClient.IME_DELETE,
-                    codePoints ? bytesBeforeCp(beforeChars) : bytesBefore(beforeChars),
-                    codePoints ? bytesAfterCp(afterChars) : bytesAfter(afterChars), "");
-            int c = Math.min(surCursor, surText.length());
-            int a = codePoints ? cpBack(surText, c, beforeChars)
-                               : snapBack(surText, Math.max(0, c - beforeChars));
-            int b = codePoints ? cpFwd(surText, c, afterChars)
-                               : snap(surText, Math.min(surText.length(), c + afterChars));
-            if (b > a) {
-                surText = surText.substring(0, a) + surText.substring(b);
-                surCursor = surAnchor = a;
-                notifyImeState();
-            }
+        @Override public boolean deleteSurroundingTextInCodePoints(int before, int after) {
+            return changed(editor.delete(before, after, true));
         }
 
         @Override
@@ -1306,115 +1094,38 @@ public class AwlWindowActivity extends Activity {
             return true;
         }
 
-        @Override
-        public boolean setComposingRegion(int start, int end) {
-            if (!compText.isEmpty()) {
-                AwlClient.ime(id, AwlClient.IME_PREEDIT, 0, 0, "");
-                compText = "";
-                compCursor = 0;
-            }
-            /* the region becomes preedit (long-press re-segmentation / transform); the deletion is computed around the cursor */
-            String et = editorText();
-            int a = snap(et, Math.max(0, Math.min(start, end)));
-            int b = snap(et, Math.min(et.length(), Math.max(start, end)));
-            if (a >= b) return true;
-            String region = et.substring(a, b);
-            int c = Math.min(surCursor, surText.length());
-            AwlClient.ime(id, AwlClient.IME_DELETE,
-                    utf8Len(et.substring(Math.min(a, c), Math.min(b, c))),
-                    utf8Len(et.substring(Math.max(a, c), Math.max(b, c))), "");
-            AwlClient.ime(id, AwlClient.IME_PREEDIT,
-                    utf8Len(region), utf8Len(region), region);
-            /* the field no longer holds the region (deleted above, resent as
-             * preedit) — strip it from the model too, or every query would
-             * report it twice (editorText = surText + compText) and the IME,
-             * seeing the stale copy after commit, re-applies its correction */
-            surText = surText.substring(0, a) + surText.substring(b);
-            surCursor = surAnchor = a;
-            compText = region;
-            compCursor = region.length();
-            notifyImeState();
-            return true;
+        @Override public boolean setComposingRegion(int start, int end) {
+            return changed(editor.region(start, end));
         }
-
-        @Override
-        public boolean setSelection(int start, int end) {
-            /* v1 cursor_position; v3 has no matching event (the client's state push self-heals) */
-            String et = editorText();
-            int a = toSurroundingIndex(snap(et, Math.max(0, Math.min(start, end))));
-            int b = toSurroundingIndex(snap(et, Math.min(et.length(), Math.max(start, end))));
-            AwlClient.ime(id, AwlClient.IME_CURSOR, a, b, "");
-            surCursor = a;
-            surAnchor = b;
-            notifyImeState();
-            return true;
+        @Override public boolean setSelection(int start, int end) {
+            return changed(editor.select(start, end));
         }
-
-        @Override
-        public boolean replaceText(int start, int end, CharSequence text,
-                                   int newCursorPosition, TextAttribute textAttribute) {
-            finishComposingText();
-            String et = editorText();
-            int a = snap(et, Math.max(0, Math.min(start, end)));
-            int b = snap(et, Math.min(et.length(), Math.max(start, end)));
-            int c = Math.min(surCursor, surText.length());
-            if (b > a) {
-                AwlClient.ime(id, AwlClient.IME_DELETE,
-                        utf8Len(et.substring(Math.min(a, c), Math.min(b, c))),
-                        utf8Len(et.substring(Math.max(a, c), Math.max(b, c))), "");
-                surCursor = surAnchor = toSurroundingIndex(a);
-            }
-            return commitText(text, newCursorPosition);
+        @Override public boolean replaceText(int start, int end, CharSequence text,
+                                              int newCursorPosition, TextAttribute attribute) {
+            return changed(editor.replace(start, end, text == null ? "" : text.toString()));
         }
-
-        /* --- context queries (data source for IME segmentation/prediction; answered locally) --- */
-
-        @Override
-        public CharSequence getTextBeforeCursor(int length, int flags) {
-            String et = editorText();
-            int sel = editorSelStart();
-            int start = snapBack(et, Math.max(0, sel - Math.max(0, length)));
-            return et.subSequence(start, sel);
+        @Override public CharSequence getTextBeforeCursor(int length, int flags) {
+            return editor.text().substring(editor.before(length), editor.first());
         }
-
-        @Override
-        public CharSequence getTextAfterCursor(int length, int flags) {
-            String et = editorText();
-            int sel = editorSelStart();
-            int end = snap(et, Math.min(et.length(), sel + Math.max(0, length)));
-            return et.subSequence(sel, end);
+        @Override public CharSequence getTextAfterCursor(int length, int flags) {
+            return editor.text().substring(editor.last(), editor.after(length));
         }
-
-        @Override
-        public CharSequence getSelectedText(int flags) {
-            if (surCursor == surAnchor || surText.isEmpty()) return null;
-            int a = Math.min(surCursor, surAnchor), b = Math.max(surCursor, surAnchor);
-            return surText.substring(a, b);
+        @Override public CharSequence getSelectedText(int flags) { return editor.selected(); }
+        @Override public SurroundingText getSurroundingText(int before, int after, int flags) {
+            int offset = editor.before(before);
+            return new SurroundingText(editor.text().substring(offset, editor.after(after)),
+                    editor.start() - offset, editor.end() - offset, offset);
         }
-
-        @Override
-        public SurroundingText getSurroundingText(int beforeLength, int afterLength, int flags) {
-            String et = editorText();
-            int sel = editorSelStart();
-            int startPos = snapBack(et, Math.max(0, sel - Math.max(0, beforeLength)));
-            int endPos = snap(et, Math.min(et.length(), sel + Math.max(0, afterLength)));
-            return new SurroundingText(et.substring(startPos, endPos),
-                                       sel - startPos, sel - startPos, startPos);
-        }
-
-        @Override
-        public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
+        @Override public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
             ExtractedText t = new ExtractedText();
-            t.text = editorText();
-            t.startOffset = 0;
-            t.selectionStart = editorSelStart();
-            t.selectionEnd = editorSelStart();
+            t.text = editor.text();
+            t.selectionStart = editor.start();
+            t.selectionEnd = editor.end();
+            t.partialStartOffset = -1;
             return t;
         }
-
-        @Override
-        public int getCursorCapsMode(int reqModes) {
-            return TextUtils.getCapsMode(editorText(), editorSelStart(), reqModes);
+        @Override public int getCursorCapsMode(int reqModes) {
+            return TextUtils.getCapsMode(editor.text(), editor.first(), reqModes);
         }
 
         /* --- misc --- */
@@ -1424,12 +1135,6 @@ public class AwlWindowActivity extends Activity {
             return true;   /* every state push already does updateCursorAnchorInfo */
         }
 
-        @Override
-        public void closeConnection() {
-            compText = "";
-            compCursor = 0;
-            super.closeConnection();
-        }
     }
 
     /* ---- Input passthrough: Android dispatch callbacks → binder literal

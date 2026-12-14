@@ -236,7 +236,7 @@ struct awl_win_state {
      * across detach):
      * on re-attach the input state is still there → re-send
      * C_IME_SHOW(+state snapshot) to reopen the input method. */
-    uint32_t ime_hint, ime_purpose;
+    uint32_t ime_hint, ime_purpose, ime_caps;
     char* ime_text = nullptr;  /* UTF-8 surrounding (client set_surrounding_text);
                                  * heap strdup — NULL == empty (keeps the map node small;
                                  * length stays bounded by the 4000-byte cap upstream in awl_ime.c) */
@@ -1224,6 +1224,7 @@ static void cb_ime_state(void* user, uint64_t id, const char* text,
         if (it == g_wins.end()) return;
         free(it->second.ime_text);
         it->second.ime_text = strdup(text ? text : "");   /* NULL on OOM == empty */
+        it->second.ime_caps = flags & (AWL_IME_STATE_GROUPED | AWL_IME_STATE_V1);
         it->second.ime_cursor = cursor;
         it->second.ime_anchor = anchor;
         it->second.ime_hint = hint;
@@ -1263,7 +1264,7 @@ static void ime_reopen_on_attach(uint64_t id) {
     ctrl_send_ints(ctrl, AWL_C_IME_SHOW, show, 2);
     int32_t state[9] = { (int32_t)snap.ime_hint, (int32_t)snap.ime_purpose,
                          snap.ime_cursor, snap.ime_anchor,
-                         snap.ime_cx, snap.ime_cy, snap.ime_cw, snap.ime_ch, 0 };
+                         snap.ime_cx, snap.ime_cy, snap.ime_cw, snap.ime_ch, (int32_t)snap.ime_caps };
     ctrl_send_ints(ctrl, AWL_C_IME_STATE, state, 9,
                    snap.ime_text ? snap.ime_text : "");
     free(snap.ime_text);

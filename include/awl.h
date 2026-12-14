@@ -298,10 +298,14 @@ enum {
     AWL_IME_COMMIT = 1,     /* text: committed text (v3 commit_string; v1 same) */
     AWL_IME_PREEDIT = 2,    /* text: preedit; a/b = cursor_begin/end (byte offsets into text) */
     AWL_IME_DELETE = 3,     /* a/b = before/after (bytes; the client converts against its cache) */
+    AWL_IME_REPLACE = 5,   /* delete a/b bytes then commit text in one event group */
+    AWL_IME_RECOMPOSE = 6, /* v3 only: delete a/b bytes then preedit, cursor at a */
     AWL_IME_CURSOR = 4,     /* a/b = index/anchor (v1 cursor_position; v3 ignores) */
 };
 
 /* ime_state flags */
+#define AWL_IME_STATE_GROUPED 0x2u
+#define AWL_IME_STATE_V1 0x4u
 #define AWL_IME_STATE_RESET 0x1u   /* v1 reset → Activity clears composing state + restartInput */
 
 void awl_ime_text(uint64_t id, uint32_t op, const char* text, int32_t a, int32_t b);

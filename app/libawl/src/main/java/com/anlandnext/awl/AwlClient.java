@@ -46,12 +46,6 @@ final class AwlClient {
     static final int E_ATTACHED = 3;
     static final int E_DETACHED = 4;
 
-    /* AWL_T_IME ops (match awl.h AWL_IME_*) */
-    static final int IME_COMMIT = 1;
-    static final int IME_PREEDIT = 2;
-    static final int IME_DELETE = 3;
-    static final int IME_CURSOR = 4;
-
     static final class WinInfo {
         long id;
         boolean attached;
@@ -247,9 +241,9 @@ final class AwlClient {
         } catch(RemoteException e){Log.w(TAG,"display refresh rate",e);} finally{d.recycle();}
     }
 
-    static void ime(long id, int op, int a, int b, String text) {
+    static boolean ime(long id, int op, int a, int b, String text) {
         IBinder bd = get();
-        if (bd == null) return;
+        if (bd == null) return false;
         Parcel d = Parcel.obtain();
         try {
             d.writeInterfaceToken(DESCRIPTOR);
@@ -258,9 +252,10 @@ final class AwlClient {
             d.writeInt(a);
             d.writeInt(b);
             d.writeString(text == null ? "" : text);
-            bd.transact(T_IME, d, null, IBinder.FLAG_ONEWAY);
+            return bd.transact(T_IME, d, null, IBinder.FLAG_ONEWAY);
         } catch (Exception e) {
             s = null;
+            return false;
         } finally {
             d.recycle();
         }
