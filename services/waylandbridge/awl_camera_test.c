@@ -130,6 +130,39 @@ static int new_shm(size_t size,int seal){
 }
 static void poll_start(int fd){assert(!pending);pending=1;response=0;++result_serial;awl_camera_stream_v1_poll_frame(stream,result_serial,fd);}
 static unsigned poll_result(int fd){poll_start(fd);wait_flag(&response);return result_status;}
+/* Queue an in-flight poll across OPEN. Each camera has its own sequence and layout. */
+static void check_combination(struct awl_camera_service_v1 *ep,int fd,int second,int busy) {
+    assert(second>=0 && second<device_count);
+    memset(chosen,0,sizeof(chosen));response=0;
+    awl_camera_service_v1_get_output_specs(ep,second);wait_flag(&response);assert(chosen[0]);
+    uint32_t w=width,h=height,size=layout_size;
+    stream_state=0;stream_status=0;
+    poll_start(fd);
+    struct awl_camera_stream_v1 *other=awl_camera_service_v1_create_stream(ep,second,
+        chosen[0],chosen[1],chosen[2],chosen[3],chosen[4]);
+    awl_camera_stream_v1_add_listener(other,&stream_l,NULL);
+    wait_flag(&stream_state);wait_flag(&response);assert(!result_status);
+    if(busy) {
+        assert(stream_state==-1 && stream_status==5);
+    } else {
+        assert(stream_state==1);
+        int extra=new_shm(layout_size,1);
+        struct awl_camera_stream_v1 *first=stream;
+        uint32_t seq=0;uint64_t stamp=0;
+        for(int i=0;i<3;i++) {
+            assert(!poll_result(fd));
+            uint32_t orig_seq=last_sequence;uint64_t orig_stamp=last_timestamp;
+            stream=other;last_sequence=seq;last_timestamp=stamp;
+            assert(!poll_result(extra));seq=last_sequence;stamp=last_timestamp;
+            stream=first;last_sequence=orig_seq;last_timestamp=orig_stamp;
+        }
+        close(extra);
+    }
+    awl_camera_stream_v1_destroy_stream(other);
+    width=w;height=h;layout_size=size;
+    assert(!poll_result(fd));
+    printf("PASS second camera=%d expected=%s, first stream preserved\n",second,busy?"busy":"concurrent");
+}
 struct preview {struct wl_buffer *buffer;uint32_t *map;int busy;};
 static struct preview previews[3];
 static void released(void*d,struct wl_buffer*b){((struct preview*)d)->busy=0;}
@@ -214,6 +247,10 @@ int main(int argc,char **argv){
         hash_last=hash;if(frames==1){hash_first=hash;printf("frames active\n");}show(map);
     }
     assert(frames>=8);printf("frames=%d first_hash=%08x last_hash=%08x\n",frames,hash_first,hash_last);
+    if(!strcmp(ending,"concurrent") || !strcmp(ending,"busy")) {
+        assert(argc>5);
+        check_combination(ep,fd,atoi(argv[5]),!strcmp(ending,"busy"));
+    }
     if(camera_flash==1)set_torch(1,0);
     if(!strcmp(ending,"external")){
         int saved=results;printf("WAIT_EXTERNAL\n");run_for(4000);assert(results==saved);

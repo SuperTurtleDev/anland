@@ -2,6 +2,7 @@
 #include <jni.h>
 #include <android/hardware_buffer.h>
 #include "awl_camera_shm.h"
+#include "awl_camera_group.hpp"
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -26,6 +27,7 @@ namespace {
 constexpr int SNAPSHOT=1, COUNT=2, INFO=3, SPECS=4, OPEN=5, NEXT=8, CLOSE=9, RELEASE=11, TORCH=12;
 struct Failure { int status; };
 void require(bool value,int status=6) { if(!value) throw Failure{status}; }
+constexpr int RECONFIGURE = 3; // Internal interruption only, never sent on the wire.
 struct Signals {
     std::atomic<int> refs{1}, reason{-1};
     std::condition_variable changed;
@@ -56,6 +58,8 @@ void imageAvailable(void *p, AImageReader*) {
 }
 struct Stream {
     int endpoint, token;
+    std::string cameraId;
+    int32_t fps[2]{};
     bool retired=false;
     int resultFd=-1, pendingFd=-1;
     std::thread worker;
@@ -72,6 +76,10 @@ struct Stream {
     int nextFrame=1;
     const char *stage="idle";
     Stream(int e,int t):endpoint(e),token(t){}
+    void openDevice(ACameraManager *manager);
+    void configure();
+    void launch() { worker=std::thread([this]{run();}); }
+    void suspend() { stop(RECONFIGURE); }
     void stop(int reason) {
         signals->end(reason);
         ACameraCaptureSession *session;
@@ -82,6 +90,20 @@ struct Stream {
         if (worker.joinable()) worker.join();
         if (session) ACameraCaptureSession_close(session);
         if (device) { ACameraDevice_close(device); device=nullptr; }
+        if (request) { ACaptureRequest_free(request); request=nullptr; }
+        if (target) { ACameraOutputTarget_free(target); target=nullptr; }
+        if (output) { ACaptureSessionOutput_free(output); output=nullptr; }
+        if (outputs) { ACaptureSessionOutputContainer_free(outputs); outputs=nullptr; }
+        if (reader) { AImageReader_delete(reader); reader=nullptr; }
+        // A failed rollback may leave a suspended poll without a worker.
+        if (reason != RECONFIGURE) {
+            if (signals->reason == RECONFIGURE) signals->reason = reason;
+            if (pendingFd >= 0) {
+                close(pendingFd); pendingFd=-1;
+                uint32_t result[4]={uint32_t(signals->reason == 1 ? 1 : 2),0,0,0};
+                send(resultFd,result,sizeof(result),MSG_NOSIGNAL);
+            }
+        }
     }
     void capture(int fd,uint32_t result[4]) {
         stage="acquire";
@@ -141,6 +163,7 @@ struct Stream {
             uint32_t result[4]={2,0,0,0};
             try { capture(fd,result); }
             catch(Failure f) {
+                if(signals->reason==RECONFIGURE)return; // Preserve this SHM poll for the next session.
                 if(f.status!=10)LOG("stream %d poll failed at %s status=%d errno=%d",token,stage,f.status,errno);
                 result[0]=f.status==10?1:2;
                 if(f.status!=8)signals->end(result[0]);
@@ -153,11 +176,6 @@ struct Stream {
     ~Stream() {
         stop(1);
         if(resultFd>=0)close(resultFd);
-        if (request) ACaptureRequest_free(request);
-        if (target) ACameraOutputTarget_free(target);
-        if (output) ACaptureSessionOutput_free(output);
-        if (outputs) ACaptureSessionOutputContainer_free(outputs);
-        if (reader) AImageReader_delete(reader);
         signals->unref();
         LOG("stream %d released",token);
     }
@@ -264,7 +282,59 @@ void reply(Parcel &out,const std::vector<int32_t>& values={},const std::string &
     for(auto n:values) out.writeInt(n);
     out.writeString(name);
 }
-void dispatch(Service &s,Parcel &in,Parcel &out,int fd) {
+void Stream::openDevice(ACameraManager *manager) {
+    if (signals->reason>=0) {
+        auto *fresh=new Signals;
+        signals->unref(); signals=fresh;
+    }
+    ACameraDevice_stateCallbacks devCallbacks{signals,disconnected,error};
+    check(ACameraManager_openCamera(manager,cameraId.c_str(),&devCallbacks,&device));
+}
+void Stream::configure() {
+    require(AImageReader_newWithUsage(width,height,AIMAGE_FORMAT_YUV_420_888,AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN,4,&reader)==AMEDIA_OK);
+    AImageReader_ImageListener listener{signals,imageAvailable};
+    require(AImageReader_setImageListener(reader,&listener)==AMEDIA_OK);
+    ANativeWindow *window=nullptr;require(AImageReader_getWindow(reader,&window)==AMEDIA_OK);
+    check(ACaptureSessionOutputContainer_create(&outputs));
+    check(ACaptureSessionOutput_create(window,&output));
+    check(ACaptureSessionOutputContainer_add(outputs,output));
+    check(ACameraDevice_createCaptureRequest(device,TEMPLATE_PREVIEW,&request));
+    check(ACameraOutputTarget_create(window,&target));check(ACaptureRequest_addTarget(request,target));
+    uint8_t ae=ACAMERA_CONTROL_AE_MODE_ON;
+    check(ACaptureRequest_setEntry_u8(request,ACAMERA_CONTROL_AE_MODE,1,&ae));
+    if(flash)check(ACaptureRequest_setEntry_u8(request,ACAMERA_FLASH_MODE,1,&flashMode));
+    check(ACaptureRequest_setEntry_i32(request,ACAMERA_CONTROL_AE_TARGET_FPS_RANGE,2,fps));
+    ACameraCaptureSession_stateCallbacks callbacks{signals,sessionClosed,sessionState,sessionState};
+    signals->ref();
+    camera_status_t st;
+    { std::lock_guard<std::mutex> lk(signals->mutex);
+      st=ACameraDevice_createCaptureSession(device,outputs,&callbacks,&signals->session); }
+    if(st!=ACAMERA_OK){signals->unref();check(st);}
+    {
+        std::lock_guard<std::mutex> lock(signals->mutex);
+        int sequence;require(signals->session!=nullptr && signals->reason<0);
+        check(ACameraCaptureSession_setRepeatingRequest(signals->session,nullptr,1,&request,&sequence));
+    }
+}
+bool concurrent(JNIEnv *env, jobject owner, const std::vector<Stream*> &group, const std::string &id) {
+    jclass cls=env->GetObjectClass(owner);
+    auto allow=env->GetMethodID(cls,"supportsConcurrent","([Ljava/lang/String;)Z");
+    require(allow!=nullptr,5);
+    auto strings=env->FindClass("java/lang/String");
+    require(strings!=nullptr);
+    auto ids=env->NewObjectArray((jsize)group.size()+1,strings,nullptr);
+    require(ids!=nullptr);
+    for (size_t i=0;i<=group.size();++i) {
+        auto value=env->NewStringUTF((i==group.size()?id:group[i]->cameraId).c_str());
+        require(value!=nullptr);
+        env->SetObjectArrayElement(ids,(jsize)i,value);
+        env->DeleteLocalRef(value);
+        require(!env->ExceptionCheck());
+    }
+    bool ok=env->CallBooleanMethod(owner,allow,ids);
+    return !env->ExceptionCheck() && ok;
+}
+void dispatch(Service &s,Parcel &in,Parcel &out,int fd,jobject owner) {
     int32_t fields[9];for(auto &v:fields) v=in.readInt();
     int op=fields[0],ep=fields[1],token=fields[2];int32_t *a=fields+3;
     auto it=s.streams.find(token);Stream *stream=it==s.streams.end()?nullptr:it->second.get();
@@ -327,39 +397,20 @@ void dispatch(Service &s,Parcel &in,Parcel &out,int fd) {
     }
     require(op==OPEN);Spec wanted{a[1],a[2],a[3],a[4],a[5]};
     require(std::find(options.begin(),options.end(),wanted)!=options.end(),3);
-    for(auto &v:s.streams) require(v.second->signals->reason>=0,5); // one active device per Activity
-    require(token>0 && s.streams.size()<16,5);
+    require(token>0 && !stream && s.streams.size()<16,5);
+    std::vector<Stream*> group;
+    for(auto &v:s.streams) {
+        auto *existing=v.second.get();
+        if(existing->signals->reason<0)group.push_back(existing);
+        else if(existing->device)existing->stop(2);
+    }
+    if(!group.empty())require(concurrent(in.env,owner,group,id),5);
     auto created=std::make_unique<Stream>(ep,token);auto *p=created.get();
+    p->cameraId=id;p->fps[0]=a[4];p->fps[1]=a[5];
     p->flash=property(m.get(),ACAMERA_FLASH_INFO_AVAILABLE,true)==1;
     p->format=a[1];p->width=a[2];p->height=a[3];
     p->resultFd=fcntl(fd,F_DUPFD_CLOEXEC,0);require(p->resultFd>=0);
-    ACameraDevice_stateCallbacks devCallbacks{p->signals,disconnected,error};
-    check(ACameraManager_openCamera(s.manager,id.c_str(),&devCallbacks,&p->device));
-    require(AImageReader_newWithUsage(a[2],a[3],AIMAGE_FORMAT_YUV_420_888,AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN,4,&p->reader)==AMEDIA_OK);
-    AImageReader_ImageListener listener{p->signals,imageAvailable};
-    require(AImageReader_setImageListener(p->reader,&listener)==AMEDIA_OK);
-    ANativeWindow *window=nullptr;require(AImageReader_getWindow(p->reader,&window)==AMEDIA_OK);
-    check(ACaptureSessionOutputContainer_create(&p->outputs));
-    check(ACaptureSessionOutput_create(window,&p->output));
-    check(ACaptureSessionOutputContainer_add(p->outputs,p->output));
-    check(ACameraDevice_createCaptureRequest(p->device,TEMPLATE_PREVIEW,&p->request));
-    check(ACameraOutputTarget_create(window,&p->target));check(ACaptureRequest_addTarget(p->request,p->target));
-    uint8_t ae=ACAMERA_CONTROL_AE_MODE_ON;
-    check(ACaptureRequest_setEntry_u8(p->request,ACAMERA_CONTROL_AE_MODE,1,&ae));
-    if(p->flash)check(ACaptureRequest_setEntry_u8(p->request,ACAMERA_FLASH_MODE,1,&p->flashMode));
-    int32_t fps[2]={a[4],a[5]};check(ACaptureRequest_setEntry_i32(p->request,ACAMERA_CONTROL_AE_TARGET_FPS_RANGE,2,fps));
-    ACameraCaptureSession_stateCallbacks callbacks{p->signals,sessionClosed,sessionState,sessionState};
-    p->signals->ref();
-    camera_status_t st;
-    { std::lock_guard<std::mutex> lk(p->signals->mutex);
-      st=ACameraDevice_createCaptureSession(p->device,p->outputs,&callbacks,&p->signals->session); }
-    if(st!=ACAMERA_OK){p->signals->unref();check(st);}
-    {
-        std::lock_guard<std::mutex> lock(p->signals->mutex);
-        int sequence;require(p->signals->session!=nullptr);
-        check(ACameraCaptureSession_setRepeatingRequest(p->signals->session,nullptr,1,&p->request,&sequence));
-    }
-    p->worker=std::thread([p]{p->run();});
+    awl_camera_add(s.manager,std::move(group),p);
     s.streams.emplace(token,std::move(created));reply(out);LOG("stream %d camera=%s %dx%d created",token,id.c_str(),a[2],a[3]);
 }
 }
@@ -376,12 +427,12 @@ extern "C" JNIEXPORT void JNICALL Java_com_anlandnext_awl_AwlCamera_ownerGone(JN
     s->stopAll();s->ownerGone=true;s->endpoints.clear();
     collectService(h,*s);
 }
-extern "C" JNIEXPORT void JNICALL Java_com_anlandnext_awl_AwlCamera_transact(JNIEnv *env,jclass,jlong h,jobject data,jobject replyObj,jint fd) {
+extern "C" JNIEXPORT void JNICALL Java_com_anlandnext_awl_AwlCamera_transact(JNIEnv *env,jobject owner,jlong h,jobject data,jobject replyObj,jint fd) {
     Parcel in(env,data),out(env,replyObj);
     auto s=lookup(h);
     if(s) {
         std::lock_guard<std::mutex> lk(s->mutex);
-        try{dispatch(*s,in,out,fd);}catch(Failure f){if(env->ExceptionCheck())env->ExceptionClear();out.rewind();out.writeInt(f.status);LOG("request failed status=%d",f.status);}
+        try{dispatch(*s,in,out,fd,owner);}catch(Failure f){if(env->ExceptionCheck())env->ExceptionClear();out.rewind();out.writeInt(f.status);LOG("request failed status=%d",f.status);}
         catch(...){if(env->ExceptionCheck())env->ExceptionClear();out.rewind();out.writeInt(6);}
         collectService(h,*s);
     }else out.writeInt(1);
