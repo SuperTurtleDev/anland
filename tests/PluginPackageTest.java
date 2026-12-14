@@ -201,8 +201,10 @@ public final class PluginPackageTest {
                 expect("invalid entry " + bad, zip(base("<?xml version=\"1.0\"?><anland-plugin entry=\"" + bad + "\"/>")),
                         new File(root, "bad-entry-" + badEntries.indexOf(bad)), "arm64-v8a");
             File inner = new File(root, "inner");
-            PluginPackage.Manifest decorated = extract(zip(base("<?xml version=\"1.0\"?><anland-plugin "
-                    + "entry=\"com.anlandnext.plugin.decor.Decor$Entry\"/>")), inner, "arm64-v8a");
+            Map<String, byte[]> innerFiles = base("<anland-plugin entry=\"com.anlandnext.plugin.decor.Decor$Entry\"/>");
+            expect("entry defined only by another plugin", zip(innerFiles), new File(root, "missing-entry-class"), "arm64-v8a");
+            innerFiles.put(PluginPackage.CLASSES, dex("Lcom/anlandnext/plugin/decor/Decor$Entry;"));
+            PluginPackage.Manifest decorated = extract(zip(innerFiles), inner, "arm64-v8a");
             assert decorated.entry().equals("com.anlandnext.plugin.decor.Decor$Entry");
 
             // The dex lists the classes it defines; what it only references is no collision.

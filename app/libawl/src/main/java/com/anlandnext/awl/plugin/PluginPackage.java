@@ -102,8 +102,8 @@ public final class PluginPackage {
         File manifestFile = new File(destination, MANIFEST);
         if (!dex.isFile()) throw new IllegalArgumentException("Missing " + CLASSES);
         if (!manifestFile.isFile()) throw new IllegalArgumentException("Missing " + MANIFEST);
-        checkDex(dex);
         Manifest manifest = readManifest(manifestFile);
+        declaredTypes(dex, manifest);
         selectNativeDir(destination, abis, manifest, true);
         return manifest;
     }
@@ -227,8 +227,12 @@ public final class PluginPackage {
         return names;
     }
 
-    private static void checkDex(File file) throws IOException {
-        dexTypes(file);
+    /** Resolve the entry only from its own dex, even when the runtime loader is shared. */
+    public static Set<String> declaredTypes(File file, Manifest manifest) throws IOException {
+        Set<String> types = dexTypes(file);
+        if (!types.contains("L" + manifest.entry().replace('.', '/') + ";"))
+            throw new IllegalArgumentException("Plugin entry missing from classes.dex: " + manifest.entry());
+        return types;
     }
 
     /**

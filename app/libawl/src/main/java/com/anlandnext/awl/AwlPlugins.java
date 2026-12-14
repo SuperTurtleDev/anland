@@ -27,8 +27,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
-import java.io.IOException;
-import org.json.JSONObject;
 
 /** App-local .awlplug catalog. No plugin names or graph are sent to the daemon. */
 public final class AwlPlugins {
@@ -63,6 +61,8 @@ public final class AwlPlugins {
     public static final class Catalog {
         public final List<Entry> entries=new ArrayList<>();
         public final List<String> errors=new ArrayList<>();
+        // Keep the physical directory ID separate from arbitrary plugin exception text.
+        final Map<String,String> failedPackages=new TreeMap<>();
     }
     /** One routed protocol request; an fd belongs to whoever holds the reply. */
     static final class Reply {
@@ -170,7 +170,7 @@ public final class AwlPlugins {
         boolean changed=enabled?disabled.remove(id):disabled.add(id);
         if(changed)prefs.edit().putStringSet(DISABLED,disabled).apply();
     }
-    private static boolean validId(String id){
+    static boolean validId(String id){
         return id!=null && id.matches("[A-Za-z0-9_.-]{1,80}") && !id.startsWith(".");
     }
     private static void checkId(String id){
@@ -192,7 +192,7 @@ public final class AwlPlugins {
     private static Package read(File dir) throws Exception {
         PluginPackage.Manifest manifest=PluginPackage.readManifest(new File(dir,PluginPackage.MANIFEST));
         return new Package(dir,manifest,PluginPackage.nativeDir(dir,Build.SUPPORTED_ABIS,manifest),
-            PluginPackage.dexTypes(new File(dir,PluginPackage.CLASSES)));
+            PluginPackage.declaredTypes(new File(dir,PluginPackage.CLASSES),manifest));
     }
     /** The plugin runtime: one loader for every package given, so their classes see each other. */
     private static ClassLoader loader(Context context,List<Package> packages){
@@ -214,8 +214,10 @@ public final class AwlPlugins {
         return new Installed(pkg.dir,plugin,title);
     }
     /** Loads one package by itself: a disabled plugin is only listed, and the import check must not need other plugins. */
-    private static Installed load(Context context,File dir) throws Exception {
-        Package pkg=read(dir);return open(context,pkg,loader(context,Collections.singletonList(pkg)));
+    private static Installed load(Context context,Package pkg) throws Exception {
+        Installed installed=open(context,pkg,loader(context,Collections.singletonList(pkg)));
+        if(!pkg.dir.getName().equals(installed.plugin.id()))throw new IllegalArgumentException("Plugin ID/directory mismatch");
+        return installed;
     }
     /** A class both packages define, or null: in one runtime the earlier one would shadow the later one. */
     private static String duplicate(Set<String> types,Set<String> others){
@@ -232,14 +234,13 @@ public final class AwlPlugins {
         File[] files=directory(context).listFiles();
         // Enabled packages share one runtime; a class a package shares with an earlier one keeps the later one out of it.
         Map<String,Package> runtime=new LinkedHashMap<>();
-        Map<String,String> owners=new HashMap<>(),errors=new TreeMap<>();
+        Map<String,String> owners=new HashMap<>(),errors=registry.catalog.failedPackages;
         if(files!=null){
             Arrays.sort(files);
             for(File file:files)if(pluginDirectory(file))try{
                 Package pkg=read(file);
                 if(disabled.contains(file.getName())){ // listed only, never part of the runtime
-                    Installed listed=load(context,file);
-                    if(!file.getName().equals(listed.plugin.id()))throw new IllegalArgumentException("Plugin ID/directory mismatch");
+                    Installed listed=load(context,pkg);
                     registry.catalog.entries.add(new Entry(listed.plugin.id(),listed.title,true,Collections.emptyList()));
                     continue;
                 }
@@ -275,13 +276,19 @@ public final class AwlPlugins {
             File[] files=directory(context).listFiles();
             if(files!=null){Arrays.sort(files);for(File file:files){
                 if(!pluginDirectory(file)||file.getName().equals(id))continue;
-                // Every installed plugin keeps its classes once this one is enabled, disabled or not.
-                Set<String> types;
-                try{types=PluginPackage.dexTypes(new File(file,PluginPackage.CLASSES));}
-                catch(IllegalArgumentException | IOException unreadable){continue;}
-                String clash=duplicate(pkg.types,types);
+                // Old packages can still have intact dex files but no usable manifest or API.
+                // Registry.add commits a registration only after register succeeds.
+                Package existing;
+                try{
+                    existing=read(file);
+                    check.add(context,load(context,existing),null);
+                }catch(Exception | LinkageError incompatible){
+                    Log.w(TAG,"Skipping unusable installed plugin "+file.getName(),incompatible);
+                    continue;
+                }
+                // Keep clashes with usable plugins (including disabled ones) fatal.
+                String clash=duplicate(pkg.types,existing.types);
                 if(clash!=null)throw new IllegalArgumentException("Duplicate class "+clash+" with "+file.getName());
-                check.add(context,load(context,file),null);
             }}
             check.add(context,candidate,null);check.graph.freeze();check.routes.freeze();
             replace(staging,new File(directory(context),id));

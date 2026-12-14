@@ -17,6 +17,7 @@
   <string name="awl_plugins_disable">禁用</string>
   <string name="awl_plugins_enable">启用</string>
   <string name="awl_plugins_delete">删除</string>
+  <string name="awl_plugins_delete_failed">移除加载失败的插件包 %1$s</string>
   <string name="awl_plugins_delete_title">删除插件</string>
   <string name="awl_plugins_delete_message">确定删除 %1$s（%2$s）？\n插件文件将被移除，此操作无法撤销。</string>
   <string name="awl_plugins_deleted">已删除 %1$s</string>

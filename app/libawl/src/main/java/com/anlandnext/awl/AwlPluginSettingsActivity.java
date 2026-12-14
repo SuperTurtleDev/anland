@@ -18,6 +18,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.InputStream;
+import java.util.Map;
 
 /** Plugin list: tap opens settings, long-press opens disable/delete. No plugins are bundled. */
 public final class AwlPluginSettingsActivity extends Activity {
@@ -65,7 +66,16 @@ public final class AwlPluginSettingsActivity extends Activity {
         if(!catalog.errors.isEmpty()){
             TextView header=new TextView(this);header.setText(R.string.awl_plugins_errors_title);
             header.setTypeface(Typeface.DEFAULT_BOLD);header.setPadding(0,dp(24),0,dp(4));content.addView(header);
-            for(String message:catalog.errors)text(content,message,Color.rgb(176,0,32));
+            for(Map.Entry<String,String> failure:catalog.failedPackages.entrySet()){
+                String id=failure.getKey();
+                text(content,id+": "+failure.getValue(),Color.rgb(176,0,32));
+                if(AwlPlugins.validId(id)){
+                    Button remove=new Button(this);
+                    remove.setText(getString(R.string.awl_plugins_delete_failed,id));
+                    remove.setOnClickListener(v->confirmDelete(id,id));
+                    content.addView(remove);
+                }
+            }
         }
     }
     private View row(AwlPlugins.Entry entry){
@@ -124,19 +134,19 @@ public final class AwlPluginSettingsActivity extends Activity {
                 showCatalog();
                 Toast.makeText(this,getString(entry.disabled?R.string.awl_plugins_enabled_toast:R.string.awl_plugins_disabled_toast,entry.title),Toast.LENGTH_SHORT).show();
             }else if(item.getItemId()==2){
-                confirmDelete(entry);
+                confirmDelete(entry.id,entry.title);
             }
             return true;
         });
         menu.show();
     }
-    private void confirmDelete(AwlPlugins.Entry entry){
+    private void confirmDelete(String id,String title){
         new AlertDialog.Builder(this).setTitle(R.string.awl_plugins_delete_title)
-                .setMessage(getString(R.string.awl_plugins_delete_message,entry.title,entry.id))
+                .setMessage(getString(R.string.awl_plugins_delete_message,title,id))
                 .setPositiveButton(R.string.awl_plugins_delete,(dialog,which)->{
                     try{
-                        AwlPlugins.remove(this,entry.id);showCatalog();
-                        Toast.makeText(this,getString(R.string.awl_plugins_deleted,entry.title),Toast.LENGTH_SHORT).show();
+                        AwlPlugins.remove(this,id);showCatalog();
+                        Toast.makeText(this,getString(R.string.awl_plugins_deleted,title),Toast.LENGTH_SHORT).show();
                     }catch(RuntimeException e){error(e);}
                 })
                 .setNegativeButton(android.R.string.cancel,null).show();

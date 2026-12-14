@@ -18,6 +18,7 @@
   <string name="awl_plugins_disable">Disable</string>
   <string name="awl_plugins_enable">Enable</string>
   <string name="awl_plugins_delete">Delete</string>
+  <string name="awl_plugins_delete_failed">Remove broken package %1$s</string>
   <string name="awl_plugins_delete_title">Delete plugin</string>
   <string name="awl_plugins_delete_message">Delete %1$s (%2$s)?\nThe plugin file will be removed. This cannot be undone.</string>
   <string name="awl_plugins_deleted">Deleted %1$s</string>
