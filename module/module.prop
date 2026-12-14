@@ -1,6 +1,6 @@
 id=anland-awl
 name=Anland Wayland Host
-version=0.4
-versionCode=4
+version=6.2.1-fix.1
+versionCode=6020101
 author=anland
-description=Wayland compositor root daemon waylandbridge (single ELF; service contexts regenerated and bind-mounted at every boot, no metamodule required)
+description=Wayland compositor root daemon waylandbridge (Android 13+ arm64, service contexts regenerated and bind-mounted at every boot, no metamodule required)
