@@ -31,3 +31,10 @@ cc "${flags[@]}" -g -fsanitize="${AWL_SANITIZERS:-undefined}" -fno-sanitize-reco
     "$wl/src/"{wayland-shm,connection,event-loop,wayland-os,wayland-util,wayland-client}.c \
     "$bridge/awl_output.c" "$bridge/awl_screen.c" tests/output_test.c -lffi -o "$work/test"
 "$work/test"
+
+wayland-scanner private-code "$bridge/protocols/xdg-shell.xml" "$work/xdg.c"
+cc "${flags[@]}" -g -fsanitize="${AWL_SANITIZERS:-undefined}" -fno-sanitize-recover=all -fno-omit-frame-pointer \
+    "$work/wayland-server.c" "$work/core.c" "$work/xdg.c" \
+    "$wl/src/"{wayland-shm,connection,event-loop,wayland-os,wayland-util}.c \
+    tests/xdg_test.c -lffi -lm -o "$work/xdg-test"
+"$work/xdg-test"

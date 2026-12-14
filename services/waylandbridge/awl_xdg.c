@@ -1,6 +1,6 @@
 /* awl_xdg.c — xdg_wm_base v3 / xdg_surface / xdg_toplevel / xdg_popup
  *
- * Window lifecycle: get_toplevel → initial configure(0,0) (client picks size)
+ * Window lifecycle: get_toplevel → initial configure (daemon placeholder)
  * → client ack + first buffer commit → map → window_created callback (Android
  * creates the window) → Android resize → awl_window_resize → configure(w,h) →
  * client rebuilds buffer
@@ -16,34 +16,24 @@
 
 #define AWL_XDG_VERSION 3
 
-/* caller holds s->ev_lock */
-static void send_configure_locked(struct awl_surface* s,
-                                  int32_t w, int32_t h,
-                                  const uint32_t* states, size_t nstates) {
-    struct wl_array arr;
-    wl_array_init(&arr);
-    if (nstates) {
-        uint32_t* p = wl_array_add(&arr, nstates * sizeof(uint32_t));
-        if (p) memcpy(p, states, nstates * sizeof(uint32_t));
-    }
+/* Caller holds ev_lock. Each configure replaces the whole state array.
+ * Fullscreen takes precedence, but remember maximization for restoration. */
+static void send_configure_locked(struct awl_surface* s, int32_t w, int32_t h) {
+    uint32_t states[2];
+    size_t count = 0;
+    if (s->u.xdg.fullscreen) states[count++] = XDG_TOPLEVEL_STATE_FULLSCREEN;
+    else if (s->u.xdg.maximized) states[count++] = XDG_TOPLEVEL_STATE_MAXIMIZED;
+    if (s->u.xdg.activated) states[count++] = XDG_TOPLEVEL_STATE_ACTIVATED;
+    /* libwayland marshals the array synchronously. */
+    struct wl_array arr = { .size = count * sizeof(*states), .data = states };
     uint32_t serial = wl_display_next_serial(g_srv.display);
     s->u.xdg.conf_w = w;
     s->u.xdg.conf_h = h;
     s->configured = 1;
     xdg_toplevel_send_configure(s->u.xdg.role_res, w, h, &arr);
-    wl_array_release(&arr);
     xdg_surface_send_configure(s->xdg_surface_res, serial);
     LOGD("surface %llu configure %dx%d serial=%u",
             (unsigned long long)s->id, w, h, serial);
-}
-
-/* Event-thread convenience entry (takes the lock itself) */
-static void send_toplevel_configure(struct awl_surface* s,
-                                    int32_t w, int32_t h,
-                                    const uint32_t* states, size_t nstates) {
-    pthread_mutex_lock(&s->ev_lock);
-    send_configure_locked(s, w, h, states, nstates);
-    pthread_mutex_unlock(&s->ev_lock);
 }
 
 /* ---------------- xdg_toplevel ---------------- */
@@ -119,31 +109,36 @@ static void toplevel_set_min_size(struct wl_client* c, struct wl_resource* res,
     if (size_bound_ok(res, w, h)) LOGD("set_min_size %dx%d", w, h);
 }
 
-static void toplevel_set_maximized(struct wl_client* c, struct wl_resource* res) {
+static void toplevel_set_mode(struct wl_resource* res, enum xdg_toplevel_state state, bool enabled) {
     struct awl_surface* s = wl_resource_get_user_data(res);
     if (!s) return;
-    /* Placeholder from daemon config (never use conf_w/h — stale after orientation
-     * switch, would crash; physical display values are meaningless in DeX-like
-     * scenarios). The real size is only sent by awl_window_resize triggered by
-     * Activity SURFACE changes. */
-    uint32_t states[] = { XDG_TOPLEVEL_STATE_MAXIMIZED };
-    send_toplevel_configure(s, g_srv.init_conf_w, g_srv.init_conf_h, states, 1);
+    pthread_mutex_lock(&s->ev_lock);
+    if (state == XDG_TOPLEVEL_STATE_FULLSCREEN) s->u.xdg.fullscreen = enabled;
+    else s->u.xdg.maximized = enabled;
+
+    /* Use the daemon placeholder until Android supplies the real size.
+     * Changing maximization while fullscreen must not resize the fullscreen window. */
+    if (state == XDG_TOPLEVEL_STATE_MAXIMIZED && s->u.xdg.fullscreen)
+        send_configure_locked(s, s->u.xdg.conf_w, s->u.xdg.conf_h);
+    else if (s->u.xdg.fullscreen || s->u.xdg.maximized)
+        send_configure_locked(s, g_srv.init_conf_w, g_srv.init_conf_h);
+    else
+        send_configure_locked(s, 0, 0);
+    pthread_mutex_unlock(&s->ev_lock);
+}
+
+static void toplevel_set_maximized(struct wl_client* c, struct wl_resource* res) {
+    toplevel_set_mode(res, XDG_TOPLEVEL_STATE_MAXIMIZED, true);
 }
 static void toplevel_unset_maximized(struct wl_client* c, struct wl_resource* res) {
-    struct awl_surface* s = wl_resource_get_user_data(res);
-    if (s) send_toplevel_configure(s, 0, 0, NULL, 0);
+    toplevel_set_mode(res, XDG_TOPLEVEL_STATE_MAXIMIZED, false);
 }
 static void toplevel_set_fullscreen(struct wl_client* c, struct wl_resource* res,
                                     struct wl_resource* output) {
-    struct awl_surface* s = wl_resource_get_user_data(res);
-    if (!s) return;
-    /* Same as set_maximized: config placeholder, real size comes from SURFACE-triggered resize */
-    uint32_t states[] = { XDG_TOPLEVEL_STATE_FULLSCREEN };
-    send_toplevel_configure(s, g_srv.init_conf_w, g_srv.init_conf_h, states, 1);
+    toplevel_set_mode(res, XDG_TOPLEVEL_STATE_FULLSCREEN, true);
 }
 static void toplevel_unset_fullscreen(struct wl_client* c, struct wl_resource* res) {
-    struct awl_surface* s = wl_resource_get_user_data(res);
-    if (s) send_toplevel_configure(s, 0, 0, NULL, 0);
+    toplevel_set_mode(res, XDG_TOPLEVEL_STATE_FULLSCREEN, false);
 }
 static void toplevel_set_minimized(struct wl_client* c, struct wl_resource* res) {
     /* Window minimize on the Android side is user-driven, ignore */
@@ -478,8 +473,7 @@ static void xdg_surface_get_toplevel(struct wl_client* c,
      * toplevel destroy clears it, and no other role ever sets it — so the
      * pend_w/pend_h zeroing below is belt-and-braces, not state repair. */
     AWL_ASSERT(!s->has_pending);
-    s->u.xdg.conf_w = s->u.xdg.conf_h = 0;
-    s->u.xdg.pend_w = s->u.xdg.pend_h = 0;
+    memset(&s->u.xdg, 0, sizeof(s->u.xdg));
     s->role = AWL_ROLE_TOPLEVEL;
     s->u.xdg.role_res = t;
     s->xdg_surface_res = res;
@@ -492,7 +486,7 @@ static void xdg_surface_get_toplevel(struct wl_client* c,
      * awl_window_resize forces a configure with the exact window size. */
     int initial_w=g_srv.init_conf_w, initial_h=g_srv.init_conf_h;
     awl_screen_root_created(c,s,&initial_w,&initial_h);
-    send_configure_locked(s, initial_w, initial_h, NULL, 0);
+    send_configure_locked(s, initial_w, initial_h);
     pthread_mutex_unlock(&s->ev_lock);
 }
 
@@ -749,11 +743,14 @@ void awl_window_resize(uint64_t id, int32_t w, int32_t h) {
                 s->u.xdg.pend_w = w;
                 s->u.xdg.pend_h = h;
                 s->has_pending = 1;
-            } else if (lw != s->u.xdg.conf_w || lh != s->u.xdg.conf_h) {
-                s->has_pending = 0;   /* exact value arrived, invalidate the cache */
-                send_configure_locked(s, lw, lh, NULL, 0);
-                wl_client_flush(wl_resource_get_client(s->u.xdg.role_res));
-            }   /* same size: prevent loops, no resend */
+            } else {
+                /* Even a duplicate size supersedes any pre-map resize. */
+                s->has_pending = 0;
+                if (lw != s->u.xdg.conf_w || lh != s->u.xdg.conf_h) {
+                    send_configure_locked(s, lw, lh);
+                    wl_client_flush(wl_resource_get_client(s->u.xdg.role_res));
+                }
+            }
         }
         /* role re-assigned while we waited for the lock (window closed and
          * the surface re-rolled): the configure state belongs to the union's
@@ -785,11 +782,9 @@ void awl_window_set_activated(uint64_t id, int activated) {
         pthread_mutex_lock(&s->ev_lock);
         /* re-check role under the lock (union words — see awl_window_resize) */
         if (s->role == AWL_ROLE_TOPLEVEL &&
-            s->u.xdg.role_res && s->mapped && (int)s->activated != !!activated) {
-            s->activated = !!activated;
-            uint32_t states[] = { XDG_TOPLEVEL_STATE_ACTIVATED };
-            send_configure_locked(s, s->u.xdg.conf_w, s->u.xdg.conf_h, states,
-                                  s->activated ? 1u : 0u);
+            s->u.xdg.role_res && s->mapped && (int)s->u.xdg.activated != !!activated) {
+            s->u.xdg.activated = !!activated;
+            send_configure_locked(s, s->u.xdg.conf_w, s->u.xdg.conf_h);
             wl_client_flush(wl_resource_get_client(s->u.xdg.role_res));
         }
         pthread_mutex_unlock(&s->ev_lock);
@@ -811,7 +806,7 @@ void awl_xdg_flush_pending(uint64_t id) {
                     (unsigned long long)s->id, s->u.xdg.pend_w, s->u.xdg.pend_h,
                     phys_to_logical(s->u.xdg.pend_w), phys_to_logical(s->u.xdg.pend_h));
             send_configure_locked(s, phys_to_logical(s->u.xdg.pend_w),
-                                  phys_to_logical(s->u.xdg.pend_h), NULL, 0);
+                                  phys_to_logical(s->u.xdg.pend_h));
             wl_client_flush(wl_resource_get_client(s->u.xdg.role_res));
         }
         pthread_mutex_unlock(&s->ev_lock);

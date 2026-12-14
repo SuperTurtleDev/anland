@@ -223,6 +223,7 @@ struct awl_surface {
     union {
         struct {                            /* TOPLEVEL | POPUP */
             struct wl_resource* role_res;   /* xdg_toplevel / xdg_popup */
+            bool activated, maximized, fullscreen;
             int32_t conf_w, conf_h;         /* most recent configure contents */
             int32_t pend_w, pend_h;         /* cached when resize precedes map (Android owns sizing entirely) */
         } xdg;
@@ -307,7 +308,6 @@ struct awl_surface {
      * awl_bufferqueue.c). */
     unsigned configured : 1;            /* a configure has been sent */
     unsigned has_pending : 1;           /* resize cached before map */
-    unsigned activated : 1;             /* xdg ACTIVATED (Android foreground focus) */
     unsigned shm_live : 1;              /* committed content is a shm buffer (cleared by
                                           * attach(NULL) / a dmabuf attach) */
     unsigned shm_release_pending : 1;   /* wl_buffer.release for shm_res not sent yet */
