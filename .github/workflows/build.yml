@@ -39,7 +39,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            meson ninja-build pkg-config m4 patch libexpat1-dev libxml2-dev libffi-dev libwayland-dev libpipewire-0.3-dev
+            meson ninja-build pkg-config m4 patch libexpat1-dev libxml2-dev libffi-dev libwayland-dev libpipewire-0.3-dev pipewire-bin libpipewire-0.3-modules
 
       # libffi: overlay the v3.8.0 release tarball (same pin as the
       # submodule) over third_party/libffi — it ships a generated configure,
