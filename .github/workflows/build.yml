@@ -63,18 +63,9 @@ jobs:
           sudo install -m755 /tmp/wl-scanner/src/wayland-scanner /usr/local/bin/wayland-scanner
           wayland-scanner --version
 
-      - name: Cache Android SDK components
-        id: sdk
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ env.ANDROID_HOME }}/ndk
-            ${{ env.ANDROID_HOME }}/build-tools
-            ${{ env.ANDROID_HOME }}/platforms
-          key: android-${{ env.NDK_VERSION }}-${{ env.BT_VERSION }}-${{ env.PLATFORM_VER }}
-
+      # sdkmanager reuses preinstalled packages. Archiving the runner's entire
+      # SDK takes longer than the build and can evict the signing key cache.
       - name: SDK components (NDK, build-tools, platform)
-        if: steps.sdk.outputs.cache-hit != 'true'
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
@@ -113,3 +104,37 @@ jobs:
           name: anland-build
           path: build/dist/
           if-no-files-found: error
+
+  apk:
+    if: github.ref == 'refs/heads/anland-v6-fixes'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ANDROID_SERIAL: emulator-5554
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: anland-build
+          path: dist
+      - name: Verify downloaded packages
+        working-directory: dist
+        run: sha256sum -c SHA256SUMS
+      - name: Prepare Android 15 emulator
+        shell: bash
+        run: |
+          sudo chown "$USER" /dev/kvm
+          test -w /dev/kvm
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          yes | "$tools/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$tools/sdkmanager" platform-tools emulator 'system-images;android-35;google_apis;x86_64' >/dev/null
+      - name: Install and exercise the signed APK
+        run: bash tests/android/with-emulator.sh 35 python3 tests/android/check-apk.py dist/anland-wayland.apk
+      - name: Upload screenshots and accessibility trees
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: anland-ui
+          path: ui/
+          if-no-files-found: warn
