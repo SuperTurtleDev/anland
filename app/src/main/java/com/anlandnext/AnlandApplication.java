@@ -10,6 +10,6 @@ import java.util.List;
 /** Only the first-party APK bundles these controls. Never share services between windows. */
 public final class AnlandApplication extends Application implements AwlPlugins.Provider {
     @Override public List<AwlPlugin> bundledPlugins() {
-        return Arrays.asList(new Entry());
+        return Arrays.asList(new Entry(), new ShortcutKeys());
     }
 }

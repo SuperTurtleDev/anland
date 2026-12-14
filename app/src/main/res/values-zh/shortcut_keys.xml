@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_title">虚拟快捷键栏</string>
+    <string name="shortcut_left">向左</string>
+    <string name="shortcut_up">向上</string>
+    <string name="shortcut_down">向下</string>
+    <string name="shortcut_right">向右</string>
+</resources>
