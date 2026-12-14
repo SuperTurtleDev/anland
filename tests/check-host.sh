@@ -14,7 +14,7 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize="${AWL_SANITIZERS:-address,undefine
 javac -cp "$jar" -d "$work" "$awl"/{AndroidKeyCode,ClipboardSync,ImeEditor}.java \
     "$awl"/plugin/{ServiceGraph,PluginPackage}.java "$sdk"/{KeyRoutes,Status}.java \
     tests/{KeyRoutesTest,ServiceGraphTest,PluginPackageTest,ClipboardSyncTest,ImeEditorTest}.java \
-    tests/android/AndroidKeyCodeProbe.java
-for test in KeyRoutesTest ServiceGraphTest PluginPackageTest com.anlandnext.awl.{ClipboardSyncTest,ImeEditorTest,AndroidKeyCodeProbe}; do
+    app/src/main/java/com/anlandnext/Shortcut.java tests/ShortcutTest.java tests/android/AndroidKeyCodeProbe.java
+for test in com.anlandnext.ShortcutTest KeyRoutesTest ServiceGraphTest PluginPackageTest com.anlandnext.awl.{ClipboardSyncTest,ImeEditorTest,AndroidKeyCodeProbe}; do
     java -ea -cp "$work" "$test"
 done
