@@ -27,3 +27,15 @@ wl_surface.damage 按表面坐标记录，damage_buffer 按缓冲区坐标记录
 Awl.Callback 新增可选 onConnectionChanged(boolean)。主线程在订阅失败或服务死亡后按 0.5、1、2、4、8 秒间隔重试，成功后刷新首页快照。没有使用者时取消重试和死亡监听。首页和设置页退出前取消定时任务。测试先打开应用再启动服务、重启服务和连续切换前后台。
 
 T_CFG_SET 新增 init_size，整数的高 16 位为宽度，低 16 位为高度，保留单独宽高键。写入临时文件并成功替换后才修改活动配置。任一阶段失败返回负值，页面重读服务值或恢复最近确认值并提示。拖动缩放与尺寸滚轮时合并写入，释放、选择预设或离开页面时仅提交最后一个值。验收包括只读或无效配置路径、断连修改以及宽高越界。
+
+## Android 13 窗口传递
+
+arm64 守护进程和 libffi 以 API 33 为链接基线。模块启动入口仍为 waylandbridge，先完成后台化和原有的域切换。能找到 ANativeWindow_readFromParcel 的系统直接使用该函数。无此符号时，入口在启动线程之前用 app_process64 运行同一模块目录的只读 awl-compat.jar 和 libawlbridge.so。兼容库复用同一份服务实现，启动失败写日志并退出。模块不从用户安装的 APK 加载启动代码。Android 12 及更低版本不在本次服务支持范围内。
+
+普通窗口和 ANW 子窗口使用同一个读取器。协议不变。旧系统能用 AParcel_appendFrom 将从当前位置起的内容和 Binder 对象复制到临时 Java Parcel。Surface.CREATOR 解析后，以实际消耗的字节数推进原 Parcel，后面的令牌和 host 字段仍由服务读取。成功只转交一份 ANativeWindow 强引用，调用者最终 release。失败不得转交半成品。临时 AParcel 包装、Java Parcel、Surface 和线程附加在各自调用结束时释放，VM 和启动类引用归服务进程所有。
+
+验收包括检查两个 ELF 的动态导入，分别在 API 33 和较新 Android 上用有效 Surface、前置字段、尾随 Binder、64 位标识和无效输入检查读取器。模拟器测试不涵盖具体手机的 root 管理器、系统策略及厂商 GPU。
+
+## 构建与交付
+
+本分支使用独立测试版本 6.2.1-fix.1，APK 和模块版本码为 6020101，保留原应用 ID 和模块 ID。测试签名可能与上游安装包不同。分支推送触发 GitHub Actions，先检查宿主和协议回归，再检查 arm64 模块、签名、版本信息并生成 SHA-256 清单。只向 fork 推送，原上游不变。增量测试构建不作为最终下载包。
