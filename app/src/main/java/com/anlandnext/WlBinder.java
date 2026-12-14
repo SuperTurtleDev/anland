@@ -56,7 +56,7 @@ public final class WlBinder {
         try {
             d.writeInterfaceToken(DESCRIPTOR);
             d.writeString(key);
-            b.transact(T_CFG_GET, d, r, 0);
+            if (!b.transact(T_CFG_GET, d, r, 0)) return -1;
             return r.dataSize() >= 4 ? r.readInt() : -1;
         } catch (Exception e) {
             Log.e(TAG, "CFG_GET failed", e);
@@ -78,7 +78,7 @@ public final class WlBinder {
             d.writeInterfaceToken(DESCRIPTOR);
             d.writeString(key);
             d.writeInt(val);
-            b.transact(T_CFG_SET, d, r, 0);
+            if (!b.transact(T_CFG_SET, d, r, 0)) return -1;
             return r.dataSize() >= 4 ? r.readInt() : -1;
         } catch (Exception e) {
             Log.e(TAG, "CFG_SET failed", e);

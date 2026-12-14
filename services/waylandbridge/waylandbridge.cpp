@@ -1043,7 +1043,7 @@ static void xwm_activate_window(uint64_t id, bool focus) {
  * binder SURFACE — the uid pass lets the wayland client app attach its own
  * windows. Defined here (used by cb_window_created), owned by the config
  * block below (g_cfg_lock guards it). */
-static bool g_cfg_auto_attach = false;
+static std::atomic<bool> g_cfg_auto_attach{false};
 
 static void cb_window_created(void* user, uint64_t id, int32_t pref_w, int32_t pref_h,
                               const char* title, int is_popup) {
@@ -1429,7 +1429,7 @@ static awl_window_callbacks_t k_cbs = {
 
 /* ---------------- daemon config (config.json, #31) ----------------
  * Daemon-relevant config (zoom, initial-configure size) is daemon-owned:
- * read and applied at startup; on set, applied + atomically persisted
+ * read and applied at startup; on set, persisted before applying
  * (tmp+rename). The APK stores nothing itself — it only reads/writes values
  * over binder.
  * MANUAL-ONLY keys (never exposed over binder — cfg_set rejects them;
@@ -1503,7 +1503,12 @@ static int cfg_parse_str(const char* buf, const char* key, char* out, size_t n) 
     return 0;
 }
 
-static void cfg_save_locked(void) {
+struct ConfigValues {
+    int zoom, width, height, mode;
+    bool xscale, automatic;
+};
+
+static bool cfg_save_locked(const ConfigValues& values) {
     /* manual-only keys: carry the FILE's current values over verbatim (a
      * hand edit made while the daemon runs survives this rewrite), falling
      * back to the effective startup values when absent/unreadable */
@@ -1526,19 +1531,19 @@ static void cfg_save_locked(void) {
     char tmp[128];
     snprintf(tmp, sizeof(tmp), "%s.tmp", AWL_CFG_PATH);
     FILE* f = fopen(tmp, "w");
-    if (!f) { LOGE("config save open %s: %s", tmp, strerror(errno)); return; }
-    fprintf(f, "{\n  \"zoom\": %d,\n  \"init_w\": %d,\n  \"init_h\": %d,\n"
+    if (!f) { LOGE("config save open %s: %s", tmp, strerror(errno)); return false; }
+    int result = fprintf(f, "{\n  \"zoom\": %d,\n  \"init_w\": %d,\n  \"init_h\": %d,\n"
                "  \"scale_mode\": %d,\n  \"xwayland_scale\": %d,\n"
                "  \"auto_attach\": %d,\n"
                "  \"runtime_dir\": \"%s\",\n  \"socket_listen\": %d\n}\n",
-            g_cfg_zoom, g_cfg_init_w, g_cfg_init_h, g_cfg_scale_mode,
-            g_cfg_xwayland_scale.load(std::memory_order_relaxed) ? 1 : 0,
-            g_cfg_auto_attach ? 1 : 0,
-            rt, sl);
-    if (fclose(f) != 0)
-        LOGE("config save flush: %s", strerror(errno));
-    if (rename(tmp, AWL_CFG_PATH) != 0)
-        LOGE("config rename %s: %s", AWL_CFG_PATH, strerror(errno));
+            values.zoom, values.width, values.height, values.mode,
+            values.xscale ? 1 : 0, values.automatic ? 1 : 0, rt, sl);
+    if (fclose(f) != 0 || result < 0 || rename(tmp, AWL_CFG_PATH) != 0) {
+        LOGE("config save: %s", strerror(errno));
+        unlink(tmp);
+        return false;
+    }
+    return true;
 }
 
 /* Startup socket-config load (main, before mkdir/listen — runs once, no
@@ -1565,7 +1570,7 @@ static void cfg_load_sock_cfg(void) {
     if (sl == 0) {
         g_sock_listen = false;
         LOGI("config: socket_listen=0 — pure binder-fd mode (no wayland-0 socket)");
-    } else if (sl != -1) {
+    } else if (sl != -1 && sl != 1) {
         LOGE("config: socket_listen=%d invalid (0 or 1), ignored", sl);
     }
 }
@@ -1632,39 +1637,44 @@ static void cfg_load_and_apply(void) {
     }
 }
 
-/* set: apply → persist (apply first, write second; a write failure only warns — the live value stays in effect) */
+/* Serialize writes. Only apply a validated, successfully persisted configuration. */
 static int cfg_set(const std::string& key, int32_t val) {
     int lo, hi;
-    if (!cfg_domain(key, &lo, &hi) || val < lo || val > hi) {
-        LOGE("config set: key='%s' val=%d rejected", key.c_str(), val);
-        return -1;
+    int width = (uint32_t)val >> 16, height = val & 65535;
+    if (key == "init_size") {
+        if (!cfg_domain("init_w", &lo, &hi) || width < lo || width > hi ||
+            !cfg_domain("init_h", &lo, &hi) || height < lo || height > hi) return -1;
+    } else if (!cfg_domain(key, &lo, &hi) || val < lo || val > hi) return -1;
+
+    // Preserve write order even while applying a zoom emits binder callbacks.
+    // Readers of the mirror never need this lock.
+    static std::mutex writers;
+    std::lock_guard<std::mutex> writer(writers);
+    ConfigValues next;
+    {
+        std::lock_guard<std::mutex> lk(g_cfg_lock);
+        next = {g_cfg_zoom, g_cfg_init_w, g_cfg_init_h, g_cfg_scale_mode,
+                g_cfg_xwayland_scale.load(), g_cfg_auto_attach.load()};
+        if (key == "zoom") next.zoom = val;
+        else if (key == "init_size") { next.width = width; next.height = height; }
+        else if (key == "init_w") next.width = val;
+        else if (key == "init_h") next.height = val;
+        else if (key == "scale_mode") next.mode = val;
+        else if (key == "xwayland_scale") next.xscale = val != 0;
+        else if (key == "auto_attach") next.automatic = val != 0;
+        if (!cfg_save_locked(next)) return -1;
+        g_cfg_zoom = next.zoom;
+        g_cfg_init_w = next.width;
+        g_cfg_init_h = next.height;
+        g_cfg_scale_mode = next.mode;
+        g_cfg_xwayland_scale.store(next.xscale);
+        g_cfg_auto_attach.store(next.automatic);
     }
-    if (key == "zoom") {
-        awl_display_set_zoom(val);
-        std::lock_guard<std::mutex> lk(g_cfg_lock);
-        g_cfg_zoom = val;
-        cfg_save_locked();
-        LOGI("config set zoom=%d%% (applied + persisted)", val);
-    } else if (key == "init_w" || key == "init_h") {
-        /* placeholder pair lives in the logic layer as one value — combine
-         * with the other key's current mirror. Applies to NEW windows only
-         * (mapped windows are sized by Android SURFACE resizes). */
-        std::lock_guard<std::mutex> lk(g_cfg_lock);
-        if (key == "init_w") g_cfg_init_w = val; else g_cfg_init_h = val;
-        awl_display_set_init_size(g_cfg_init_w, g_cfg_init_h);
-        cfg_save_locked();
-        LOGI("config set init size %dx%d (applied to new windows + persisted)",
-             g_cfg_init_w, g_cfg_init_h);
-    } else if (key == "scale_mode") {
-        /* zoom shape: apply OUTSIDE g_cfg_lock (the remap chain fires
-         * C_CAPTURE callbacks → binder transacts under g_state_lock); lock
-         * only wraps the mirror + persist */
-        awl_display_set_scale_mode(val);   /* re-pushes confine rects itself */
-        {
-            std::lock_guard<std::mutex> lk(g_cfg_lock);
-            g_cfg_scale_mode = val;
-            cfg_save_locked();
-        }
+    if (key == "zoom") awl_display_set_zoom(val);
+    else if (key == "init_w" || key == "init_h" || key == "init_size")
+        awl_display_set_init_size(next.width, next.height);
+    else if (key == "scale_mode") {
+        awl_display_set_scale_mode(val);
         /* every attached window renders one fresh frame under the new dst
          * mapping (unattached ones draw with it on the next attach) */
         std::vector<uint64_t> ids;
@@ -1674,20 +1684,6 @@ static int cfg_set(const std::string& key, int32_t val) {
                 if (ws.attached) ids.push_back(id);
         }
         for (uint64_t id : ids) awl_renderer_request_render(id);
-        LOGI("config set scale_mode=%d (applied + persisted)", val);
-    } else if (key == "xwayland_scale") {
-        g_cfg_xwayland_scale.store(val != 0, std::memory_order_relaxed);
-        {
-            std::lock_guard<std::mutex> lk(g_cfg_lock);
-            cfg_save_locked();
-        }
-        LOGI("config set xwayland_scale=%d (applied to subsequent XWayland resizes + persisted)", val);
-    } else if (key == "auto_attach") {
-        /* effective for windows created from now on — nothing live to apply */
-        std::lock_guard<std::mutex> lk(g_cfg_lock);
-        g_cfg_auto_attach = val != 0;
-        cfg_save_locked();
-        LOGI("config set auto_attach=%d (applied + persisted)", val ? 1 : 0);
     }
     return 0;
 }
