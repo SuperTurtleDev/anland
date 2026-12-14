@@ -1025,6 +1025,8 @@ static void surface_commit(struct wl_client* client, struct wl_resource* res) {
      * surface is always empty, main content all lives on the sync child
      * layer, verified by the 2026-09-09 black screen). */
     int children_applied = awl_subsurface_parent_applied(s);
+    if (s->role == AWL_ROLE_TOPLEVEL || s->role == AWL_ROLE_POPUP)
+        children_applied |= awl_xdg_reconstrain_popups(s);
 
     if (!s->current_buffer_res) {   /* empty commit (e.g. requesting configure / sync flush) */
         LOGD("surface %llu empty commit (children_applied=%d)",

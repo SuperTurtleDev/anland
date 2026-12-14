@@ -47,6 +47,14 @@ static inline uint32_t awl_now_ms(void) {
 }
 
 /* ---- surface roles / xdg state ---- */
+struct awl_positioner {
+    int32_t size_w, size_h;
+    int32_t anchor_x, anchor_y, anchor_w, anchor_h;
+    uint32_t anchor, gravity;
+    int32_t off_x, off_y;
+    bool reactive;
+};
+
 enum awl_role {
     AWL_ROLE_NONE = 0,
     AWL_ROLE_TOPLEVEL,
@@ -223,9 +231,17 @@ struct awl_surface {
     union {
         struct {                            /* TOPLEVEL | POPUP */
             struct wl_resource* role_res;   /* xdg_toplevel / xdg_popup */
-            bool activated, maximized, fullscreen;
-            int32_t conf_w, conf_h;         /* most recent configure contents */
-            int32_t pend_w, pend_h;         /* cached when resize precedes map (Android owns sizing entirely) */
+            union {
+                struct {
+                    bool activated, maximized, fullscreen;
+                    int32_t conf_w, conf_h; /* most recent configure contents */
+                    int32_t pend_w, pend_h; /* resize before map */
+                };
+                struct {
+                    struct awl_positioner positioner; /* snapshot independent of client resource */
+                    int32_t x, y; /* last configure, relative to parent geometry */
+                } popup;
+            };
         } xdg;
         struct {                            /* XWAYLAND */
             struct wl_resource* res;        /* xwayland_surface_v1 (#32) */
@@ -678,6 +694,7 @@ void awl_ime_set_focus(struct wl_client* c, uint64_t win);   /* tr_kbd_* writes 
  * The three Android → client window commands are sent directly from any
  * thread (rdlock+ev_lock, no marshalling) */
 void awl_xdg_setup(void);
+int awl_xdg_reconstrain_popups(struct awl_surface* parent); /* after parent commit */
 void awl_xdg_flush_pending(uint64_t id);   /* after map, re-sends the cached resize (dispatch thread) */
 /* popup grab check (press event; caller holds rwl.rd). Returns 1 = the press
  * was consumed by the popup grab (popup_done already sent, event must not be delivered). */

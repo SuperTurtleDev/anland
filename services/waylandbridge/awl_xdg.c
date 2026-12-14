@@ -237,13 +237,6 @@ static const struct xdg_popup_interface popup_iface = {
 
 /* ---------------- xdg_positioner (records parameters, simple anchor math) ---------------- */
 
-struct awl_positioner {
-    int32_t size_w, size_h;
-    int32_t anchor_x, anchor_y, anchor_w, anchor_h;
-    uint32_t anchor, gravity;
-    int32_t off_x, off_y;
-};
-
 static void pos_destroy(struct wl_client* c, struct wl_resource* res) {
     wl_resource_destroy(res);
 }
@@ -276,6 +269,22 @@ static void pos_set_offset(struct wl_client* c, struct wl_resource* res,
     if (p) { p->off_x = x; p->off_y = y; }
 }
 
+static void pos_set_reactive(struct wl_client* c, struct wl_resource* res) {
+    struct awl_positioner* p = wl_resource_get_user_data(res);
+    if (p) p->reactive = true;
+}
+
+/* v3 prediction hints are optional. Constrain against committed geometry,
+ * then update reactive popups when the parent actually commits. */
+static void pos_set_parent_size(struct wl_client* c, struct wl_resource* res,
+                                int32_t w, int32_t h) {
+    LOGD("positioner parent hint %dx%d", w, h);
+}
+static void pos_set_parent_configure(struct wl_client* c, struct wl_resource* res,
+                                     uint32_t serial) {
+    LOGD("positioner parent serial=%u", serial);
+}
+
 static const struct xdg_positioner_interface positioner_iface = {
     .destroy = pos_destroy,
     .set_size = pos_set_size,
@@ -284,6 +293,9 @@ static const struct xdg_positioner_interface positioner_iface = {
     .set_gravity = pos_set_gravity,
     .set_constraint_adjustment = pos_set_constraint_adjustment,
     .set_offset = pos_set_offset,
+    .set_reactive = pos_set_reactive,
+    .set_parent_size = pos_set_parent_size,
+    .set_parent_configure = pos_set_parent_configure,
 };
 
 static void positioner_res_destroy(struct wl_resource* res) {
@@ -300,7 +312,7 @@ static void positioner_res_destroy(struct wl_resource* res) {
  *   on the anchor growing left ...), axis-irrelevant enums center (-size/2).
  * The return value is in parent window geometry space (protocol: anchor rect
  * and popup configure x/y are both relative to the parent geometry origin).
- * Out-of-window clamping in popup_constrain (slide in preserving length;
+ * Out-of-window clamping in popup_constrain_locked (slide in preserving length;
  * flip/resize deferred). */
 static void positioner_place(const struct awl_positioner* p,
                              int32_t* x, int32_t* y) {
@@ -368,10 +380,9 @@ static void positioner_place(const struct awl_positioner* p,
  * positioner size = window geometry, logical px.)
  * After clamping, solve back for protocol x/y — configure echoes the actual
  * landing spot (required by protocol). */
-static void popup_constrain(struct awl_surface* parent,
-                            const struct awl_positioner* p,
-                            int32_t* x, int32_t* y) {
-    pthread_rwlock_rdlock(&g_srv.rwl);
+static void popup_constrain_locked(struct awl_surface* parent,
+                                   const struct awl_positioner* p,
+                                   int32_t* x, int32_t* y) {
     struct awl_surface* root = awl_subsurface_root(parent);
     pthread_mutex_lock(&root->ev_lock);
     float gw = 0, gh = 0;
@@ -380,7 +391,6 @@ static void popup_constrain(struct awl_surface* parent,
     int32_t goy = root->geom_valid ? root->geom_y : 0;
     pthread_mutex_unlock(&root->ev_lock);
     if (gw < 1 || gh < 1 || p->size_w <= 0 || p->size_h <= 0) {
-        pthread_rwlock_unlock(&g_srv.rwl);
         return;   /* root not committed (size unknown): no constraint */
     }
     /* L(parent) = Σ over the chain of (sub_x − geom) (same accumulation as layers_collect, per-node lock) */
@@ -393,7 +403,6 @@ static void popup_constrain(struct awl_surface* parent,
         pvx += sx;
         pvy += sy;
     }
-    pthread_rwlock_unlock(&g_srv.rwl);
     pthread_mutex_lock(&parent->ev_lock);
     if (parent->geom_valid) { pvx += (float)parent->geom_x;
                               pvy += (float)parent->geom_y; }
@@ -409,6 +418,62 @@ static void popup_constrain(struct awl_surface* parent,
     *y = (int32_t)lroundf(vy - pvy);
 }
 
+/* Caller holds rwl. A new positioner (creation or explicit reposition)
+ * always requires a reply. On a parent commit only the protocol coordinates
+ * matter to clients; a shadow offset alone just moves the render layer. */
+static int configure_popup_locked(struct awl_surface* s, const struct awl_positioner* next,
+                                  const uint32_t* token) {
+    struct awl_surface* parent = s->sub_parent;
+    const struct awl_positioner* p = next ? next : &s->u.xdg.popup.positioner;
+    int32_t x, y;
+    positioner_place(p, &x, &y);
+    popup_constrain_locked(parent, p, &x, &y);
+    pthread_mutex_lock(&parent->ev_lock);
+    int32_t sx = x + (parent->geom_valid ? parent->geom_x : 0);
+    int32_t sy = y + (parent->geom_valid ? parent->geom_y : 0);
+    pthread_mutex_unlock(&parent->ev_lock);
+
+    pthread_mutex_lock(&s->ev_lock);
+    int moved = s->sub_x != sx || s->sub_y != sy;
+    s->sub_x = sx;
+    s->sub_y = sy;
+    if (next || x != s->u.xdg.popup.x || y != s->u.xdg.popup.y) {
+        if (next) s->u.xdg.popup.positioner = *next;
+        s->u.xdg.popup.x = x;
+        s->u.xdg.popup.y = y;
+        s->configured = 1;
+        if (token) xdg_popup_send_repositioned(s->u.xdg.role_res, *token);
+        xdg_popup_send_configure(s->u.xdg.role_res, x, y, p->size_w, p->size_h);
+        xdg_surface_send_configure(s->xdg_surface_res, wl_display_next_serial(g_srv.display));
+    }
+    pthread_mutex_unlock(&s->ev_lock);
+    return moved;
+}
+
+/* Parent before child so a submenu sees the updated ancestor offset.
+ * All positioner changes are on the client dispatch thread. */
+static int reconstrain_locked(struct awl_surface* parent, unsigned depth) {
+    if (depth >= 32) return 0; /* same traversal bound as awl_subsurface_root */
+    int changed = 0;
+    struct awl_surface* child;
+    wl_list_for_each(child, &parent->sub_children, sub_child_link) {
+        if (child->role != AWL_ROLE_POPUP) continue;
+        if (child->u.xdg.popup.positioner.reactive && child->xdg_surface_res)
+            changed |= configure_popup_locked(child, NULL, NULL);
+        changed |= reconstrain_locked(child, depth + 1);
+    }
+    return changed;
+}
+
+int awl_xdg_reconstrain_popups(struct awl_surface* parent) {
+    /* Only this client's dispatch thread mutates its own child list. */
+    if (wl_list_empty(&parent->sub_children)) return 0;
+    pthread_rwlock_rdlock(&g_srv.rwl);
+    int changed = reconstrain_locked(parent, 0);
+    pthread_rwlock_unlock(&g_srv.rwl);
+    return changed;
+}
+
 /* v3: re-place an already mapped popup (menu size change / chrome submenu
  * cascade). Same anchor math as get_popup + parent geometry conversion;
  * replies repositioned(token) + configure. */
@@ -417,32 +482,20 @@ static void popup_reposition(struct wl_client* c, struct wl_resource* res,
     struct awl_surface* s = wl_resource_get_user_data(res);
     struct awl_positioner* p =
             positioner ? wl_resource_get_user_data(positioner) : NULL;
-    if (!s || s->role != AWL_ROLE_POPUP || !p || !s->sub_parent) return;
+    if (!s || s->role != AWL_ROLE_POPUP || !p || !s->sub_parent || !s->xdg_surface_res) return;
     if (wl_resource_get_version(res) < 3) return;
 
-    int32_t x = 0, y = 0;
-    positioner_place(p, &x, &y);
-    popup_constrain(s->sub_parent, p, &x, &y);
     pthread_rwlock_rdlock(&g_srv.rwl);
     struct awl_surface* root = awl_subsurface_root(s);
     uint64_t root_id = root->id;
     int root_mapped = root->mapped;
-    pthread_mutex_lock(&s->sub_parent->ev_lock);
-    int32_t pgx = s->sub_parent->geom_valid ? s->sub_parent->geom_x : 0;
-    int32_t pgy = s->sub_parent->geom_valid ? s->sub_parent->geom_y : 0;
-    pthread_mutex_unlock(&s->sub_parent->ev_lock);
+    configure_popup_locked(s, p, &token);
+    reconstrain_locked(s, 0);
     pthread_rwlock_unlock(&g_srv.rwl);
-
-    pthread_mutex_lock(&s->ev_lock);
-    s->sub_x = x + pgx;
-    s->sub_y = y + pgy;
-    xdg_popup_send_repositioned(res, token);
-    xdg_popup_send_configure(res, x, y, p->size_w, p->size_h);
-    xdg_surface_send_configure(s->xdg_surface_res, wl_display_next_serial(g_srv.display));
-    pthread_mutex_unlock(&s->ev_lock);
     if (root_mapped && g_srv.cbs.window_dirty)
         g_srv.cbs.window_dirty(g_srv.cbs.user, root_id);
-    LOGI("popup %llu reposition -> %d,%d", (unsigned long long)s->id, x, y);
+    LOGI("popup %llu reposition -> %d,%d", (unsigned long long)s->id,
+         s->u.xdg.popup.x, s->u.xdg.popup.y);
 }
 
 /* ---------------- xdg_surface ---------------- */
@@ -490,6 +543,14 @@ static void xdg_surface_get_toplevel(struct wl_client* c,
     pthread_mutex_unlock(&s->ev_lock);
 }
 
+/* A surface may still have children after its role is destroyed. As in
+ * get_subsurface, check the dispatch thread's tree before linking a new role. */
+static bool popup_parent_valid(struct awl_surface* s, struct awl_surface* parent) {
+    for (struct awl_surface* a = parent; a; a = a->sub_parent)
+        if (a == s) return false;
+    return parent != NULL;
+}
+
 static void xdg_surface_get_popup(struct wl_client* c, struct wl_resource* res,
                                   uint32_t id, struct wl_resource* parent_res,
                                   struct wl_resource* pos_res) {
@@ -503,7 +564,11 @@ static void xdg_surface_get_popup(struct wl_client* c, struct wl_resource* res,
     }
     struct awl_surface* parent = parent_res ? wl_resource_get_user_data(parent_res)
                                             : NULL;
-    if (!parent || parent == s) {
+    if (!p) {
+        wl_resource_post_error(res, XDG_WM_BASE_ERROR_INVALID_POSITIONER, "missing positioner");
+        return;
+    }
+    if (!popup_parent_valid(s, parent)) {
         wl_resource_post_error(res, XDG_WM_BASE_ERROR_INVALID_POPUP_PARENT,
                                "invalid popup parent");
         return;
@@ -512,12 +577,6 @@ static void xdg_surface_get_popup(struct wl_client* c, struct wl_resource* res,
             c, &xdg_popup_interface, wl_resource_get_version(res), id);
     if (!pr) { wl_resource_post_no_memory(res); return; }
     wl_resource_set_implementation(pr, &popup_iface, s, popup_res_destroy);
-
-    /* Anchor math → (x,y) in parent window geometry space. */
-    int32_t x = 0, y = 0;
-    int32_t sw = p ? p->size_w : 0, sh = p ? p->size_h : 0;
-    if (p) positioner_place(p, &x, &y);
-    if (p) popup_constrain(parent, p, &x, &y);
 
     /* Attach to the parent layer tree (top of stack, above all siblings):
      * rendering/input hit/frame use the same pipeline as subsurface.
@@ -529,29 +588,17 @@ static void xdg_surface_get_popup(struct wl_client* c, struct wl_resource* res,
      * set_window_geometry the layer snapshot derives the buffer position. */
     pthread_rwlock_wrlock(&g_srv.rwl);
     /* fresh xdg branch (role union) — see get_toplevel */
-    s->u.xdg.conf_w = s->u.xdg.conf_h = 0;
-    s->u.xdg.pend_w = s->u.xdg.pend_h = 0;
+    memset(&s->u.xdg, 0, sizeof(s->u.xdg));
     s->role = AWL_ROLE_POPUP;
     s->u.xdg.role_res = pr;
     s->xdg_surface_res = res;
     awl_subsurface_link_immediate_above_locked(s, parent);
+    configure_popup_locked(s, p, NULL);
     pthread_rwlock_unlock(&g_srv.rwl);
-
-    pthread_mutex_lock(&parent->ev_lock);
-    int32_t pgx = parent->geom_valid ? parent->geom_x : 0;
-    int32_t pgy = parent->geom_valid ? parent->geom_y : 0;
-    pthread_mutex_unlock(&parent->ev_lock);
-
-    pthread_mutex_lock(&s->ev_lock);
-    s->sub_x = x + pgx;
-    s->sub_y = y + pgy;
-    s->configured = 1;
-    xdg_popup_send_configure(pr, x, y, sw, sh);
-    xdg_surface_send_configure(res, wl_display_next_serial(g_srv.display));
-    pthread_mutex_unlock(&s->ev_lock);
     LOGI("popup %llu of %llu at %d,%d %dx%d",
             (unsigned long long)s->id, (unsigned long long)parent->id,
-            x, y, sw, sh);
+            s->u.xdg.popup.x, s->u.xdg.popup.y,
+            s->u.xdg.popup.positioner.size_w, s->u.xdg.popup.positioner.size_h);
 }
 
 static void xdg_surface_set_window_geometry(struct wl_client* c,
@@ -614,9 +661,10 @@ static void wm_base_create_positioner(struct wl_client* c,
                                       struct wl_resource* res, uint32_t id) {
     struct wl_resource* pr = wl_resource_create(
             c, &xdg_positioner_interface, wl_resource_get_version(res), id);
+    if (!pr) { wl_resource_post_no_memory(res); return; }
     struct awl_positioner* p = calloc(1, sizeof(*p));
-    if (!pr || !p) {
-        if (pr) wl_resource_destroy(pr);
+    if (!p) {
+        wl_resource_destroy(pr);
         wl_resource_post_no_memory(res);
         return;
     }

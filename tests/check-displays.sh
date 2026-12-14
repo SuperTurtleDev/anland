@@ -25,7 +25,7 @@ for proto in xdg-shell linux-dmabuf-unstable-v1 awl-screen-protocol-v1; do
 done
 wayland-scanner private-code "$bridge/protocols/awl-screen-protocol-v1.xml" "$work/screens.c"
 flags=(-std=gnu11 -pthread -I"$work" -I"$work/config" -I"$wl/src" -Iinclude -I"$bridge" -DHAVE_MEMFD_CREATE=1 -DHAVE_ACCEPT4=1)
-cc "${flags[@]}" -fsyntax-only "$bridge/awl_screen_test.c" "$bridge/awl_server.c"
+cc "${flags[@]}" -fsyntax-only "$bridge/awl_screen_test.c" "$bridge/awl_server.c" "$bridge/awl_surface.c"
 cc "${flags[@]}" -g -fsanitize="${AWL_SANITIZERS:-undefined}" -fno-sanitize-recover=all -fno-omit-frame-pointer \
     "$work/wayland-server.c" "$work/core.c" "$work/screens.c" \
     "$wl/src/"{wayland-shm,connection,event-loop,wayland-os,wayland-util,wayland-client}.c \
