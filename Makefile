@@ -63,14 +63,22 @@ check-tools:
 	fi
 
 # ---------------- native (cmake: services/waylandbridge) ----------------
-native: check-tools
+# Read-only dex companion for the Android 13 entry point. No APK dependency.
+.PHONY: compat-jar
+compat-jar: check-tools
+	mkdir -p "$(OUT)/compat"
+	"$(JAVA)/javac" --release 8 -cp "$(PLATFORM)" -d "$(OUT)/compat" services/waylandbridge/compat/Bridge.java
+	"$(BT)/d8" --min-api 33 --lib "$(PLATFORM)" --output "$(OUT)/awl-compat.jar" \
+	  "$(OUT)/compat/com/anlandnext/bridge/Bridge.class"
+
+native: check-tools compat-jar
 	cmake -S services/waylandbridge -B "$(BUILD)" \
 	  -DCMAKE_TOOLCHAIN_FILE="$(NDK)/build/cmake/android.toolchain.cmake" \
-	  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-35 \
+	  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 \
 	  -DCMAKE_BUILD_TYPE=Release >/dev/null
 	cmake --build "$(BUILD)" -j$$(nproc)
 	mkdir -p "$(OUT)"
-	cp -f "$(BUILD)/out/waylandbridge" "$(OUT)/"
+	cp -f "$(BUILD)/out/waylandbridge" "$(BUILD)/out/libawlbridge.so" "$(OUT)/"
 	cp -f "$(BUILD)/out/libawlshm.so" "$(OUT)/"
 	cp -f "$(BUILD)/out/libawlaudio.so" "$(OUT)/"
 	cp -f "$(BUILD)/out/libawlcamtest.so" "$(OUT)/"
@@ -83,12 +91,13 @@ native: check-tools
 # ---------------- native with LOGD hot-path tracing (development) ----------------
 # Separate build dir so switching does not thrash the release cache; output is
 # build/waylandbridge-debug (never shipped in the module zip).
-native-debug: check-tools
+native-debug: check-tools compat-jar
 	cmake -S services/waylandbridge -B "$(BUILD_DBG)" \
 	  -DCMAKE_TOOLCHAIN_FILE="$(NDK)/build/cmake/android.toolchain.cmake" \
-	  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-35 \
+	  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-33 \
 	  -DCMAKE_BUILD_TYPE=Debug -DAWL_LOG_DEBUG=ON >/dev/null
 	cmake --build "$(BUILD_DBG)" -j$$(nproc)
+	cp -f "$(BUILD_DBG)/out/libawlbridge.so" "$(OUT)/"
 	cp -f "$(BUILD_DBG)/out/waylandbridge" "$(OUT)/waylandbridge-debug"
 	ls -la "$(OUT)/waylandbridge-debug"
 
@@ -138,11 +147,11 @@ module: native
 	cp module/module.prop module/sepolicy.rule module/service.sh \
 	   module/customize.sh module/mount-contexts.sh module/plat_service_contexts.anland "$$MOD/"
 	cp LICENSE "$$MOD/"
-	cp "$(OUT)/waylandbridge" "$$MOD/"
+	cp "$(BUILD)/out/waylandbridge" "$(BUILD)/out/libawlbridge.so" "$(OUT)/awl-compat.jar" "$$MOD/"
 	chmod 755 "$$MOD/waylandbridge" "$$MOD/service.sh" "$$MOD/customize.sh" "$$MOD/mount-contexts.sh"
 	(cd "$$MOD" && zip -qr "$(OUT)/module/anland-awl.zip" \
 	  module.prop sepolicy.rule service.sh customize.sh mount-contexts.sh \
-	  plat_service_contexts.anland waylandbridge \
+	  plat_service_contexts.anland waylandbridge libawlbridge.so awl-compat.jar \
 	  LICENSE)
 	echo "OK: $(OUT)/module/anland-awl.zip"
 
@@ -239,12 +248,12 @@ libffi: check-tools
 	rm -rf build/libffi-android
 	mkdir -p build/libffi-android
 	cd build/libffi-android
-	CC="$$TC/aarch64-linux-android35-clang" \
-	CXX="$$TC/aarch64-linux-android35-clang++" \
+	CC="$$TC/aarch64-linux-android33-clang" \
+	CXX="$$TC/aarch64-linux-android33-clang++" \
 	AR="$$TC/llvm-ar" RANLIB="$$TC/llvm-ranlib" STRIP="$$TC/llvm-strip" \
 	  ../../third_party/libffi/configure --host=aarch64-linux-android \
 	    --prefix="$$PWD/../libffi-android-out" \
-	    --enable-static --disable-shared --disable-docs \
+	    --enable-static --disable-shared --with-pic --disable-docs \
 	    --with-sysroot="$(NDK)/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
 	make -j$$(nproc)
 	make install

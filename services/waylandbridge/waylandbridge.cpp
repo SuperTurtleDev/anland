@@ -54,7 +54,7 @@
 
 #include <android/binder_ibinder.h>
 #include <android/binder_parcel.h>
-#include <android/native_window_aidl.h>
+#include "awl_surface_reader.hpp"
 #include <android/log.h>
 
 #include <dlfcn.h>
@@ -608,7 +608,7 @@ extern "C" int awl_activity_set_egl_start(uint64_t id, int enabled, uint64_t gen
 }
 
 #include "awl_anw_bridge.h"
-#include <android/native_window_aidl.h>
+static AwlSurfaceReader read_window;
 extern "C" int awl_anw_host_call(void *host, int op, uint32_t instance, const int32_t geometry[4],
                                   int32_t actual[4], void **window, void *events) {
     auto *ctrl=static_cast<AIBinder*>(host);
@@ -626,7 +626,7 @@ extern "C" int awl_anw_host_call(void *host, int op, uint32_t instance, const in
             for(int i=0;i<4;++i)if(AParcel_readInt32(out,&actual[i])!=STATUS_OK)status=5;
             if(!status && op==ANW_OPEN) {
                 ANativeWindow *w=nullptr;
-                if(ANativeWindow_readFromParcel(out,&w)!=STATUS_OK || !w)status=5;
+                if(read_window(out,&w)!=STATUS_OK || !w)status=5;
                 if(window)*window=w;else if(w)ANativeWindow_release(w);
             }
         }
@@ -1897,7 +1897,7 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
         }
 
         ANativeWindow* anw = nullptr;
-        binder_status_t st = ANativeWindow_readFromParcel(in, &anw);
+        binder_status_t st = read_window(in, &anw);
         if (st != STATUS_OK || !anw) {
             LOGE("SURFACE %llu: readFromParcel failed st=%d", (unsigned long long)id, st);
             return STATUS_BAD_VALUE;
@@ -2401,18 +2401,8 @@ static int create_listen_socket(const char* path) {
 
 /* ---------------- main ---------------- */
 
-int main(int argc, char** argv) {
-    /* daemonize (return immediately after launch by su -c / service.sh) */
-    bool foreground = argc > 1 && !strcmp(argv[1], "-f");
-    if (!foreground) {
-        pid_t pid = fork();
-        if (pid < 0) { perror("fork"); return 1; }
-        if (pid > 0) _exit(0);
-        setsid();
-        if (chdir("/") != 0) { /* ignore */ }
-        int nul = open("/dev/null", O_RDWR);
-        if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); if (nul > 2) close(nul); }
-    }
+int awl_run_bridge(AwlSurfaceReader reader) {
+    read_window = reader;
     signal(SIGCHLD, SIG_DFL);
 
     LOGI("awl-daemon starting (pid=%d uid=%d)", getpid(), getuid());

@@ -403,12 +403,10 @@ file(STRINGS ${AWL}/module/module.prop AWL_VERSION_LINE REGEX "^version=")
 string(REGEX REPLACE "^version=" "" AWL_MODULE_VERSION "${AWL_VERSION_LINE}")
 
 # ---------------- Single waylandbridge binary (root daemon, module install) ----
-# One executable target: logic layer (protocol state machines) + adaptation
-# layer (GPU renderer, binder host) compiled straight in — no adapt/logic
-# static-lib split, the artifact is one ELF (no .so / LD_LIBRARY_PATH /
-# exe-lib mismatch issues). Only third-party libwayland stays a static lib
-# (own bionic-compat flags below).
-add_executable(waylandbridge
+# Both entry points use the same protocol, renderer and Binder implementation.
+# No shared dependency on libawlbridge on the native path.
+set_target_properties(wayland-server-static PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_library(awl_bridge_core OBJECT
   # logic layer
   awl_damage.c
   awl_server.c
@@ -479,14 +477,14 @@ add_executable(waylandbridge
   awl_renderer.cpp
   waylandbridge.cpp
 )
-target_compile_definitions(waylandbridge PRIVATE AWL_MODULE_VERSION="${AWL_MODULE_VERSION}")
+target_compile_definitions(awl_bridge_core PRIVATE AWL_MODULE_VERSION="${AWL_MODULE_VERSION}")
 
 # Pure coordinate regression; also compilable/runnable directly on the host:
 # cc awl_damage.c awl_damage_test.c -lm -o /tmp/awl_damage_test
 add_executable(awl_damage_test awl_damage.c awl_damage_test.c)
 target_link_libraries(awl_damage_test PRIVATE m)
 target_compile_options(awl_damage_test PRIVATE -UNDEBUG)
-target_include_directories(waylandbridge PRIVATE
+target_include_directories(awl_bridge_core PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/mapper
   ${AWL}/include ${AWL_GENERATED}
   ${WAYLAND_SRC}/src
@@ -494,11 +492,17 @@ target_include_directories(waylandbridge PRIVATE
   ${AWL}/third_party          # keymap_evdev.h (embedded xkb keymap)
   ${AWL}/third_party/include  # sys/ucred.h shim
   ${LIBFFI_DIR}/include)
-target_link_libraries(waylandbridge
-  PRIVATE wayland-server-static binder_ndk android log EGL GLESv3 nativewindow dl m)
-set_target_properties(waylandbridge PROPERTIES
-  RUNTIME_OUTPUT_DIRECTORY ${AWL_OUT}
-  COMPILE_OPTIONS "-Wno-unused-parameter")   # protocol handlers have unused params
+set_target_properties(awl_bridge_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_options(awl_bridge_core PRIVATE -Wno-unused-parameter)
+add_dependencies(awl_bridge_core wayland-server-static)
+add_executable(waylandbridge awl_launcher.cpp awl_surface_reader.cpp)
+add_library(awlbridge SHARED awl_compat.cpp)
+foreach(target waylandbridge awlbridge)
+  target_link_libraries(${target} PRIVATE awl_bridge_core wayland-server-static
+                        binder_ndk android log EGL GLESv3 nativewindow dl m)
+  set_target_properties(${target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${AWL_OUT}
+                        LIBRARY_OUTPUT_DIRECTORY ${AWL_OUT})
+endforeach()
 
 # Bionic executable; also usable via WAYLAND_SOCKET in a host test APK.
 add_executable(awlaudio awl_audio_test.c
