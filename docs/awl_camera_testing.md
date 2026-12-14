@@ -26,6 +26,11 @@ adb shell "su -c 'XDG_RUNTIME_DIR=/data/local/tmp/awl WAYLAND_DISPLAY=wayland-0 
 参数为格式、相机快照索引、秒数、结束方式（destroy/service/cancel/external）。
 成功输出 PASS 并退出 0。相机图像只用于本地预览。
 
+可在结束方式后指定第二个相机快照索引。使用 `concurrent 1` 时检查第二路创建、第一路未完成的 poll、两路各三帧及销毁第二路后第一路继续出帧。仅在设备支持对应组合时使用。用 `busy 0` 在第一路也为 0 时检查重复请求返回 busy，原流继续出帧。
+
+    awlcamtest i420 0 2 concurrent 1
+    awlcamtest nv12 0 2 busy 0
+
 ## 2026-12-05 已验证结果
 
 Xiaomi 2512BPNDAG，Android 17 / API 37。native、APK、AAR 和模块构建通过；

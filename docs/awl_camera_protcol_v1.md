@@ -21,7 +21,8 @@ Activity 必须已经 attached 且 resumed。Activity 内运行 NDK Camera2，da
   + `specs_done(status)`。仅公开 CPU 可读 YUV_420_888 输出，对每个受支持尺寸及 AE FPS
   区间提供 I420/NV12；按最小帧时长筛选，实际帧率仍受 AE、光照及系统资源影响。
 - `create_stream(new_id,id,format,width,height,fps_min,fps_max)` → `layout` + `ready`
-  或 `failed(status)`。每 Activity 同时一个活动相机流，资源冲突返回 busy。
+  或 `failed(status)`。每 Activity 可同时使用系统声明支持并发的不同相机，组合不支持或资源冲突返回 busy。
+  新增流可能短暂中断已有会话。重配、回滚和释放规则见 [6.x 媒体生命周期](v6-media.md)。
 
 流创建成功后自动开始采集。核心请求为 `poll_frame(serial,shm_fd)` 和析构请求
 `destroy_stream`，另有无参数 `torch_on` / `torch_off`；没有 start/stop、帧租借/归还，
