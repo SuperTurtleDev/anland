@@ -137,7 +137,7 @@ final class AwlClient {
         }
     }
 
-    static int focus(long id, boolean hasFocus) {
+    static int focus(long id, boolean hasFocus, boolean files, long host) {
         IBinder b = get();
         if (b == null) return -1;
         Parcel d = Parcel.obtain();
@@ -146,6 +146,8 @@ final class AwlClient {
             d.writeInterfaceToken(DESCRIPTOR);
             d.writeLong(id);
             d.writeInt(hasFocus ? 1 : 0);
+            d.writeInt(hasFocus && files ? 1 : 0);
+            d.writeLong(host);
             b.transact(T_FOCUS, d, r, 0);
             return r.dataSize() >= 4 ? r.readInt() : -1;
         } catch (Exception e) {
@@ -260,6 +262,22 @@ final class AwlClient {
         } finally {
             d.recycle();
         }
+    }
+
+    private static final int T_CLIP_FILE = 23;
+    static boolean clipboardFile(long id, long host, String mime, android.os.ParcelFileDescriptor fd) {
+        IBinder b = get();
+        if (b == null) return false;
+        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(DESCRIPTOR);
+            data.writeLong(id);
+            data.writeString(mime);
+            data.writeTypedObject(fd, 0);
+            data.writeLong(host);
+            return b.transact(T_CLIP_FILE, data, reply, 0) && reply.dataAvail() >= 4 && reply.readInt() == 0;
+        } catch (Exception e) { return false; }
+        finally { data.recycle(); reply.recycle(); }
     }
 
     /* Android clipboard text push (ONEWAY; id:i64 text:string16) */

@@ -78,6 +78,7 @@ public class WlSettingsActivity extends Activity {
         plugins.setOnClickListener(v -> startActivity(new android.content.Intent(this, com.anlandnext.awl.AwlPluginSettingsActivity.class)));
         root.addView(plugins);
         root.addView(localSwitch("background_audio", R.string.background_audio));
+        root.addView(localSwitch("clipboard_files", R.string.clipboard_files));
 
         /* ---- IME display mode ---- */
         TextView imeTip = new TextView(this);

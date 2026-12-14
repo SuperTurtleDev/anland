@@ -138,6 +138,8 @@ public class AwlWindowActivity extends Activity {
 
     private static final ClipboardSync CLIPBOARD = new ClipboardSync();
     private ClipboardManager clipMgr;
+    private FileClipboard clipFiles;
+    private static final int C_CLIP_FILE = 18;
 
     /* ---- IME state (pushed by daemon ctrl + written by InputConnection; all on the UI thread) ---- */
 
@@ -259,7 +261,19 @@ public class AwlWindowActivity extends Activity {
                                               cx, cy, cw, ch, fl));
                 return true;
             }
+            if (code == C_CLIP_FILE) {
+                if (Binder.getCallingUid() != 0) return false;
+                String mime = data.readString();
+                android.os.ParcelFileDescriptor fd = data.readTypedObject(android.os.ParcelFileDescriptor.CREATOR);
+                if (fd == null) return false;
+                runOnUiThread(() -> {
+                    if (ctrl == this) clipFiles.receive(mime, fd);
+                    else FileClipboard.close(fd);
+                });
+                return true;
+            }
             if (code == C_CLIP_WRITE) {
+                if (Binder.getCallingUid() != 0) return false;
                 String t = data.readString();
                 final String text = t == null ? "" : t;
                 runOnUiThread(() -> writeClipboard(text));
@@ -308,6 +322,7 @@ public class AwlWindowActivity extends Activity {
              * bookkeeping; once a new daemon is up, the focused window
              * re-pushes the current clipboard */
             runOnUiThread(() -> {
+                clipFiles.forget();
                 CLIPBOARD.reset();
                 finishAndDropTask();
             });
@@ -489,6 +504,7 @@ public class AwlWindowActivity extends Activity {
         }
         imm = getSystemService(InputMethodManager.class);
         clipMgr = getSystemService(ClipboardManager.class);
+        clipFiles = new FileClipboard(this, () -> attached && audioResumed && hasWindowFocus() && !isFinishing(), CLIPBOARD);
 
         /* Local, NOT the field: bindWindowId's first line is
          * `if (newId == id) return;` — pre-assigning the field made the bind a
@@ -541,6 +557,7 @@ public class AwlWindowActivity extends Activity {
             }
             @Override public void surfaceDestroyed(SurfaceHolder holder) {
                 stopPlugins();
+                clipFiles.cancel();
                 if (attached) AwlClient.pause(id, host);
                 if (ctrl != null) { ctrl.audio.pause(backgroundAudio()); ctrl.camera.setActive(false); ctrl.anw.setActive(false); }
                 attached = false;
@@ -672,7 +689,7 @@ public class AwlWindowActivity extends Activity {
         }
         if (plugins != null) plugins.startAlwaysOn();   /* daemon ready → host-owned auto services */
         if (hasWindowFocus()) {
-            AwlClient.focus(id, true);
+            AwlClient.focus(id, true, clipFiles.enabled(), host);
             pushClipboard(false);
         }
         syncRefreshListener();
@@ -725,6 +742,7 @@ public class AwlWindowActivity extends Activity {
     private void pushClipboard(boolean changed) {
         if (clipMgr == null || !attached || !hasWindowFocus() || !audioResumed || id < 0) return;
         try {
+            clipFiles.changed();
             ClipData clip = clipMgr.getPrimaryClip();
             String text;
             if (clip == null) {
@@ -734,10 +752,15 @@ public class AwlWindowActivity extends Activity {
                 text = "";
             } else {
                 if (clip.getItemCount() == 0) return;
+                if (clip.getItemAt(0).getUri() != null && clipFiles.enabled()) {
+                    clipFiles.send(clip, id, host);
+                    return;
+                }
                 CharSequence value = clip.getItemAt(0).getText();
                 if (value == null) return; // Never open content URIs on the UI thread.
                 text = value.toString();
             }
+            clipFiles.forget();
             CLIPBOARD.push(text, t -> AwlClient.clipboard(id, t));
         } catch (RuntimeException e) {
             Log.w(TAG, "Clipboard read unavailable");
@@ -746,6 +769,7 @@ public class AwlWindowActivity extends Activity {
 
     private void writeClipboard(String value) {
         if (clipMgr == null || !attached || isFinishing()) return;
+        clipFiles.forget();
         CLIPBOARD.write(value, text -> {
             try {
                 if (text.isEmpty()) clipMgr.clearPrimaryClip();
@@ -808,6 +832,7 @@ public class AwlWindowActivity extends Activity {
         stopPlugins();
         cancelScreenInput();
         audioResumed = false;
+        clipFiles.cancel();
         stopRefreshListener();
         if (ctrl != null) { ctrl.audio.pause(backgroundAudio()); ctrl.camera.setActive(false); ctrl.anw.setActive(false); }
         fireHost((cbs, win, act) -> cbs.onHostPause(win, act));
@@ -831,7 +856,8 @@ public class AwlWindowActivity extends Activity {
         super.onWindowFocusChanged(hasFocus);
         if (id < 0) return;   /* awaiting: nothing to report focus for */
         if (!hasFocus) { if (plugins != null) plugins.focusLost(); cancelScreenInput(); endPadStream(); }
-        AwlClient.focus(id, hasFocus);   /* focus notifies the wayland client (configure ACTIVATED) */
+        if (!hasFocus) clipFiles.cancel();
+        AwlClient.focus(id, hasFocus, clipFiles.enabled(), host);   /* focus notifies the wayland client (configure ACTIVATED) */
         if (hasFocus) {
             pushRefreshRate();
             tryShowIme();        /* C_IME_SHOW may arrive before focus does (input state kept across re-attach) */

@@ -8,6 +8,10 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:allowBackup="false">
 
+        <provider android:name="com.anlandnext.awl.ClipProvider"
+            android:authorities="com.anlandnext.awl.clipboard"
+            android:exported="false" android:grantUriPermissions="true"/>
+
         <!-- Launcher entry: window list (Attached/Detached state) -->
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
