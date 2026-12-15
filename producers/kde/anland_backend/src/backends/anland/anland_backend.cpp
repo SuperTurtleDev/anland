@@ -904,6 +904,7 @@ void AnlandBackend::enterFallback()
         return;
     }
     m_inFallback = true;
+    cancelClipboardRead();
     qCWarning(KWIN_ANLAND) << "consumer disconnected, entering fallback";
 
     if (m_textInput) {
@@ -1466,35 +1467,6 @@ void AnlandBackend::sendSchedulingEvent(pid_t pid, uint8_t flags)
     anland_device_scheduling(m_primary.device, pid, flags);
 }
 
-static QByteArray readDataFromFd(FileDescriptor fd)
-{
-    QByteArray buffer;
-    pollfd pfd{};
-    pfd.fd = fd.get();
-    pfd.events = POLLIN;
-
-    while (true) {
-        const int ready = poll(&pfd, 1, 1000);
-        if (ready < 0) {
-            if (errno != EINTR) {
-                return QByteArray();
-            }
-        } else if (ready == 0) {
-            return QByteArray();
-        } else {
-            char chunk[4096];
-            const ssize_t n = read(fd.get(), chunk, sizeof(chunk));
-            if (n < 0) {
-                return QByteArray();
-            } else if (n == 0) {
-                return buffer;
-            } else {
-                buffer.append(chunk, n);
-            }
-        }
-    }
-}
-
 static void writeDataToFd(qint32 rawFd, const QByteArray &buffer)
 {
     FileDescriptor fd(rawFd);
@@ -1524,12 +1496,26 @@ static void writeDataToFd(qint32 rawFd, const QByteArray &buffer)
     }
 }
 
-static QByteArray requestClipboardText(AbstractDataSource *source)
+void AnlandBackend::cancelClipboardRead()
 {
-    if (!source) {
-        return QByteArray();
+    if (m_clipboardRead) {
+        m_clipboardRead->setEnabled(false);
+        m_clipboardRead->deleteLater();
+        m_clipboardRead = nullptr;
+    }
+}
+
+void AnlandBackend::onClipboardChanged()
+{
+    cancelClipboardRead();
+    if (m_inFallback) {
+        return;
     }
 
+    QPointer<AbstractDataSource> source = waylandServer()->seat()->selection();
+    if (!source || source == m_clipboardSource.get()) {
+        return;
+    }
     const QStringList mimeTypes = source->mimeTypes();
     QString mimeType;
     if (mimeTypes.contains(QStringLiteral("text/plain;charset=utf-8"))) {
@@ -1537,42 +1523,67 @@ static QByteArray requestClipboardText(AbstractDataSource *source)
     } else if (mimeTypes.contains(QStringLiteral("text/plain"))) {
         mimeType = QStringLiteral("text/plain");
     } else {
-        return QByteArray();
+        return;
     }
 
+    // KWin must dispatch X11 SelectionNotify before an Xwayland source can
+    // write to this pipe. Never poll or perform a blocking read on this thread.
     int pipeFds[2];
     if (pipe2(pipeFds, O_CLOEXEC) != 0) {
-        return QByteArray();
+        return;
     }
+    FileDescriptor input(pipeFds[0]);
+    FileDescriptor output(pipeFds[1]);
+    if (fcntl(input.get(), F_SETFL, O_NONBLOCK) == -1) {
+        return;
+    }
+    auto *reader = new QSocketNotifier(input.get(), QSocketNotifier::Read, this);
+    m_clipboardRead = reader;
+    auto *timeout = new QTimer(reader);
+    timeout->setSingleShot(true);
+    connect(timeout, &QTimer::timeout, reader, [this, reader]() {
+        if (m_clipboardRead == reader) {
+            cancelClipboardRead();
+        }
+    });
+    connect(reader, &QSocketNotifier::activated, reader,
+            [this, reader, timeout, source, fd = std::move(input), text = QByteArray()]() mutable {
+        if (m_clipboardRead != reader) {
+            return;
+        }
+        if (!source || m_inFallback || source != waylandServer()->seat()->selection()) {
+            cancelClipboardRead();
+            return;
+        }
+        // Bound work per activation. Level triggering will deliver the next chunk.
+        char chunk[16384];
+        const ssize_t n = read(fd.get(), chunk, sizeof(chunk));
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
+            return;
+        }
+        if (n > 0) {
+            if (size_t(text.size()) + size_t(n) > ANLAND_DEVICE_MAX_PAYLOAD_SIZE) {
+                cancelClipboardRead();
+                return;
+            }
+            text.append(chunk, n);
+            timeout->start();
+            return;
+        }
+        cancelClipboardRead();
+        if (n == 0 && text != m_clipboardText) {
+            m_clipboardText = text;
+            sendClipboardToConsumer(text);
+        }
+    });
 
-    #ifdef ANLAND_KWIN_66
-    source->requestData(mimeType, FileDescriptor(pipeFds[1]));
+    timeout->start(1000);
+#ifdef ANLAND_KWIN_66
+    source->requestData(mimeType, std::move(output));
 #else
-    source->requestData(mimeType, pipeFds[1]);
-    close(pipeFds[1]);
+    source->requestData(mimeType, output.get());
 #endif
     waylandServer()->display()->flush();
-    return readDataFromFd(FileDescriptor(pipeFds[0]));
-}
-
-void AnlandBackend::onClipboardChanged()
-{
-    if (m_inFallback) {
-        return;
-    }
-
-    AbstractDataSource *source = waylandServer()->seat()->selection();
-    if (source == m_clipboardSource.get()) {
-        return;
-    }
-
-    const QByteArray text = requestClipboardText(source);
-    if (text == m_clipboardText) {
-        return;
-    }
-
-    m_clipboardText = text;
-    sendClipboardToConsumer(text);
 }
 
 void AnlandBackend::sendClipboardToConsumer(const QByteArray &text)
@@ -1587,6 +1598,7 @@ void AnlandBackend::sendClipboardToConsumer(const QByteArray &text)
 
 void AnlandBackend::sendClipboardToKWin(const QByteArray &text)
 {
+    cancelClipboardRead();
     if (text == m_clipboardText) {
         return;
     }
