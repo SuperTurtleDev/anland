@@ -11,8 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       # One plain APK and one with the Tracy client enabled for profiling
-      # (product flavors in app/build.gradle; the tracy flavor also adds the
-      # INTERNET permission the Tracy listener needs). Tracy build clones the
+      # (product flavors in app/build.gradle). Tracy build clones the
       # tag pinned in jni/CMakeLists.txt at configure time.
       fail-fast: false
       matrix:

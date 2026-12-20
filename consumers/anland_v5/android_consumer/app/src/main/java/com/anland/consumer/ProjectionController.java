@@ -118,6 +118,10 @@ final class ProjectionController implements DisplayManager.DisplayListener,
     }
 
     void start(Context visibleContext, int displayId, int refreshRate) {
+        if (ShareService.reserved(owner.resolveSocketPath())) {
+            toast(R.string.share_busy);
+            return;
+        }
         if (!isAvailable() || state != State.IDLE)
             return;
         if (current != null) {

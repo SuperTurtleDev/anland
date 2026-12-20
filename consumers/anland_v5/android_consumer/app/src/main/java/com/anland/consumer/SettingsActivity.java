@@ -108,7 +108,7 @@ public class SettingsActivity extends Activity {
     // Back from HOME exits the activity.
     private enum Page {
         HOME, KEYBOARD, TOUCHPAD, CONNECTION, RESOLUTION, GENERAL,
-        IMMERSIVE, IMMERSIVE_INPUTS, PROJECTION
+        IMMERSIVE, IMMERSIVE_INPUTS, PROJECTION, SHARE
     }
     private Page currentPage = Page.HOME;
     private ProjectionSettings projectionSettings;
@@ -157,7 +157,10 @@ public class SettingsActivity extends Activity {
             pendingHudExport = savedInstanceState.getString("pending_hud_export");
             restoredProjectionSource = savedInstanceState.getString("projection_source");
         }
-        if (getIntent().getBooleanExtra(ProjectionController.EXTRA_SHOW_SETTINGS, false)
+        if (savedInstanceState != null ? savedInstanceState.getBoolean("share_page")
+                : getIntent().getBooleanExtra(ShareService.SETTINGS, false))
+            showSharePage();
+        else if (getIntent().getBooleanExtra(ProjectionController.EXTRA_SHOW_SETTINGS, false)
                 || (savedInstanceState != null && savedInstanceState.getBoolean("projection_page")))
             showProjectionPage();
         else
@@ -169,6 +172,7 @@ public class SettingsActivity extends Activity {
         super.onSaveInstanceState(outState);
         outState.putString("pending_hud_export", pendingHudExport);
         outState.putBoolean("projection_page", currentPage == Page.PROJECTION);
+        outState.putBoolean("share_page", currentPage == Page.SHARE);
         if (projectionSettings != null)
             outState.putString("projection_source", projectionSettings.selectedSocket());
     }
@@ -230,6 +234,7 @@ public class SettingsActivity extends Activity {
             R.string.cat_resolution_subtitle, this::showResolutionPage);
         addCategoryRow(root, R.string.projection_title,
             R.string.projection_settings_description, this::showProjectionPage);
+        addCategoryRow(root, R.string.share_title, R.string.share_subtitle, this::showSharePage);
         addCategoryRow(root, R.string.cat_immersive_title,
             R.string.cat_immersive_subtitle, this::showImmersivePage);
         addCategoryRow(root, R.string.cat_general_title,
@@ -335,6 +340,7 @@ public class SettingsActivity extends Activity {
             case IMMERSIVE: showImmersivePage(); break;
             case IMMERSIVE_INPUTS: showImmersiveInputsPage(); break;
             case PROJECTION: showProjectionPage(); break;
+            case SHARE: showSharePage(); break;
             case HOME:
             default: showHome(); break;
         }
@@ -375,6 +381,13 @@ public class SettingsActivity extends Activity {
         LinearLayout root = newPage(R.string.cat_general_title);
         buildOrientationSection(root);
         buildNotificationSection(root);
+        setContent(root);
+    }
+
+    private void showSharePage() {
+        currentPage = Page.SHARE;
+        LinearLayout root = newPage(R.string.share_title);
+        root.addView(new ShareSettings(this, getSharedPreferences(PREFS_NAME, MODE_PRIVATE)));
         setContent(root);
     }
 

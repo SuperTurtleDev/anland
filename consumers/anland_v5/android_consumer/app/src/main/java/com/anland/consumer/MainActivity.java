@@ -55,6 +55,7 @@ public class MainActivity extends Activity
     private static final String KEY_USE_HUD_OVERLAY = "use_hud_overlay";
 
     private SurfaceView surfaceView;
+    private android.widget.Button shareNotice;
     private TextureView extendedDesktopView;
     private SurfaceTexture extendedDesktopTexture;
     private Surface extendedDesktopSurface;
@@ -829,6 +830,10 @@ public class MainActivity extends Activity
     }
 
     private void reconnectOutput(Surface surface, Display display, int width, int height, int bufferTurns) {
+        if (ShareService.reserved(resolveSocketPath())) {
+            sharingChanged();
+            return;
+        }
         updateDisplayRotation();
         ensurePointerPosition();
         if (mResumed)
@@ -858,6 +863,32 @@ public class MainActivity extends Activity
             applyMicState();
         applyAudioLatency();
         applyAudioKeepalive();
+    }
+
+    void sharingChanged() {
+        if (mRoot == null || isFinishing()) return;
+        if (ShareService.reserved(resolveSocketPath())) {
+            if (shareNotice != null) return;
+            releaseAllForwardedKeys();
+            releaseAllMouseButtons();
+            releaseScreenTouches();
+            releasePointerCapture(false);
+            if (immersive != null) immersive.stop();
+            stopNativePipeline();
+            shareNotice = new android.widget.Button(this);
+            shareNotice.setText(R.string.share_local);
+            shareNotice.setOnClickListener(v -> startActivity(new Intent(this, SettingsActivity.class)
+                    .putExtra(ShareService.SETTINGS, true)));
+            mRoot.addView(shareNotice, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        } else if (shareNotice != null) {
+            mRoot.removeView(shareNotice);
+            shareNotice = null;
+            if (mResumed && surfaceReady) {
+                scheduleReconnect();
+                armAutomaticImmersiveEntry();
+            }
+        }
     }
 
     private void syncScreenSizeToSurface() {
@@ -964,7 +995,7 @@ public class MainActivity extends Activity
     }
 
     private void tryAutomaticImmersiveEntry() {
-        if (projecting() || !automaticImmersive.canAttempt(mResumed, surfaceReady, hasWindowFocus())
+        if (shareNotice != null || projecting() || !automaticImmersive.canAttempt(mResumed, surfaceReady, hasWindowFocus())
                 || immersive == null)
             return;
         boolean completed = immersive.enterAutomatically();
@@ -1054,6 +1085,7 @@ public class MainActivity extends Activity
             sWindowsBySocket.remove(mRegisteredSocket, this);
         sWindowsBySocket.put(sock, this);
         mRegisteredSocket = sock;
+        sharingChanged();
         ProjectionController.changed();
     }
 
@@ -1630,7 +1662,7 @@ public class MainActivity extends Activity
      *  An immersive session overrides both: the pointer is already grabbed at the
      *  evdev level, so Android's capture would only fight with it. */
     private boolean pointerCaptureWanted() {
-        return !immersiveActive && (pointerCaptureEnabled || captureMouseForced);
+        return shareNotice == null && !immersiveActive && (pointerCaptureEnabled || captureMouseForced);
     }
 
     /** Called from the native event thread when the producer sets a consumer var.

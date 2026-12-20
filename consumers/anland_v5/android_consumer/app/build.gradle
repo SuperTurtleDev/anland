@@ -63,8 +63,7 @@ android {
     }
 
     // Two variants of the same app: plain (no Tracy client, lean) and tracy
-    // (Tracy client + INTERNET permission overlay in src/tracy/ so the client
-    // can listen on TCP 8086). Each flavor drives the ANLAND_TRACY CMake option.
+    // (Tracy client listening on TCP 8086). Both support opt-in desktop sharing.
     flavorDimensions "tracy"
     productFlavors {
         plain {
@@ -109,6 +108,7 @@ android {
 }
 
 dependencies {
+    implementation 'io.github.webrtc-sdk:android:144.7559.15'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
 }

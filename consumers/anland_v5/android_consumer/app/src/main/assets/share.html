@@ -1,0 +1,1412 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Anland · 桌面共享</title>
+<style>
+* {box-sizing:border-box}
+:root {color-scheme:dark;font:15px system-ui,sans-serif;color:#e9eff5;background:#0e1219}
+body {margin:0;height:100dvh;display:flex;flex-direction:column}
+header,.row {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header {padding:12px 4vw;border-bottom:1px solid #29313e;background:#141a23}
+strong {font-size:20px;letter-spacing:.3px}
+strong::before {content:"";display:inline-block;width:12px;height:12px;background:#6ce4c5;border-radius:4px;margin-right:10px}
+#stream {color:#9fb0c5;font-size:14px;flex:1;font-variant-numeric:tabular-nums}
+#codecLine {color:#74e5c7;margin-top:3px}
+#codecDetails {border-top:1px solid #303b4b;margin-top:8px;padding-top:8px;overflow-wrap:anywhere}
+#audioStatus {font-size:13px;color:#9fb0c5}
+#audioStatus.blocked {color:#ffca8e}
+button,input,select {font:inherit;color:inherit;border:1px solid #3f4d60;border-radius:9px;background:#212b38;padding:10px 14px}
+button {cursor:pointer;white-space:nowrap}
+button:hover {filter:brightness(1.2)}
+button:disabled {opacity:.5;cursor:wait}
+button.primary {background:#74e5c7;border-color:transparent;color:#102920;font-weight:650}
+input,select {width:100%;min-width:0;margin-top:6px;background:#101620}
+input[type=checkbox] {width:18px;height:18px;margin:0;accent-color:#74e5c7;vertical-align:middle}
+input:disabled {opacity:.5}
+label {display:block;color:#c1cfdf}
+label input {color:white}
+main {position:relative;flex:1;min-height:0;display:grid;place-items:center;overflow:auto;padding:18px}
+form {z-index:1;background:#171e29;border:1px solid #303b4b;border-radius:18px;width:min(440px,100%);padding:26px;display:grid;gap:18px;box-shadow:0 25px 90px #0004}
+h1 {font-size:21px;margin:0}
+.row>* {flex:1;min-width:0}
+#loginForm small,#clipboardDialog small {color:#b5c2d4;line-height:1.55}
+#loginInfo,#clipInfo {color:#ffca8e;overflow-wrap:anywhere}
+#clipboardDialog {color:inherit;background:#151e2a;border:1px solid #36465b;border-radius:16px;width:min(520px,94vw);padding:20px}
+#clipboardDialog::backdrop {background:#03091099}
+#clipboardDialog h2 {margin:0 0 14px;font-size:19px}
+#clipboardDialog textarea {width:100%;resize:vertical;background:#101620;color:inherit;border:1px solid #3f4d60;border-radius:8px;padding:10px;font:inherit;margin:8px 0}
+#clipboardDialog .row {margin-bottom:12px}
+#clipButton.fresh {color:#74e5c7;border-color:#74e5c7}
+#info {color:#ffca8e;font-size:14px}
+#modeHelp,#formatHelp,#timing {color:#9fb0c5;line-height:1.55}
+#timing {background:#101620;border-radius:9px;padding:10px 14px;font-size:13px;font-variant-numeric:tabular-nums}
+#timing b {color:#74e5c7;font-weight:500}
+#screen {position:absolute;inset:0;background:black}
+video {width:100%;height:100%;object-fit:contain;outline:none;touch-action:none;display:block;cursor:none;-webkit-touch-callout:none;user-select:none}
+video.local {cursor:crosshair}
+#performance[aria-pressed=true] {color:#74e5c7;border-color:#479888}
+#hud {position:absolute;left:12px;top:12px;max-width:calc(100% - 12px);padding:10px 13px;
+  border:1px solid #ffffff30;border-radius:12px;background:#09111ee6;color:#ddeaf6;
+  font:12px/1.65 system-ui;font-variant-numeric:tabular-nums;touch-action:none;user-select:none;cursor:move}
+#hud strong {color:#74e5c7;font-size:13px;margin-right:10px}
+#hud strong::before {width:7px;height:7px;margin-right:6px}
+#hudClose {padding:0 6px;float:right;background:none;border:none;font-size:16px;line-height:18px}
+#virtual {position:absolute;top:0;left:0;pointer-events:none;width:19px;height:19px;
+  border-radius:50%;border:2px solid #77ffe1;box-shadow:0 0 0 1px #102023,inset 0 0 0 1px #102023;
+  margin:-9.5px;will-change:transform}
+#virtual::after {content:"";position:absolute;inset:6px;background:white;border-radius:50%;box-shadow:0 0 0 1px black}
+#virtual.pressed {background:#1fbda899;box-shadow:0 0 0 5px #77ffe155}
+[hidden],#info:empty {display:none!important}
+#exit {position:absolute;top:10px;right:12px;opacity:.25}
+#exit:hover {opacity:1}
+#benchmark {color:inherit;background:#151e2a;border:1px solid #36465b;border-radius:16px;
+  width:min(1040px,96vw);max-height:90dvh;padding:20px;box-shadow:0 12px 60px #0006}
+#benchmark::backdrop {background:#03091099}
+#benchmark.running {margin:auto auto 16px;width:min(540px,94vw);padding:14px 18px}
+#benchmark.running::backdrop {background:transparent}
+#benchmark.running #benchOptions,#benchmark.running #report,#benchmark.running h2 {display:none}
+#benchmark h2 {margin:0;font-size:19px}
+#benchmark p {line-height:1.55;font-size:14px;color:#c1cfdf}
+#benchmark .actions {display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:10px}
+#benchmark progress {width:100%;accent-color:#74e5c7}
+#benchmark .scroll {overflow:auto}
+#benchmark table {width:100%;white-space:nowrap;font-variant-numeric:tabular-nums;border-collapse:collapse;text-align:right}
+#benchmark th,#benchmark td {border-bottom:1px solid #303b4b;padding:10px 8px;font-size:14px}
+#benchmark th {color:#9fb0c5;font-weight:500}
+#benchmark th:first-child,#benchmark td:first-child {text-align:left;position:sticky;left:0;background:#151e2a}
+#benchmark tr.best td,#benchmark #verdict {color:#74e5c7}
+#benchmark td small {display:block;margin-top:4px;font-size:12px;color:#a6b5c8}
+#benchmark td button {padding:6px 12px}
+#benchmark #benchProgress {margin:0 0 8px}
+#virtual.holding::after {animation:hold 1s linear forwards}
+@keyframes hold {from {transform:scale(1)} to {transform:scale(2.5)}}
+@media(max-width:560px){header{gap:7px;padding:10px}button{padding:9px}#stream{order:2;flex-basis:100%}form{padding:18px}}
+</style>
+<header>
+  <strong>Anland</strong>
+  <div id="stream">
+    <span id="state" role="status">远程桌面</span>
+    <div id="codecLine" hidden></div>
+  </div>
+  <button id="audioStatus" hidden>等待声音</button>
+  <button id="clipButton" hidden>剪贴板</button>
+  <button id="performance" aria-pressed="false" hidden>性能监控</button>
+  <button id="settings" hidden>画质与声音</button>
+  <button id="full" hidden>全屏</button>
+  <button id="bye" hidden>断开</button>
+</header>
+<main>
+  <div id="screen" hidden>
+    <video autoplay muted playsinline tabindex="0" aria-label="Linux 桌面"></video>
+    <div id="virtual" aria-hidden="true" hidden></div>
+    <aside id="hud" hidden>
+      <button id="hudClose" aria-label="关闭性能监控">×</button>
+      <strong id="hudRate">等待采样…</strong>
+      <div id="hudCodec"></div><div id="hudTx"></div><div id="hudRx"></div>
+      <div id="hudDelay"></div><div id="hudFrames"></div>
+    </aside>
+    <button id="exit" hidden>退出全屏</button>
+  </div>
+  <form id="options" hidden>
+    <h1>连接 Linux 桌面</h1>
+    <label>Linux 桌面
+      <select id="desktop" required></select>
+    </label>
+    <div class="row"><button type="button" id="refresh">刷新桌面列表</button><button type="button" id="logout">退出登录并忘记密码</button></div>
+    <label><input type="checkbox" id="match" @match@> 使用此设备的屏幕分辨率</label>
+    <div class="row">
+      <label>宽度 (px)<input id="width" type="number" required min="320" max="4096" value="@width@"></label>
+      <label>高度 (px)<input id="height" type="number" required min="320" max="4096" value="@height@"></label>
+    </div>
+    <div class="row">
+      <label>码率上限 (Mbps)<input id="mbps" type="number" required min="1" max="100" value="@mbps@"></label>
+      <label>帧率上限 (fps)<input id="fps" type="number" required min="5" max="120" value="@fps@"></label>
+    </div>
+    <label>视频编码格式
+      <select id="format"><option value="auto">自动 · 优先硬件加速</option></select>
+      <small id="formatHelp"></small>
+    </label>
+    <button type="button" id="compare" hidden>自动测试与编码对比</button>
+    <label><input type="checkbox" id="udpOnly" checked> 仅使用 UDP 传输</label>
+    <small>默认开启。关闭后由 WebRTC 自动选择 UDP 或 TCP。切换后会重新连接桌面。</small>
+    <label>传输模式
+      <select id="videoMode">
+        <option value="sharp">清晰低延迟</option>
+        <option value="smooth">流畅低延迟</option>
+        <option value="stable">清晰稳定</option>
+      </select>
+      <small id="modeHelp"></small>
+    </label>
+    <div id="timing" hidden>
+      <b id="cadence"></b>
+      <div id="senderStats"></div>
+      <div id="receiverStats"></div>
+      <div id="codecDetails">
+        <div id="encoder"></div>
+        <div id="decoder"></div>
+        <div id="codecNote"></div>
+      </div>
+    </div>
+    <label>鼠标与触控
+      <select id="pointer">
+        <option value="local">本地即时指针 · 触屏直点</option>
+        <option value="pad">虚拟触控板 · 滑动移动指针</option>
+        <option value="remote">仅显示 Linux 光标 · 触屏直点</option>
+      </select>
+    </label>
+    <small id="padHelp" hidden>单指滑动移动光标，轻点左键。单指原地长按 1 秒，指针亮起后滑动拖拽，松手释放。双指轻点右键，双指滑动滚动。</small>
+    <label><input type="checkbox" id="sound" @sound@> 播放桌面声音</label>
+    <label><input type="checkbox" id="monitor"> 实时性能悬浮窗 · 可拖动</label>
+    <small id="audioHelp" hidden>请在 Linux 中播放声音，确认应用输出到 Anland remote speaker，并检查浏览器标签页是否静音。</small>
+    <div id="info" role="alert"></div>
+    <button id="apply" class="primary">连接桌面</button>
+  </form>
+  <form id="loginForm" autocomplete="off">
+    <h1>登录桌面共享</h1>
+    <label>访问密码<input id="password" type="password" required maxlength="128" autocomplete="off" placeholder="在 Android 开启共享前设置的密码"></label>
+    <label><input type="checkbox" id="remember"> 记住密码（仅限私人设备）</label>
+    <small>下次访问此地址时自动登录，最长 30 天。要在重新开启共享后继续生效，请在 App 中也勾选“记住密码”。</small>
+    <small>HTTP 登录未加密，请使用专用密码，跨网访问建议通过加密 VPN。登录后选择要控制的 Linux 桌面。</small>
+    <div id="loginInfo" role="alert"></div>
+    <button id="loginButton" class="primary">登录并选择桌面</button>
+  </form>
+</main>
+<dialog id="clipboardDialog" aria-labelledby="clipTitle">
+  <h2 id="clipTitle">文本剪贴板</h2>
+  <label>Linux 最近复制的文本<textarea id="linuxClip" rows="4" readonly placeholder="在 Linux 应用中复制文本后，这里会显示内容。"></textarea></label>
+  <div class="row"><button id="copyLocal">复制到本机</button></div>
+  <label>发送给 Linux<textarea id="localClip" rows="4" placeholder="在此粘贴本机文本，发送后在 Linux 中粘贴。"></textarea></label>
+  <div class="row"><button id="readLocal">读取本机剪贴板</button><button id="sendClip" class="primary">发送到 Linux</button></div>
+  <label><input type="checkbox" id="syncClip"> 同步复制与粘贴快捷键</label>
+  <p><small>开启后，在桌面按 Ctrl+V 可发送本机文本并粘贴，终端可用 Ctrl+Shift+V。浏览器允许时，Linux 复制的文本会写入本机剪贴板。HTTP 下可使用上方文本框。单次上限 48 KiB。</small></p>
+  <p id="clipInfo" role="status"></p>
+  <button id="clipClose">返回桌面</button>
+</dialog>
+<dialog id="benchmark" aria-labelledby="benchTitle">
+  <h2 id="benchTitle">编码格式对比</h2>
+  <div id="benchOptions">
+    <p id="plan"></p>
+    <label><input type="checkbox" id="usePattern" checked> 使用统一动态测试画面</label>
+    <p>默认由 Android 重复绘制滚动文字和移动窗口。取消勾选将测试当前 Linux 桌面，建议提前循环播放同一段视频。测试时暂停声音和远程操作，请保持此页在前台。结束后会重连原桌面。</p>
+  </div>
+  <div id="report" hidden>
+    <p id="conditions"></p>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>格式</th><th>接收分辨率</th><th>编码 ms</th><th>解码 ms</th><th>画面 ms</th>
+          <th>帧率 fps</th><th>码率 Mbps</th><th>丢帧</th><th>操作</th></tr></thead>
+        <tbody id="measurements"></tbody>
+      </table>
+    </div>
+    <p id="verdict"></p>
+    <p>平均画面延迟按远端采集到浏览器预计显示的时间估算，下方为有效样本数。帧率为解码帧率，丢帧为接收端丢弃的帧数。缺少统计显示“—”。点击“使用”切换格式。</p>
+  </div>
+  <p id="benchProgress" role="status"></p>
+  <progress id="benchBar" hidden></progress>
+  <div class="actions">
+    <button id="benchStop" hidden>停止测试</button>
+    <button id="benchClose">关闭</button>
+    <button id="benchStart" class="primary">开始测试</button>
+  </div>
+</dialog>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const video = document.querySelector('video'), form = $('options');
+let session = '', selectedDesktop = '', clipChannel;
+let peer, control, motion, audioContext, audioTime = 0, timer, resizeTimer, connected = false;
+let benchmark, txCounters, liveFrames;
+let fastMotion = false, mode = 'sharp';
+const modeHelp = {
+  sharp:'优先保持原分辨率并减少缓冲。编码或发送持续积压时，暂时降低帧率，恢复后逐步回升。',
+  smooth:'优先保持帧率并减少缓冲。资源不足时可能降低分辨率。',
+  stable:'优先保持分辨率，由浏览器自动调节缓冲。适合网络波动较大的情况。'
+};
+try {
+  const saved = localStorage.getItem('anland.pointer');
+  if (['local','pad','remote'].includes(saved)) $('pointer').value = saved;
+  const savedMode = localStorage.getItem('anland.videoMode');
+  $('udpOnly').checked = localStorage.getItem('anland.udpOnly') !== '0';
+  if (Object.keys(modeHelp).includes(savedMode)) mode = savedMode;
+  else if (localStorage.getItem('anland.lowLatency') === 'false') mode = 'stable';
+} catch {}
+$('videoMode').value = mode;
+$('videoMode').onchange = () => { $('modeHelp').textContent = modeHelp[$('videoMode').value]; };
+$('videoMode').onchange();
+$('pointer').onchange = () => { $('padHelp').hidden = $('pointer').value !== 'pad'; };
+$('pointer').onchange();
+let previousReport, offline = false;
+let soundEnabled = false, sourceIdle = false, lastPacket = -Infinity, lastSignal = -Infinity, lastAck = -Infinity;
+function audioStatus() {
+  const status = $('audioStatus');
+  status.hidden = !connected || !soundEnabled;
+  if (status.hidden) return;
+  const now = performance.now();
+  const blocked = audioContext?.state !== 'running';
+  status.classList.toggle('blocked',blocked);
+  const text = blocked ? '点击恢复声音' : sourceIdle ? 'Linux 无音频输入'
+    : now-lastPacket > 2000 ? '等待音频数据' : now-lastSignal > 1500 ? '收到静音' : '声音播放中';
+  if (status.textContent !== text) status.textContent = text;
+}
+setInterval(audioStatus,500);
+function enableSound() {
+  if (!soundEnabled || audioContext?.state === 'running') return;
+  // A resume request may stay pending until another real pointer/key gesture.
+  // Never wait for it before negotiating video.
+  try {
+    const Audio = window.AudioContext || window.webkitAudioContext;
+    if (!audioContext || audioContext.state === 'closed') {
+      audioContext = new Audio({latencyHint:'interactive'});
+      audioContext.onstatechange = audioStatus;
+    }
+    audioTime = 0;
+    audioContext.resume().then(audioStatus, audioStatus);
+  } catch {
+    audioStatus();
+  }
+}
+$('audioStatus').onclick = () => {
+  if (audioContext?.state !== 'running') {
+    enableSound();
+    video.focus();
+  } else if (form.hidden) $('settings').click();
+};
+for (const gesture of ['pointerdown','touchend','keydown'])
+  video.addEventListener(gesture,enableSound);
+document.addEventListener('visibilitychange',()=>{
+  if (connected && !document.hidden) enableSound();
+});
+function state(text) { $('state').textContent = text; }
+function forgetLogin(message) {
+  session = selectedDesktop = '';
+  $('desktop').replaceChildren();
+  $('loginInfo').textContent = message;
+  $('password').value = '';
+  $('syncClip').checked = false;
+  if (benchmark) benchmark.stop = '登录已失效';
+  disconnect('');
+}
+async function refreshDesktops() {
+  const token = session;
+  if (!token || peer) return;
+  $('info').textContent = '正在查找 Linux 桌面…';
+  $('desktop').replaceChildren();
+  $('apply').disabled = $('refresh').disabled = true;
+  try {
+    const response = await fetch('/desktops',{method:'POST',headers:{'X-Anland-Session':token}});
+    if (session !== token) return;
+    if (response.status === 403) return forgetLogin('登录已失效，请重新输入访问密码。');
+    if (!response.ok) throw Error();
+    const list = await response.json();
+    if (session !== token) return;
+    for (const {id,name} of list) $('desktop').add(new Option(name,id));
+    $('info').textContent = list.length ? '' : '未找到可用桌面，请启动 Linux 或 DroidSpaces 容器后刷新。';
+  } catch {
+    if (token === session) $('info').textContent = '读取桌面列表失败，请刷新重试。';
+  } finally {
+    if (token === session) {
+      $('refresh').disabled = false;
+      $('apply').disabled = !$('desktop').value;
+    }
+  }
+}
+$('loginForm').onsubmit = async event => {
+  event.preventDefault();
+  $('loginButton').disabled = true;
+  $('loginInfo').textContent = '';
+  try {
+    const response = await fetch('/login',{method:'POST',body:$('password').value,
+      headers:{'X-Anland-Remember':$('remember').checked ? '1' : '0'}});
+    if (!response.ok) {
+      $('loginInfo').textContent = '密码错误或尝试过于频繁，请稍后重试。';
+      return;
+    }
+    session = await response.text();
+    $('password').value = '';
+    showDesktop(false);
+    await refreshDesktops();
+  } catch { $('loginInfo').textContent = '登录失败，请检查共享是否仍在运行。'; }
+  finally { $('loginButton').disabled = false; }
+};
+$('refresh').onclick = refreshDesktops;
+$('desktop').onchange = updateFormatHelp;
+$('logout').onclick = async () => {
+  const token = session;
+  $('loginButton').disabled = true;
+  $('remember').checked = false;
+  forgetLogin('');
+  try {
+    const response = await fetch('/logout',{method:'POST',headers:{'X-Anland-Session':token},keepalive:true});
+    if (!response.ok) throw Error();
+  } catch { $('loginInfo').textContent = '无法确认凭据已清除。请清除此站点的 Cookie，或在 App 中更换密码。'; }
+  finally { $('loginButton').disabled = false; }
+};
+async function resumeLogin() {
+  $('loginButton').disabled = true;
+  try {
+    const response = await fetch('/resume',{method:'POST'});
+    if (response.status !== 200) return;
+    const token = await response.text();
+    if (!/^[a-f0-9-]{36}$/.test(token)) return;
+    $('password').value = '';
+    session = token;
+    showDesktop(false);
+    await refreshDesktops();
+  } catch {} // Manual password login remains available.
+  finally { $('loginButton').disabled = false; }
+}
+function screenSize() {
+  const match = $('match').checked;
+  $('width').disabled = $('height').disabled = match;
+  if (match) {
+    const w = window.screen.width * devicePixelRatio, h = window.screen.height * devicePixelRatio;
+    const scale = Math.min(1,4096/Math.max(w,h),Math.sqrt(3840*2160/(w*h)));
+    $('width').value = Math.max(320,Math.floor(w*scale/2)*2);
+    $('height').value = Math.max(320,Math.floor(h*scale/2)*2);
+  }
+}
+function config(selectedMode = mode) {
+  return {type:'configure',width:+$('width').value & ~1,height:+$('height').value & ~1,
+          mbps:+$('mbps').value,fps:+$('fps').value,sound:$('sound').checked,
+          udpOnly:$('udpOnly').checked,lowLatency:selectedMode !== 'stable',keepResolution:selectedMode !== 'smooth'};
+}
+$('match').onchange = screenSize;
+screenSize();
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    if (benchmark) return;
+    const old = config();
+    if (!$('match').checked || (connected && !form.hidden)) return;
+    screenSize();
+    const next = config();
+    if (connected && (old.width !== next.width || old.height !== next.height)) send(next);
+  }, 1100);
+});
+function send(message) {
+  if (message.type === 'configure') pendingConfig = message;
+  if (control?.readyState === 'open') control.send(JSON.stringify(message));
+}
+function showDesktop(active) {
+  connected = active;
+  $('compare').hidden = !active || !canSelectFormat;
+  $('codecLine').hidden = !active;
+  if (!active) {
+    senderCodec = receiverCodec = null;
+    txCounters = null;
+    decodePrediction = pendingConfig = streamConfig = null;
+    $('codecLine').textContent = '';
+  } else renderCodecs();
+  for (const id of ['settings','bye','screen','clipButton','performance']) $(id).hidden = !active;
+  $('full').hidden = !active || !document.fullscreenEnabled;
+  $('audioHelp').hidden = !active;
+  $('timing').hidden = !active;
+  if (!active) $('cadence').textContent = $('senderStats').textContent = $('receiverStats').textContent = '';
+  audioStatus();
+  form.hidden = active || !session;
+  syncHud();
+  $('loginForm').hidden = !!session;
+  $('refresh').hidden = active;
+  $('refresh').disabled = false;
+  $('desktop').disabled = false;
+  $('apply').disabled = !$('desktop').value;
+  $('format').disabled = !canSelectFormat;
+  updateFormatHelp();
+  form.querySelector('h1').textContent = active ? '画质与声音' : '连接 Linux 桌面';
+  if (active) { video.focus(); drawPointer(); }
+}
+function disconnect(reason) {
+  clearTimeout(timer);
+  previousReport = null;
+  offline = false;
+  resetInput();
+  send({type:'bye'});
+  const old = peer;
+  clearClipboard();
+  peer = control = motion = null;
+  $('hudRate').textContent = '等待采样…';
+  for (const id of ['hudCodec','hudTx','hudRx','hudDelay','hudFrames']) $(id).textContent = '';
+  clipChannel = null;
+  fastMotion = false;
+  old?.close();
+  video.srcObject = null;
+  audioContext?.close();
+  audioContext = null;
+  audioTime = 0;
+  soundEnabled = sourceIdle = false;
+  lastPacket = lastSignal = lastAck = -Infinity;
+  if (document.fullscreenElement) document.exitFullscreen().catch(()=>{});
+  showDesktop(false);
+  state('远程桌面');
+  $('info').textContent = reason;
+}
+const clipLimit = 48*1024;
+let pasteWithShift = false;
+function clearClipboard() {
+  pasteWithShift = false;
+  if ($('clipboardDialog').open) $('clipboardDialog').close();
+  $('linuxClip').value = $('localClip').value = $('clipInfo').textContent = '';
+  $('clipButton').classList.remove('fresh');
+}
+function clipStatus(code) {
+  if (code === 'reset') { clearClipboard(); return; }
+  const message = ({large:'文本超过 48 KiB，请分段复制。',sent:'已发送到 Linux。',
+    failed:'剪贴板暂不可用，请确认 Linux 桌面已连接后重试。'})[code];
+  if (message) $('clipInfo').textContent = message;
+  if (code !== 'sent') $('clipButton').classList.add('fresh');
+}
+function setupClipboard(pc) {
+  try {
+    const channel = clipChannel = pc.createDataChannel('clipboard',{negotiated:true,id:3});
+    channel.binaryType = 'arraybuffer';
+    channel.onmessage = async ({data})=>{
+      if (peer !== pc || !(data instanceof ArrayBuffer) || !data.byteLength) return;
+      if (data.byteLength > clipLimit) return clipStatus('large');
+      const text = new TextDecoder().decode(data);
+      $('linuxClip').value = text;
+      $('clipButton').classList.add('fresh');
+      $('clipInfo').textContent = '已收到 Linux 文本，点击“复制到本机”即可使用。';
+      if (!$('syncClip').checked || !document.hasFocus() || document.hidden || !navigator.clipboard?.writeText) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        if (peer === pc && $('linuxClip').value === text) $('clipInfo').textContent = '已同步到本机剪贴板。';
+      } catch {} // Keep the manual copy option available without clipboard permission.
+    };
+  } catch { clipChannel = null; }
+}
+function sendClipboard(text,action=0) {
+  if (!text.length) { $('clipInfo').textContent = '请先粘贴或输入文本。'; return; }
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length > clipLimit) return clipStatus('large');
+  if (clipChannel?.readyState !== 'open' || clipChannel.bufferedAmount > clipLimit)
+    return clipStatus('failed');
+  const message = new Uint8Array(bytes.length+1);
+  message[0] = action;
+  message.set(bytes,1);
+  try {
+    clipChannel.send(message);
+    $('clipInfo').textContent = '正在发送…';
+  } catch { clipStatus('failed'); }
+}
+$('clipButton').onclick = () => {
+  resetInput();
+  $('clipButton').classList.remove('fresh');
+  $('readLocal').hidden = !navigator.clipboard?.readText;
+  $('clipboardDialog').showModal();
+};
+$('clipClose').onclick = () => $('clipboardDialog').close();
+$('clipboardDialog').onclose = () => { if (connected && form.hidden) video.focus(); };
+$('sendClip').onclick = () => sendClipboard($('localClip').value);
+$('readLocal').onclick = async () => {
+  const pc = peer;
+  try {
+    const text = await navigator.clipboard.readText();
+    if (peer === pc && $('clipboardDialog').open) $('localClip').value = text;
+  } catch { $('clipInfo').textContent = '浏览器未允许读取，请在文本框中手动粘贴。'; }
+};
+$('copyLocal').onclick = async () => {
+  const field = $('linuxClip');
+  if (!field.value) { $('clipInfo').textContent = '请先在 Linux 桌面复制文本。'; return; }
+  field.focus();
+  field.select();
+  let copied = false;
+  try { copied = document.execCommand('copy'); } catch {}
+  if (!copied && navigator.clipboard?.writeText) {
+    try { await navigator.clipboard.writeText(field.value); copied = true; } catch {}
+  }
+  $('clipInfo').textContent = copied ? '已复制到本机。' : '文本已选中，请按 Ctrl+C 或长按复制。';
+};
+video.onpaste = event => {
+  if (!connected || benchmark || !form.hidden || !$('syncClip').checked) return;
+  event.preventDefault();
+  const text = event.clipboardData?.getData('text/plain');
+  if (text) sendClipboard(text,pasteWithShift ? 2 : 1);
+  pasteWithShift = false;
+};
+function playPCM(bytes, realtime) {
+  if (!soundEnabled || !bytes.byteLength || bytes.byteLength % 4) return;
+  lastPacket = performance.now();
+  if (realtime && lastPacket - lastAck >= 400) {
+    send({type:'audioReceived'});
+    lastAck = lastPacket;
+  }
+  const ctx = audioContext;
+  if (ctx?.state !== 'running') return;
+  const samples = new Int16Array(bytes), frames = samples.length / 2;
+  const buffer = ctx.createBuffer(2, frames, 48000);
+  for (let ch=0; ch<2; ++ch) {
+    const data = buffer.getChannelData(ch);
+    for (let i=0; i<frames; ++i) {
+      const sample = samples[i*2+ch];
+      if (sample > 1 || sample < -1) lastSignal = lastPacket;
+      data[i] = sample/32768;
+    }
+  }
+  if (audioTime > ctx.currentTime + .12) return;
+  if (audioTime < ctx.currentTime + .002) audioTime = ctx.currentTime + .032;
+  const node = ctx.createBufferSource();
+  node.buffer = buffer;
+  node.connect(ctx.destination);
+  node.start(audioTime);
+  audioTime += buffer.duration;
+}
+const hardwareFormats = new Set('@hardware@'.split(','));
+const encoderFormats = new Set('@encoders@'.split(','));
+const codecOrder = ['H264','VP8','VP9','H265','AV1'];
+const formatLabel = name => ({H264:'H.264',H265:'H.265'})[name] || name;
+let selectedFormat = 'auto';
+let capabilities = [];
+try { capabilities = RTCRtpReceiver.getCapabilities('video')?.codecs || []; } catch {}
+const canSelectFormat = !!(capabilities.length && window.RTCRtpTransceiver?.prototype.setCodecPreferences);
+const codecName = mime => (mime || '').replace(/^video\//i,'').toUpperCase();
+function hardwareCandidate(codec) {
+  const name = codecName(codec.mimeType), params = codec.sdpFmtpLine || '';
+  if (name === 'H264') {
+    const profile = params.match(/profile-level-id=([a-f0-9]{2})/i)?.[1].toLowerCase() || '42';
+    return /packetization-mode=1/i.test(params) && hardwareFormats.has('H264-'+profile);
+  }
+  if ((name === 'VP9' || name === 'AV1') && /profile(?:-id)?=[1-9]/i.test(params)) return false;
+  return hardwareFormats.has(name);
+}
+function updateFormatHelp() {
+  const change = connected && $('format').value !== selectedFormat;
+  const switchDesktop = connected && $('desktop').value !== selectedDesktop;
+  $('compare').disabled = switchDesktop;
+  $('apply').textContent = switchDesktop ? '切换桌面并重连' : change ? '切换格式并重连' : connected ? '应用设置' : '连接桌面';
+  $('formatHelp').textContent = !canSelectFormat ? '浏览器仅支持自动协商。'
+    : change ? '切换格式会短暂断开并自动重连，保留当前画质设置。'
+    : $('format').value === 'auto' ? '自动选择双方支持的格式。手动选择可对比不同格式的延迟和清晰度。'
+    : '仅使用所选格式。支持硬编的格式仍可能回退到同格式软编。';
+}
+for (const name of codecOrder) {
+  const matching = capabilities.filter(c=>codecName(c.mimeType) === name);
+  const note = !matching.length ? '浏览器不支持' : !encoderFormats.has(name) ? '发送端不支持'
+    : matching.some(hardwareCandidate) ? '可用硬编' : '可用';
+  const option = new Option(formatLabel(name)+' · '+note,name);
+  option.disabled = !matching.length || !encoderFormats.has(name);
+  $('format').add(option);
+}
+$('format').disabled = !canSelectFormat;
+$('format').onchange = updateFormatHelp;
+updateFormatHelp();
+function formatFailure() {
+  return formatLabel(selectedFormat)+' 未能建立视频流，请改选其他格式或“自动”。';
+}
+async function probeDecoder(codec, options) {
+  const contentType = codec.mimeType + (codec.sdpFmtpLine ? ';'+codec.sdpFmtpLine : '');
+  return navigator.mediaCapabilities.decodingInfo({type:'webrtc',video:{
+    contentType,width:options.width,height:options.height,framerate:options.fps,bitrate:options.mbps*1e6
+  }});
+}
+async function preferHardware(transceiver, options, requested = 'auto') {
+  const manual = requested !== 'auto';
+  if (manual && (!transceiver.setCodecPreferences || !encoderFormats.has(requested)))
+    throw Error(formatFailure());
+  if (!transceiver.setCodecPreferences) return;
+  try {
+    // Keep repair payloads but exclude every other primary codec in a manual offer.
+    const codecs = manual ? capabilities.filter(c=>codecName(c.mimeType) === requested ||
+      ['RTX','RED','ULPFEC','FLEXFEC-03'].includes(codecName(c.mimeType))) : capabilities;
+    if (manual && !codecs.some(c=>codecName(c.mimeType) === requested)) throw Error(formatFailure());
+    if (!codecs.length) return;
+    const scores = new Map();
+    const probes = codecs.map(async codec => {
+      const index = codecOrder.indexOf(codecName(codec.mimeType));
+      if (index < 0) return; // Keep RTX, RED, FEC and unrecognized codecs in the offer.
+      const base = (hardwareCandidate(codec) ? 0 : 100) + index;
+      scores.set(codec,base);
+      if (!navigator.mediaCapabilities?.decodingInfo) return;
+      try {
+        const result = await probeDecoder(codec,options);
+        if (!result.supported) scores.set(codec,base+200);
+        else if (!result.smooth) scores.set(codec,base+10);
+        else if (result.powerEfficient) scores.set(codec,base-20);
+      } catch {} // Some browsers do not implement WebRTC capability queries.
+    });
+    await Promise.race([Promise.all(probes),new Promise(resolve=>setTimeout(resolve,450))]);
+    transceiver.setCodecPreferences([...codecs].sort((a,b)=>(scores.get(a) ?? 1000)-(scores.get(b) ?? 1000)));
+  } catch {
+    if (manual) throw Error(formatFailure());
+    // Automatic mode retains the browser's defaults if sorting fails.
+  }
+}
+
+// Keep predictions separate from the decoder actually reported by this RTP stream.
+let senderCodec, receiverCodec, streamConfig, pendingConfig, decodePrediction;
+function checkDecodeCapability(codec) {
+  if (receiverCodec.kind !== 'unknown' || !codec?.mimeType || !streamConfig ||
+      !navigator.mediaCapabilities?.decodingInfo) {
+    decodePrediction = null;
+    return;
+  }
+  const options = {...streamConfig,width:video.videoWidth,height:video.videoHeight};
+  const key = [codec.mimeType,codec.sdpFmtpLine,options.width,options.height,options.fps,options.mbps].join('|');
+  if (decodePrediction?.key === key) return;
+  const probe = decodePrediction = {key};
+  probeDecoder(codec,options).then(result=>{
+    if (probe !== decodePrediction || !result.supported) return;
+    probe.efficient = result.powerEfficient;
+    renderCodecs();
+  }).catch(()=>{});
+}
+function decoderKind(report) {
+  const name = report.decoderImplementation || '';
+  if (/libvpx|ffmpeg|openh264|dav1d|libaom|libgav1|vpxvideodecoder|software|c2\.android\.|omx\.google\./i.test(name)) return 'software';
+  if (/fallback/i.test(name)) return 'unknown';
+  if (/d3d1[12]videodecoder|vaapivideodecoder|v4l2videodecoder|nvdec|c2\.(qti|exynos|mtk)\.|omx\.(qcom|exynos|mtk)\./i.test(name)) return 'hardware';
+  if (report.powerEfficientDecoder === true) return 'likely';
+  return report.powerEfficientDecoder === false ? 'likelySoftware' : 'unknown';
+}
+const encoderLabel = kind => ({hardware:'硬编',software:'软编',likely:'推测硬编'})[kind] || '编码未知';
+const decoderLabel = kind => ({hardware:'硬解',software:'软解',likely:'推测硬解',likelySoftware:'推测软解'})[kind] || '解码方式未确认';
+function renderCodecs() {
+  const name = codecName(receiverCodec?.mime || senderCodec?.mime);
+  const format = formatLabel(name) || '等待视频格式';
+  const enc = encoderLabel(senderCodec?.kind);
+  const dec = receiverCodec ? decoderLabel(receiverCodec.kind) : '等待解码';
+  const timing = receiverCodec?.ms;
+  $('codecLine').textContent = [format,enc,dec].join(' · ')+
+      (Number.isFinite(timing) && timing >= 0 ? ' · 解码 '+timing.toFixed(1)+' ms' : '');
+  $('encoder').textContent = 'Android 编码器 · '+enc+' · '+(senderCodec?.impl || '未报告名称');
+  $('decoder').textContent = '浏览器解码器 · '+dec+' · '+(receiverCodec?.impl || '未报告名称');
+  const notes = [];
+  if ([senderCodec,receiverCodec].some(c=>c?.kind?.startsWith('likely')))
+    notes.push('推测基于运行时能效报告，无法确认硬件加速。');
+  if (receiverCodec?.kind === 'unknown') {
+    notes.push(receiverCodec.impl ? '无法从该解码器名称判断是否硬解。' : '浏览器未公开实际解码方式。');
+    if (decodePrediction?.efficient !== undefined)
+      notes.push(decodePrediction.efficient ? '能力预测显示此格式可高效解码，实际硬解状态仍未确认。'
+        : '浏览器未预测此格式可高效解码，实际软硬解状态仍未确认。');
+  }
+  $('codecNote').textContent = notes.join(' ');
+}
+function tuneReceiver(receiver) {
+  if (receiver.track.kind !== 'video') return;
+  for (const key of ['jitterBufferTarget','playoutDelayHint']) {
+    try { if (key in receiver) receiver[key] = mode !== 'stable' ? 0 : null; } catch {}
+  }
+}
+async function connect(options, switching) {
+  streamConfig = options;
+  group = sequence = 0;
+  pointer.x = pointer.y = .5;
+  const pc = peer = new RTCPeerConnection({iceServers:[]});
+  timer = setTimeout(() => {
+    if (peer === pc) disconnect(options.udpOnly ? '连接超时，请检查 UDP 直连 或关闭「仅使用 UDP 传输」重试。'
+                                              : '连接超时，请检查两台设备能否建立 WebRTC 直连。');
+  }, 22000);
+  pc.onconnectionstatechange = () => {
+    if (peer === pc && ['disconnected','failed','closed'].includes(pc.connectionState))
+      disconnect('连接已断开，请重新连接。');
+  };
+  const transceiver = pc.addTransceiver('video', {direction:'recvonly'});
+  const manual = selectedFormat !== 'auto';
+  await preferHardware(transceiver, options, selectedFormat);
+  if (peer !== pc) return;
+  pc.ontrack = event => {
+    if (peer !== pc) return;
+    video.srcObject = new MediaStream([event.track]);
+    video.play().catch(()=>state('点击画面开始播放'));
+    tuneReceiver(event.receiver);
+  };
+  const input = control = pc.createDataChannel('control', {negotiated:true,id:0});
+  if (!benchmark || benchmark.restoring) setupClipboard(pc);
+  input.binaryType = 'arraybuffer';
+  try {
+    motion = pc.createDataChannel('motion', {negotiated:true,id:2,ordered:false,maxRetransmits:0});
+    motion.onopen = probeMotion;
+    motion.onclose = () => { if (peer === pc) fastMotion = false; };
+  } catch { motion = null; }
+  const pcm = pc.createDataChannel('pcm', {negotiated:true,id:1,maxRetransmits:0});
+  pcm.binaryType = 'arraybuffer';
+  pcm.onmessage = event => { if (peer === pc) playPCM(event.data,true); };
+  input.onopen = () => {
+    if (peer !== pc) return;
+    probeMotion();
+    clearTimeout(timer);
+    showDesktop(true);
+    state('正在等待 Linux 桌面…');
+    if (manual) timer = setTimeout(() => {
+      if (peer === pc && !video.videoWidth && !offline) disconnect(formatFailure());
+    },12000);
+  };
+  input.onclose = () => { if (peer === pc) disconnect('共享已结束。'); };
+  input.onmessage = ({data}) => {
+    if (peer !== pc) return;
+    if (data instanceof ArrayBuffer) return playPCM(data,false);
+    if (data.startsWith('clip:')) { clipStatus(data.slice(5)); return; }
+    if (data.startsWith('codec:')) {
+      const [mime,kind,impl] = JSON.parse(data.slice(6));
+      senderCodec = {mime,kind,impl};
+      renderCodecs();
+      return;
+    }
+    if (data.startsWith('video:')) {
+      const [target,encode,queue,frames,seconds,ssrc,limit,stale,refined] = data.slice(6).split(':').map(Number);
+      $('hudTx').textContent = '编码 '+ms(encode)+' · 排队 '+ms(queue)+
+          (limit ? ' · 上限 '+(limit/1e6).toFixed(1)+' Mbps' : '');
+      $('hudFrames').textContent = Number.isFinite(stale) ? '采集累计　过期丢弃 '+stale+' · 静态补帧 '+refined : '';
+      txCounters = {frames,seconds,ssrc};
+      $('cadence').textContent = '当前发送目标 '+target+' fps';
+      $('senderStats').textContent = '编码 '+ms(encode)+' · 发送排队 '+ms(queue);
+      return;
+    }
+    if (data === 'motion:ready') { fastMotion = true; return; }
+    if (data === 'audio:idle' || data === 'audio:active') {
+      sourceIdle = data === 'audio:idle';
+      audioStatus();
+      return;
+    }
+    if (data === 'applied') {
+      if (pendingConfig) streamConfig = pendingConfig;
+      pendingConfig = null;
+      probeMotion();
+      offline = false;
+      form.hidden = true;
+      video.focus();
+      drawPointer();
+      state(video.videoWidth ? video.videoWidth+' × '+video.videoHeight : '等待画面…');
+    } else if (data === 'online') {
+      offline = false;
+      state('桌面已连接');
+    } else if (data === 'offline') {
+      offline = true;
+      state('桌面未就绪，请检查容器及 Anland 连接。');
+    } else {
+      form.hidden = false;
+      $('info').textContent = data === 'wait' ? '切换过快，请稍后重试。' : '请检查画质参数。';
+    }
+    syncHud();
+  };
+  await pc.setLocalDescription(await pc.createOffer());
+  if (peer !== pc) return;
+  const request = {method:'POST',
+    headers:{'Content-Type':'application/json','X-Anland-Session':session},
+    body:JSON.stringify({...options,desktop:selectedDesktop,sdp:pc.localDescription.sdp})};
+  let response = await fetch('/connect', request);
+  // The previous peer may still be releasing its Android surface and desktop reservation.
+  for (const delay of [200,400,800,1200]) {
+    if (peer !== pc || !switching || response.status !== 409) break;
+    await new Promise(resolve=>setTimeout(resolve,delay));
+    if (peer !== pc) return;
+    response = await fetch('/connect', request);
+  }
+  if (peer !== pc) return;
+  if (manual && response.status === 400) throw Error(formatFailure());
+  if (response.status === 403) return forgetLogin('登录已失效，请重新输入访问密码。');
+  if (!response.ok) throw Error(({404:'桌面列表已变化，请刷新后重新选择。',409:'桌面正在使用中，请断开其他浏览器或外接显示。'})[response.status] || '无法协商视频连接，请检查参数。');
+  await pc.setRemoteDescription({type:'answer',sdp:await response.text()});
+  if (manual && peer === pc && transceiver.currentDirection !== 'recvonly')
+    throw Error(formatFailure());
+}
+form.onsubmit = async event => {
+  event.preventDefault();
+  if (!session || !$('desktop').value || benchmark || (!connected && peer)) return;
+  $('info').textContent = '';
+  const options = config($('videoMode').value);
+  if (options.width * options.height > 3840*2160) {
+    $('info').textContent = '分辨率总像素数不能超过 3840 × 2160。';
+    return;
+  }
+  if (!window.RTCPeerConnection) {
+    $('info').textContent = '此浏览器无法使用 WebRTC，请使用新版 Chrome、Edge 或 Firefox。';
+    return;
+  }
+  const switching = connected && (selectedFormat !== $('format').value || selectedDesktop !== $('desktop').value
+      || options.udpOnly !== streamConfig.udpOnly);
+  if (selectedDesktop !== $('desktop').value) $('syncClip').checked = false;
+  if (switching) disconnect('');
+  selectedDesktop = $('desktop').value;
+  selectedFormat = $('format').value;
+  mode = $('videoMode').value;
+  pointerMode = $('pointer').value;
+  video.classList.toggle('local',pointerMode !== 'remote');
+  peer?.getReceivers().forEach(tuneReceiver);
+  try {
+    localStorage.setItem('anland.pointer',pointerMode);
+    localStorage.setItem('anland.videoMode',mode);
+    localStorage.setItem('anland.udpOnly',options.udpOnly ? '1' : '0');
+  } catch {}
+  soundEnabled = options.sound;
+  if (soundEnabled) enableSound();
+  else if (audioContext) {
+    audioContext.close().catch(()=>{});
+    audioContext = null;
+    audioTime = 0;
+    lastSignal = lastPacket = lastAck = -Infinity;
+  }
+  audioStatus();
+  if (connected) { send(options); return; }
+  $('apply').disabled = true;
+  $('desktop').disabled = $('format').disabled = $('refresh').disabled = true;
+  state(switching ? '正在重新连接桌面…' : '正在连接…');
+  const pending = connect(options, switching), pc = peer;
+  try { await pending; }
+  catch (err) { if (peer === pc) disconnect(err.message || '连接失败'); }
+};
+video.onresize = () => {
+  if (video.videoWidth) state(video.videoWidth+' × '+video.videoHeight);
+  drawPointer();
+};
+function ms(value) {
+  return Number.isFinite(value) && value >= 0 ? Math.round(value)+' ms' : '—';
+}
+const hud = $('hud'), monitor = $('monitor');
+try { monitor.checked = localStorage.getItem('anland.monitor') === '1'; } catch {}
+function syncHud() {
+  $('performance').setAttribute('aria-pressed',String(monitor.checked));
+  hud.hidden = !monitor.checked || !connected || offline || !form.hidden || document.hidden;
+  if (hud.hidden) { liveFrames?.finish(); liveFrames = null; }
+  else if (!liveFrames) liveFrames = observeFrames(peer);
+}
+function toggleHud(enabled) {
+  monitor.checked = enabled;
+  try { localStorage.setItem('anland.monitor',enabled ? '1' : '0'); } catch {}
+  syncHud();
+  if (connected && form.hidden) video.focus();
+}
+monitor.onchange = () => toggleHud(monitor.checked);
+$('performance').onclick = () => toggleHud(!monitor.checked);
+$('hudClose').onclick = () => toggleHud(false);
+document.addEventListener('visibilitychange',syncHud);
+function placeHud(x,y) {
+  if (hud.hidden) return;
+  hud.style.left = Math.max(0,Math.min(x,$('screen').clientWidth-hud.offsetWidth))+'px';
+  hud.style.top = Math.max(0,Math.min(y,$('screen').clientHeight-hud.offsetHeight))+'px';
+}
+let dragHud;
+hud.onpointerdown = e => {
+  if (!e.isPrimary || e.target === $('hudClose')) return;
+  e.preventDefault();
+  hud.setPointerCapture(e.pointerId);
+  dragHud = {x:e.clientX-hud.offsetLeft,y:e.clientY-hud.offsetTop};
+};
+hud.onpointermove = e => {
+  if (dragHud && hud.hasPointerCapture(e.pointerId)) placeHud(e.clientX-dragHud.x,e.clientY-dragHud.y);
+};
+hud.onlostpointercapture = () => { dragHud = null; };
+const hudObserver = new ResizeObserver(()=>placeHud(hud.offsetLeft,hud.offsetTop));
+hudObserver.observe(hud);
+hudObserver.observe($('screen'));
+// Report decoded frames and received video payload, independently of the configured caps.
+setInterval(async () => {
+  const pc = peer;
+  if (!connected || !video.videoWidth || document.hidden) return;
+  const stats = await pc.getStats().catch(()=>null);
+  if (!stats || peer !== pc) return;
+  stats.forEach(report => {
+    if (peer !== pc || report.type !== 'inbound-rtp' || report.kind !== 'video') return;
+    const prev = previousReport;
+    previousReport = report;
+    const comparable = prev?.id === report.id && prev.codecId === report.codecId &&
+        report.timestamp > prev.timestamp && !offline;
+    const decoded = comparable ? report.framesDecoded - prev.framesDecoded : 0;
+    const decodeMs = decoded > 0 ? 1000*(report.totalDecodeTime-prev.totalDecodeTime)/decoded : -1;
+    if (report.framesDecoded > 0) {
+      receiverCodec = {mime:stats.get(report.codecId)?.mimeType,kind:decoderKind(report),
+                       impl:report.decoderImplementation,ms:decodeMs};
+      checkDecodeCapability(stats.get(report.codecId));
+      if (receiverCodec.mime && selectedFormat !== 'auto' && codecName(receiverCodec.mime) !== selectedFormat) {
+        disconnect('实际收到 '+formatLabel(codecName(receiverCodec.mime))+'，与所选 '+formatLabel(selectedFormat)+' 不符，请重新选择。');
+        return;
+      }
+      renderCodecs();
+    }
+    if (!comparable) return;
+    const seconds = (report.timestamp - prev.timestamp) / 1000;
+    const fps = Math.round((report.framesDecoded - prev.framesDecoded) / seconds);
+    const rate = (report.bytesReceived - prev.bytesReceived) * 8 / seconds / 1e6;
+    const frames = report.jitterBufferEmittedCount - prev.jitterBufferEmittedCount;
+    const buffered = 1000*(report.jitterBufferDelay-prev.jitterBufferDelay)/frames;
+    const transport = stats.get(report.transportId);
+    const pair = stats.get(transport?.selectedCandidatePairId);
+    const protocol = (stats.get(pair?.localCandidateId)?.protocol ||
+        stats.get(pair?.remoteCandidateId)?.protocol || '').toUpperCase();
+    const link = protocol === 'UDP' || protocol === 'TCP' ? protocol : '协议未知';
+    const rtt = pair?.currentRoundTripTime;
+    const dropped = report.framesDropped - prev.framesDropped;
+    if (!hud.hidden) {
+      $('hudRate').textContent = video.videoWidth+' × '+video.videoHeight+'　'+fps+' fps · '+rate.toFixed(2)+' Mbps';
+      $('hudCodec').textContent = link+' · '+$('codecLine').textContent;
+      $('hudRx').textContent = '往返 '+ms(1000*rtt)+' · 缓冲 '+ms(buffered)+' · 接收丢帧 '+(dropped>=0 ? dropped : '—');
+      $('hudDelay').textContent = '采集到显示估算 '+ms(liveFrames?.count ? liveFrames.sum/liveFrames.count : -1);
+      if (liveFrames) liveFrames.sum = liveFrames.count = 0;
+    }
+    $('receiverStats').textContent = link+' · 往返 '+ms(1000*rtt)+' · 缓冲 '+ms(buffered)+' · 解码 '+
+      (Number.isFinite(decodeMs) && decodeMs >= 0 ? decodeMs.toFixed(1)+' ms' : '—')+
+      (dropped >= 0 ? ' · 本次采样丢帧 '+dropped : '');
+    let extra = Number.isFinite(rtt) ? ' · 往返 '+Math.round(rtt*1000)+' ms' : '';
+    if (frames > 0 && Number.isFinite(buffered)) extra += ' · 缓冲 '+Math.round(buffered)+' ms';
+    if (Number.isFinite(fps) && rate >= 0)
+      state(video.videoWidth+' × '+video.videoHeight+' · '+fps+' fps · '+rate.toFixed(1)+' Mbps · '+link+extra);
+  });
+}, 1500);
+$('bye').onclick = () => disconnect('已断开连接。');
+$('settings').onclick = () => {
+  resetInput();
+  form.hidden = !form.hidden;
+  syncHud();
+  drawPointer();
+  if (form.hidden) {
+    $('desktop').value = selectedDesktop;
+    $('pointer').value = pointerMode;
+    $('pointer').onchange();
+    $('videoMode').value = mode;
+    $('udpOnly').checked = streamConfig.udpOnly;
+    $('videoMode').onchange();
+    $('format').value = selectedFormat;
+    updateFormatHelp();
+    video.focus();
+    drawPointer();
+  }
+};
+$('full').onclick = () => $('screen').requestFullscreen().catch(()=>state('浏览器未允许全屏'));
+$('exit').onclick = () => document.exitFullscreen();
+document.onfullscreenchange = () => {
+  $('exit').hidden = !document.fullscreenElement;
+  if (connected) video.focus();
+};
+// Low latency positions use two big-endian uint32 counters and normalized uint16 x,y.
+// A new group on each ordered action fences off late hover or drag packets.
+let pointerMode = 'local', group = 0, sequence = 0, settle, cursorHide;
+const pointer = {x:.5,y:.5}, contacts = new Map(), cursor = $('virtual');
+let gesture, holdTimer, touchPointer = false;
+function probeMotion() {
+  if (!fastMotion && motion?.readyState === 'open' && control?.readyState === 'open') {
+    try { motion.send(new Uint8Array([1])); } catch {}
+  }
+}
+function move() {
+  clearTimeout(settle);
+  const seq = ++sequence;
+  const reliable = () => send({type:'move',group,seq,...pointer});
+  if (!fastMotion || motion?.readyState !== 'open') return reliable();
+  if (motion.bufferedAmount < 96) {
+    const packet = new DataView(new ArrayBuffer(12));
+    packet.setUint32(0,group);
+    packet.setUint32(4,seq);
+    packet.setUint16(8,Math.round(pointer.x*65535));
+    packet.setUint16(10,Math.round(pointer.y*65535));
+    try { motion.send(packet.buffer); }
+    catch { fastMotion = false; return reliable(); }
+  }
+  // Reliable final sample repairs packet loss without retransmitting the entire path.
+  settle = setTimeout(reliable,50);
+}
+function action(event) {
+  clearTimeout(settle);
+  send({...event,group:++group,...pointer});
+}
+function button(code,down) {
+  if (code !== undefined) action({type:'button',code,down});
+}
+function resetInput() {
+  clearTimeout(settle);
+  clearTimeout(cursorHide);
+  contacts.clear();
+  gesture = null;
+  clearTimeout(holdTimer);
+  touchPointer = false;
+  cursor.hidden = true;
+  cursor.classList.remove('pressed','holding');
+  if (control?.readyState === 'open') send({type:'reset',group:++group});
+}
+function imageBounds() {
+  if (!video.videoWidth || !video.videoHeight) return;
+  const rect = video.getBoundingClientRect();
+  const scale = Math.min(rect.width/video.videoWidth,rect.height/video.videoHeight);
+  if (!scale) return;
+  const w = video.videoWidth*scale, h = video.videoHeight*scale;
+  return {w,h,left:(rect.width-w)/2,top:(rect.height-h)/2,rect};
+}
+function drawPointer(b = imageBounds()) {
+  cursor.hidden = !b || !connected || !form.hidden || pointerMode === 'remote'
+      || (!touchPointer && pointerMode !== 'pad');
+  if (!cursor.hidden) {
+    const x = b.left + pointer.x*b.w, y = b.top + pointer.y*b.h;
+    cursor.style.transform = 'translate3d('+x+'px,'+y+'px,0)';
+  }
+}
+new ResizeObserver(()=>drawPointer()).observe(video);
+const clamp = n => Math.max(0,Math.min(n,1));
+function pointAt(e, captured = false) {
+  const b = imageBounds();
+  if (!b || !form.hidden) return false;
+  const x = (e.clientX-b.rect.left-b.left)/b.w;
+  const y = (e.clientY-b.rect.top-b.top)/b.h;
+  if (!captured && (x<0 || x>1 || y<0 || y>1)) return false;
+  pointer.x = clamp(x);
+  pointer.y = clamp(y);
+  touchPointer = e.pointerType === 'touch' || e.pointerType === 'pen';
+  if (touchPointer) {
+    clearTimeout(cursorHide);
+    drawPointer(b);
+  } else cursor.hidden = true;
+  return true;
+}
+function scroll(dx,dy) {
+  [dy,dx].forEach((v,axis)=>{
+    if (v) action({type:'wheel',axis,value:Math.max(-120,Math.min(120,v))});
+  });
+}
+function padDown(e) {
+  clearTimeout(holdTimer);
+  cursor.classList.toggle('holding',!contacts.size);
+  if (!contacts.size) {
+    const pending = gesture = {start:performance.now(),moved:false,two:false,drag:false};
+    holdTimer = setTimeout(() => {
+      if (gesture !== pending || gesture.moved || gesture.two || contacts.size !== 1 ||
+          !connected || !form.hidden || document.hidden || pointerMode !== 'pad') return;
+      gesture.drag = true;
+      button(272,true);
+      cursor.classList.remove('holding');
+      cursor.classList.add('pressed');
+    }, 1000);
+  } else {
+    if (gesture.drag) {
+      button(272,false);
+      gesture.moved = true;
+    }
+    gesture.drag = false;
+    gesture.two = true;
+  }
+  contacts.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  touchPointer = true;
+  cursor.classList.toggle('pressed',gesture.drag);
+  drawPointer();
+}
+function padMove(e) {
+  const prev = contacts.get(e.pointerId), b = imageBounds();
+  if (!prev || !b) return;
+  const dx = e.clientX-prev.x, dy = e.clientY-prev.y;
+  if (!gesture.moved && !gesture.drag && Math.hypot(dx,dy) < 6) return;
+  clearTimeout(holdTimer);
+  cursor.classList.remove('holding');
+  gesture.moved = true;
+  prev.x = e.clientX;
+  prev.y = e.clientY;
+  if (gesture.two) {
+    if (contacts.size === 2) scroll(-dx*.18,-dy*.18);
+    return;
+  }
+  pointer.x = clamp(pointer.x + dx*1.4/b.w);
+  pointer.y = clamp(pointer.y + dy*1.4/b.h);
+  drawPointer(b);
+  move();
+}
+function padUp(e) {
+  if (!contacts.delete(e.pointerId) || contacts.size) return;
+  clearTimeout(holdTimer);
+  if (gesture.drag) button(272,false);
+  else if (!gesture.moved && performance.now()-gesture.start < 350) {
+    const code = gesture.two ? 273 : 272;
+    button(code,true);
+    button(code,false);
+  }
+  cursor.classList.remove('pressed','holding');
+  gesture = null;
+}
+const mouse = [272,274,273,275,276];
+const isPad = e => pointerMode === 'pad' && e.pointerType === 'touch';
+video.onpointermove = e => {
+  if (isPad(e)) return padMove(e);
+  if (e.isPrimary && pointAt(e,video.hasPointerCapture(e.pointerId))) move();
+};
+video.onpointerdown = e => {
+  if (!form.hidden || !video.videoWidth) return;
+  if (!isPad(e) && (!e.isPrimary || !pointAt(e))) return;
+  e.preventDefault();
+  video.focus();
+  if (video.paused) video.play().catch(()=>{});
+  video.setPointerCapture(e.pointerId);
+  if (isPad(e)) return padDown(e);
+  cursor.classList.add('pressed');
+  button(mouse[e.button],true);
+};
+video.onpointerup = e => {
+  if (isPad(e)) return padUp(e);
+  if (!e.isPrimary || !video.hasPointerCapture(e.pointerId)) return;
+  pointAt(e,true);
+  button(mouse[e.button],false);
+  cursor.classList.remove('pressed');
+  if (touchPointer && pointerMode !== 'pad')
+    cursorHide = setTimeout(()=>{ touchPointer=false; drawPointer(); },300);
+};
+video.oncontextmenu = e => e.preventDefault();
+video.onwheel = e => {
+  e.preventDefault();
+  if (!pointAt(e)) return;
+  const scale = e.deltaMode ? 4 : .12;
+  scroll(e.deltaX*scale,e.deltaY*scale);
+};
+const keys = {Escape:1,Minus:12,Equal:13,Backspace:14,Tab:15,BracketLeft:26,BracketRight:27,
+  Enter:28,ControlLeft:29,Semicolon:39,Quote:40,Backquote:41,ShiftLeft:42,Backslash:43,
+  Comma:51,Period:52,Slash:53,ShiftRight:54,NumpadMultiply:55,AltLeft:56,Space:57,
+  CapsLock:58,NumLock:69,ScrollLock:70,NumpadSubtract:74,NumpadAdd:78,Numpad0:82,
+  NumpadDecimal:83,IntlBackslash:86,F11:87,F12:88,NumpadEnter:96,ControlRight:97,
+  NumpadDivide:98,AltRight:100,Home:102,ArrowUp:103,PageUp:104,ArrowLeft:105,
+  ArrowRight:106,End:107,ArrowDown:108,PageDown:109,Insert:110,Delete:111,MetaLeft:125,MetaRight:126};
+for (const [row,start,prefix] of [['1234567890',2,'Digit'],['QWERTYUIOP',16,'Key'],
+  ['ASDFGHJKL',30,'Key'],['ZXCVBNM',44,'Key'],['789',71,'Numpad'],['456',75,'Numpad'],['123',79,'Numpad']])
+  [...row].forEach((letter,i)=>keys[prefix+letter] = start+i);
+for (let i=1;i<=10;i++) keys['F'+i]=58+i;
+video.onkeydown = video.onkeyup = e => {
+  if ($('syncClip').checked && e.code === 'KeyV' && (e.ctrlKey || e.metaKey)) {
+    pasteWithShift = e.type === 'keydown' && e.shiftKey;
+    return; // Let the browser deliver the user's paste event.
+  }
+  const code = keys[e.code];
+  if (!code) return;
+  e.preventDefault();
+  if (!e.repeat) send({type:'key',code,down:e.type==='keydown'});
+};
+video.onblur = video.onpointercancel = window.onblur = resetInput;
+video.onlostpointercapture = e => { if (contacts.has(e.pointerId)) resetInput(); };
+document.addEventListener('visibilitychange',()=>{ if (document.hidden) resetInput(); });
+const warmupMs = 4000, sampleMs = 10000;
+const supportedFormats = () => [...$('format').options].filter(o=>!o.disabled && o.value !== 'auto').map(o=>o.value);
+const pause = ms => new Promise(resolve=>setTimeout(resolve,ms));
+const displayNumber = (value, digits=1) => Number.isFinite(value) ? value.toFixed(digits) : '—';
+
+function stopBenchmark(reason) {
+  if (!benchmark || benchmark.restoring) return;
+  benchmark.stop = reason;
+  disconnect('');
+}
+$('benchStop').onclick = () => stopBenchmark('已停止测试');
+$('benchmark').oncancel = event => {
+  if (benchmark) { event.preventDefault(); stopBenchmark('已停止测试'); }
+};
+document.addEventListener('visibilitychange',()=>{
+  if (document.hidden) stopBenchmark('页面进入后台，测试已停止');
+});
+window.onpagehide = () => {
+  if (benchmark) benchmark.leaving = true;
+  disconnect('');
+};
+$('benchClose').onclick = () => $('benchmark').close();
+$('compare').onclick = () => {
+  if (!form.reportValidity() || !connected || benchmark) return;
+  const names = supportedFormats();
+  $('plan').textContent = names.length ? names.map(formatLabel).join(' / ')+
+    '。每种格式预热 4 秒，采样 10 秒，另需少量连接时间。' : '未找到双方支持的格式。';
+  $('benchStart').disabled = !names.length;
+  $('benchmark').showModal();
+};
+
+function ensureConnected(run, pc) {
+  if (run.stop && !run.restoring) throw Error(run.stop);
+  if (run.leaving || !pc || peer !== pc || offline)
+    throw Error(offline ? '桌面未就绪' : $('info').textContent || '连接已中断');
+}
+async function openStream(run, name, options) {
+  disconnect('');
+  selectedFormat = name;
+  $('format').value = name;
+  if (run.restoring && options.sound) {
+    soundEnabled = true;
+    enableSound();
+  }
+  const pending = connect(options,true), pc = peer;
+  pending.catch(error=>{ if (peer === pc) disconnect(error.message); });
+  const deadline = performance.now()+23000;
+  while (true) {
+    ensureConnected(run,pc);
+    if (connected && (run.restoring || (video.readyState >= 2 && video.videoWidth))) return pc;
+    if (performance.now() > deadline) throw Error('等待画面超时');
+    await pause(120);
+  }
+}
+
+async function snapshot(run,pc,name) {
+  const stats = await pc.getStats();
+  ensureConnected(run,pc);
+  let rx;
+  stats.forEach(s=>{
+    if (s.type === 'inbound-rtp' && s.kind === 'video' && s.framesDecoded > 0) rx = s;
+  });
+  if (!rx) throw Error('未收到视频帧');
+  const actual = codecName(stats.get(rx.codecId)?.mimeType || senderCodec?.mime);
+  if (actual !== name) throw Error(actual ? '实际收到 '+formatLabel(actual) : '无法确认实际格式');
+  return {rx,tx:txCounters,width:rx.frameWidth || video.videoWidth,height:rx.frameHeight || video.videoHeight};
+}
+
+// captureTime is an estimate on the receiver's clock. Never substitute decode time or RTT.
+function observeFrames(pc) {
+  const samples = {sum:0,count:0};
+  let id;
+  const next = (_,meta)=>{
+    if (peer !== pc || samples.done) return;
+    const delay = meta.expectedDisplayTime-meta.captureTime;
+    if (Number.isFinite(delay) && delay >= 0 && meta.captureTime > 0) {
+      samples.sum += delay;
+      samples.count++;
+    }
+    id = video.requestVideoFrameCallback(next);
+  };
+  if (video.requestVideoFrameCallback) id = video.requestVideoFrameCallback(next);
+  samples.finish = () => {
+    samples.done = true;
+    if (id !== undefined) video.cancelVideoFrameCallback?.(id);
+  };
+  return samples;
+}
+
+function summarize(a,b,frames) {
+  const rx = b.rx, prev = a.rx;
+  const elapsed = (rx.timestamp-prev.timestamp)/1000;
+  const decoded = rx.framesDecoded-prev.framesDecoded;
+  if (rx.id !== prev.id || rx.codecId !== prev.codecId || !(decoded > 0) || !(elapsed > 0))
+    throw Error('视频流变化或没有新增解码帧');
+  const bytes = rx.bytesReceived-prev.bytesReceived;
+  const dropped = rx.framesDropped-prev.framesDropped;
+  const decode = rx.totalDecodeTime-prev.totalDecodeTime;
+  const encoded = b.tx?.frames-a.tx?.frames;
+  const encode = b.tx?.seconds-a.tx?.seconds;
+  return {
+    width:b.width,height:b.height,resized:a.width!==b.width || a.height!==b.height,
+    encode:encoded>0 && encode>=0 && b.tx.ssrc===a.tx.ssrc ? 1000*encode/encoded : null,
+    decode:decode>=0 ? 1000*decode/decoded : null,
+    picture:frames.count>=3 ? frames.sum/frames.count : null,
+    count:frames.count, fps:decoded/elapsed, bitrate:bytes>=0 ? 8*bytes/elapsed/1e6 : null,
+    dropped:dropped>=0 ? dropped : null, decoded
+  };
+}
+
+async function testFormat(run,name,index) {
+  const label = (index+1)+' / '+run.names.length+' · '+formatLabel(name)+' · ';
+  $('benchProgress').textContent = label+'正在连接…';
+  const pc = await openStream(run,name,run.options);
+  async function phase(title,duration,offset) {
+    const start = performance.now();
+    for (;;) {
+      ensureConnected(run,pc);
+      const elapsed = performance.now()-start;
+      if (elapsed >= duration) return;
+      $('benchProgress').textContent = label+title+' · 剩余 '+Math.ceil((duration-elapsed)/1000)+' 秒';
+      $('benchBar').value = index+(offset+elapsed)/(warmupMs+sampleMs);
+      await pause(Math.min(200,duration-elapsed));
+    }
+  }
+  await phase('预热',warmupMs,0);
+  const start = await snapshot(run,pc,name);
+  const frames = observeFrames(pc);
+  try {
+    await phase('采样',sampleMs,warmupMs);
+    const end = await snapshot(run,pc,name);
+    return {...summarize(start,end,frames),encoder:encoderLabel(senderCodec?.kind),decoder:decoderLabel(decoderKind(end.rx))};
+  } finally { frames.finish(); }
+}
+
+function showResults(run) {
+  const {options,rows} = run;
+  $('conditions').textContent = (options.testPattern ? '统一动态画面' : 'Linux 实际桌面')+
+    ' · '+options.width+' × '+options.height+' · '+options.fps+' fps · '+options.mbps+
+    ' Mbps · '+run.modeLabel+' · 每种采样 10 秒';
+  const valid = rows.filter(r=>!r.error);
+  const comparable = valid.filter(r=>r.width===options.width && r.height===options.height && !r.resized &&
+    r.dropped !== null && Number.isFinite(r.picture) && r.count>=10 && r.dropped<=r.decoded*.02);
+  const peak = Math.max(...comparable.map(r=>r.fps));
+  const eligible = comparable.filter(r=>r.fps>=peak*.9).sort((a,b)=>a.picture-b.picture);
+  const best = comparable.length>=2 ? eligible[0] : null;
+  $('verdict').textContent = best ? '建议优先试用 '+formatLabel(best.name)+'。在原分辨率、丢帧数不超过解码帧数 2% 的有效结果中，取帧率达到其中最高值 90% 的格式，再选平均画面延迟最低者。'
+    : '可比样本不足，暂不自动推荐。请检查接收分辨率、丢帧和画面时间戳。';
+  if (valid.some(r=>r.picture===null)) $('verdict').textContent += ' 部分格式缺少可用的远端采集时间戳。';
+  const table = $('measurements');
+  table.replaceChildren();
+  for (const r of rows) {
+    const tr = table.insertRow();
+    tr.classList.toggle('best',r===best);
+    tr.insertCell().textContent = formatLabel(r.name);
+    if (r.error) {
+      const cell = tr.insertCell();
+      cell.colSpan = 8;
+      cell.textContent = r.error;
+      continue;
+    }
+    tr.insertCell().textContent = r.width+'×'+r.height+(r.resized?' (变化)':'');
+    for (const [value,detail] of [[r.encode,r.encoder],[r.decode,r.decoder],[r.picture,r.count+' 帧']]) {
+      const cell = tr.insertCell();
+      cell.textContent = displayNumber(value);
+      const label = document.createElement('small');
+      label.textContent = detail;
+      cell.append(label);
+    }
+    tr.insertCell().textContent = displayNumber(r.fps);
+    tr.insertCell().textContent = displayNumber(r.bitrate,2);
+    tr.insertCell().textContent = displayNumber(r.dropped,0);
+    const use = document.createElement('button');
+    use.textContent = '使用';
+    use.onclick = () => {
+      $('benchmark').close();
+      $('format').value = r.name;
+      updateFormatHelp();
+      form.requestSubmit();
+    };
+    tr.insertCell().append(use);
+  }
+  $('report').hidden = !rows.length;
+}
+
+$('benchStart').onclick = async () => {
+  if (benchmark || !connected || !streamConfig) return;
+  const options = config($('videoMode').value);
+  if (options.width*options.height>3840*2160) {
+    $('benchProgress').textContent = '分辨率总像素数不能超过 3840 × 2160。';
+    return;
+  }
+  const original = {options:streamConfig,name:selectedFormat,mode};
+  const run = benchmark = {names:supportedFormats(),rows:[],
+    options:{...options,sound:false,testPattern:$('usePattern').checked},
+    modeLabel:$('videoMode').selectedOptions[0].textContent+(options.udpOnly ? ' · 仅 UDP' : ' · 自动传输')};
+  mode = $('videoMode').value;
+  $('benchmark').classList.add('running');
+  $('benchStart').hidden = $('benchClose').hidden = true;
+  $('benchBar').hidden = $('benchStop').hidden = false;
+  $('benchStop').disabled = false;
+  $('benchBar').max = run.names.length;
+  $('benchBar').value = 0;
+  $('benchStop').focus();
+  try {
+    for (const [i,name] of run.names.entries()) {
+      if (run.stop || run.leaving) break;
+      try {
+        const result = await testFormat(run,name,i);
+        run.rows.push({name,...result});
+      } catch (error) {
+        if (run.stop || run.leaving) break;
+        run.rows.push({name,error:error.message || '测试失败'});
+      }
+    }
+  } finally {
+    run.restoring = true;
+    mode = original.mode;
+    $('udpOnly').checked = original.options.udpOnly;
+    $('benchStop').disabled = true;
+    $('benchProgress').textContent = '正在恢复原桌面…';
+    let message = run.stop || '测试完成';
+    if (!run.leaving && session) {
+      try {
+        await openStream(run,original.name,original.options);
+        message += '，已恢复原连接设置。';
+      } catch (error) {
+        disconnect(error.message);
+        message += '，恢复连接失败，请重新连接。';
+      }
+    }
+    benchmark = null;
+    $('benchmark').classList.remove('running');
+    $('benchStart').hidden = $('benchClose').hidden = false;
+    $('benchBar').hidden = $('benchStop').hidden = true;
+    $('benchStart').textContent = '重新测试';
+    $('benchStart').disabled = !connected;
+    $('benchProgress').textContent = message;
+    showResults(run);
+    $('benchmark').scrollTop = 0;
+    $('benchClose').focus({preventScroll:true});
+  }
+};
+resumeLogin();
+</script>
+</html>

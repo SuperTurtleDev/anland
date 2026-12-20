@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="share_title">Desktop sharing</string>
+    <string name="share_subtitle">Control a Linux desktop in a browser</string>
+    <string name="share_note">Connections from other networks are allowed. HTTP sends passwords and login credentials in clear text. Use a dedicated password and an encrypted VPN for remote access. Signed-in users can select any available desktop. Stopping sharing disconnects all sessions.</string>
+    <string name="share_remember">Remember password (encrypted on this device)</string>
+    <string name="share_remember_failed">Could not save the password securely. Sharing is still available.</string>
+    <string name="share_status">%1$s\n%2$s</string>
+    <string name="share_password">Set an access password for this share</string>
+    <string name="share_invalid_password">Enter a nonblank password of up to 128 characters.</string>
+    <string name="share_refresh_addresses">Refresh network addresses</string>
+    <string name="share_all_ipv4">All IPv4 interfaces (0.0.0.0)</string>
+    <string name="share_ipv6">Also bind an IPv6 address</string>
+    <string name="share_ipv6_loading">Finding IPv6 addresses…</string>
+    <string name="share_ipv6_hint">Choose IPv6 independently, including a public address on another interface. Both addresses use the same port.</string>
+    <string name="share_ipv6_empty">No usable IPv6 address. Refresh or turn off this option.</string>
+    <string name="share_stop">Stop sharing</string>
+    <string name="share_start">Start sharing</string>
+    <string name="share_pending">Updating sharing…</string>
+    <string name="share_waiting">Waiting for browser</string>
+    <string name="share_paired">Browser connected</string>
+    <string name="share_port">HTTP port (1024–65535)</string>
+    <string name="share_match">Match the browser device screen</string>
+    <string name="share_width">Width (px)</string>
+    <string name="share_height">Height (px)</string>
+    <string name="share_mbps">Video bitrate limit (1–100 Mbps)</string>
+    <string name="share_fps">Frame rate limit (5–120 fps)</string>
+    <string name="share_sound">Stream Linux desktop sound</string>
+    <string name="share_failed">Cannot start sharing. Check the selected address and port.</string>
+    <string name="share_invalid">Check the port, frame rate and bitrate. Each dimension must be 320–4096 px, up to 3840 × 2160 pixels in total.</string>
+    <string name="share_no_network">Cannot read interface addresses. Check the network and refresh.</string>
+    <string name="share_choose">Choose an IPv4 address or all interfaces, including newly connected networks.</string>
+    <string name="share_local">Browser connected · Manage sharing</string>
+    <string name="share_busy">Stop desktop sharing before projecting this desktop.</string>
+</resources>

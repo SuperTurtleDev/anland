@@ -19,6 +19,7 @@ Some options apply only after the desktop reconnects. Returning from Settings to
 - [⌨️ Keyboard & Keys](#keyboard)
 - [🖱️ Touchpad & Mouse](#touchpad-mouse)
 - [🔌 Connection](#connection)
+- [Desktop sharing](#desktop-sharing)
 - [🖥️ Display Resolution](#resolution)
 - [10-bit HDR](#hdr-output)
 - [🎮 Immersive Mode](#immersive)
@@ -338,6 +339,87 @@ The speaker and microphone have separate target-buffer settings:
 Presets are **Auto (engine default)** and approximately 1, 3, 5, 10, or 20 milliseconds.
 
 Smaller buffers usually reduce latency but can crackle or drop audio when the device is busy. Larger buffers are more stable. These are buffer targets, not guaranteed end-to-end latency.
+
+<a id="desktop-sharing"></a>
+## Desktop sharing
+
+1. Check that the controller can reach the Android device and start the Linux desktop. For DroidSpaces, enable Anland in the container and allow root access for container discovery.
+2. Open **Settings → Desktop sharing**. Choose a reachable LAN IPv4 address and port (default 8080). Enter a dedicated password and tap **Start sharing**. Optionally select **Remember password** to encrypt it with a key held in Android Keystore and fill it in next time.
+3. Open the displayed address, for example `http://192.168.1.20:8080/`, in a WebRTC browser. Enter the password and select **登录并选择桌面**. After five consecutive failed attempts, wait 30 seconds. Signed-in users can select any available desktop, including running DroidSpaces containers and the configured standalone desktop. Click **刷新桌面列表** to refresh, then **连接桌面** to connect. Switch desktops in **画质与声音**.
+4. Use the mouse, wheel, physical keyboard or touch gestures for clicks and drags. Some system shortcuts remain local. Click **全屏** for fullscreen and use the upper-right button to exit.
+5. **断开** disconnects and restores the local window while keeping this page signed in. **退出登录并忘记密码** signs out and revokes this browser's saved login. Select **Stop sharing** in Android settings or the notification to close the listener and end current sessions.
+
+On a private device, select **记住密码** when signing in. A browser cookie allows automatic login at the same address for up to 30 days. Select Remember password in both the app and browser to retain this ability across sharing restarts. With only the browser option enabled, it lasts until sharing stops. To revoke all remembered browsers, uncheck the app option or change the password and restart sharing.
+
+Choose **All IPv4 interfaces (0.0.0.0)** to listen on each IPv4 address. The app checks for interface changes about every three seconds. Use an actual URL from the status display. Choose a specific address to limit sharing to one network.
+
+IPv6 is off by default. Enable **Also bind an IPv6 address** to select a global or unique local IPv6 address independently, even on another interface. Keep brackets around the address, for example `http://[2001:db8::20]:8080/`. Each address uses the same port and password. Browsers remember logins separately. Both protocols allow connections across subnets. Restart sharing if a selected fixed address expires.
+
+One browser can control the selected desktop at a time. Its local Android window pauses during the session. Stop external projection or extension of the same desktop before connecting.
+
+### Quality and sound
+
+By default, the Linux output matches the controller screen including its device pixel ratio. Dimensions are even, with 320–4096 pixels per side and a maximum total of 3840 × 2160 pixels. Larger screens scale down proportionally. Use **画质与声音** in the browser to change settings. A resolution change briefly reconnects the Linux output.
+
+Video defaults to a 12 Mbps ceiling at up to 60 fps. WebRTC uses direct UDP, prefers H.264 and can encode GPU textures on supported hardware. Actual throughput depends on the compositor, encoder and network.
+
+**仅使用 UDP 传输** (UDP only) is enabled by default. Turn it off to allow WebRTC to select UDP or TCP where available. Applying a change reconnects the desktop and saves the preference in this browser. The toolbar and performance overlay show the selected video transport when the browser reports it.
+
+In the browser, open **画质与声音 → 传输模式** to change modes during a session. The browser remembers your choice when you apply it.
+
+- **清晰低延迟** (default) prioritizes resolution and requests minimal playback buffering. The sender checks encoding and packet queue times once a second. Two consecutive high readings reduce the target frame rate. For moderate queuing alone, a bitrate cut gets one extra sample to take effect before the frame rate drops. The frame rate recovers gradually when the load drops. At 60 fps this adjustment stops at 30 fps.
+- **流畅低延迟** prioritizes frame rate and allows WebRTC to reduce resolution under load.
+- **清晰稳定** prioritizes resolution and lets the browser manage playback buffering. Try it on unstable networks. Browsers that previously disabled **低延迟优先** start in this mode.
+
+The toolbar shows received dimensions, decoded frame rate and video bitrate. Open **画质与声音** for the current sender target and recent timings. **编码** and **解码** average encoding and decoding time per frame. **发送排队** averages send queue time per packet. **往返** shows network round-trip time and **缓冲** shows average browser jitter-buffer time per frame. Missing readings appear as “—”. Adding these numbers does not give end-to-end input latency.
+
+**Hardware acceleration** is preferred automatically. At connection time the browser prioritizes formats with Android hardware encoders. When WebRTC decoding capability queries are available, it also favors smooth, power-efficient decoding at the selected dimensions, frame rate and bitrate. The browser and OS select the actual decoder. Reconnect to renegotiate after a major resolution change.
+
+**视频编码格式** defaults to automatic selection. Choose H.264, H.265, VP8, VP9 or AV1 before connecting or open **画质与声音** and select **切换格式并重连**. Switching briefly interrupts video and sound, reusing the session, desktop and quality settings on the current page. Reloading restores automatic selection. Formats unsupported by either end are disabled. Manual mode negotiates only the chosen format. If it fails, choose another format or switch back to automatic. The encoder can still fall back to software within the same format.
+
+The toolbar shows the actual video format, processing paths and recent average decoding time. Open **画质与声音** to see reported implementation names and dropped frames in the latest interval. **推测** indicates an estimate based on runtime power efficiency. If the browser hides decoder details, the page tries to query decoding capabilities for the current format and dimensions. A capability prediction cannot confirm the active decoder, so the toolbar can still show **解码方式未确认**.
+
+After connecting, open **画质与声音 → 自动测试与编码对比 → 开始测试**. Each mutually supported format uses the same requested size, frame rate, bitrate cap and transmission mode. Allow four seconds of warm-up and ten seconds of measurement per format, plus connection time. Audio and remote input pause during testing. Keep the page visible. Stopping manually or hiding the page ends the test. The browser then attempts to restore the original connection. Select **使用** to apply a result.
+
+The default scene draws repeating text and window motion directly onto the Android video capture surface, bypassing Linux rendering. Clear **使用统一动态测试画面** to stream the actual desktop. Loop the same video in Linux for comparable motion. Static content can lower the measured frame rate and bitrate.
+
+Encode and decode times are averages per frame. Picture delay estimates remote capture to expected browser display, excluding mouse input transit. The table shows valid timestamp counts and uses “—” for missing measurements. It reports decoded frames per second, received video bitrate and frames dropped by the receiver during sampling. Packet loss is a separate metric.
+
+Recommendations require at least two formats with the requested dimensions at both sample boundaries, at least ten valid picture timestamps and dropped frames at or below 2% of decoded frames. Among those within 10% of the highest frame rate, the browser highlights the lowest average picture delay. Check text and motion detail visually.
+
+For small text, start at the controller's native resolution. If encoding consistently exceeds about 17 ms at 60 fps, try 45 or 30 fps. If the send queue stays high, improve the wireless connection or lower the bitrate cap slightly. For 1920 × 1080, try 60 fps and 12 Mbps as a starting point.
+
+### Mouse and touch
+
+In **画质与声音 → 鼠标与触控**, choose a mode and click **应用设置**. The browser saves the preference for this site.
+
+- **本地即时指针** (default) shows a local crosshair immediately and supports direct touch.
+- **虚拟触控板** moves a local pointer when you slide one finger. Tap to click. Hold one finger still for one second until the pointer lights up, slide to drag and lift to release. Tap with two fingers to right-click or slide them to scroll.
+- **仅显示 Linux 光标** hides the local pointer. Use this when the compositor includes its own cursor in the video and you prefer to see just that cursor.
+
+The local pointer moves without waiting for a video frame. The results of clicks and drags still travel through the Linux desktop and the video stream.
+
+### Live performance
+
+Click **性能监控** in the toolbar or enable **实时性能悬浮窗** under **画质与声音**. Drag the overlay to move it, including in fullscreen. The browser remembers the switch for this site. Receiver drops cover the last sample interval. Capture skips and refresh submissions accumulate until the capture surface is replaced. The capture-to-display estimate requires browser timestamps and excludes input travel.
+
+Both low-latency modes skip frames older than two frame periods or 35 ms, whichever is longer, with periodic delivery under sustained overload. After updates stop, the sender resubmits the final texture after about 350 ms and one second to refine still details. WebRTC may suppress duplicate frames.
+
+During live desktop sessions, two consecutive send queue readings of at least 25 ms lower the active bitrate limit by a quarter. Three quiet readings or readings below 12 ms allow gradual recovery up to the configured cap. The synthetic benchmark bypasses this extra bitrate adjustment.
+
+### Browser clipboard
+
+Open **剪贴板** in the toolbar. Text copied in Linux arrives in the connected page. Select **复制到本机** to copy it locally. To send text, paste into the lower box, select **发送到 Linux**, then paste in the Linux app. Each transfer supports up to 48 KiB of UTF-8 text. Disconnecting or changing desktops clears both boxes.
+
+Enable **同步复制与粘贴快捷键** to paste local text with Ctrl+V or Ctrl+Shift+V while the remote desktop has focus. Where permitted, Linux copies also update the local clipboard. Use the manual controls when HTTP clipboard restrictions apply. The Linux backend must support Anland text clipboard events. This feature leaves the Android system clipboard alone.
+
+### Sound
+
+Linux desktop audio is on by default and requires Anland audio output in Linux. Stereo 48 kHz PCM adds about 1.54 Mbps plus transport overhead outside the video limit. Turn off sound to save bandwidth. The sharing pipeline does not capture the Android microphone, camera or clipboard.
+
+While playing audio in Linux, check the browser toolbar. Click **点击恢复声音** or tap the desktop if browser playback is suspended. **Linux 无音频输入** means the host has no desktop audio samples. **收到静音** indicates that packets contain silence. Check the Linux application volume and its output device (Anland remote speaker). If **声音播放中** appears, check the browser tab mute setting and the controller's audio output.
+
+**Remote access.** HTTP carries the page, password and session credentials in clear text. Use a dedicated password and an encrypted VPN to avoid exposing HTTP directly. WebRTC encrypts video, audio, input and clipboard text. Even if the page opens, media requires direct connectivity. Firewalls, carrier restrictions or NAT can prevent this. There is no bundled TURN relay.
 
 <a id="resolution"></a>
 ## 🖥️ Display Resolution

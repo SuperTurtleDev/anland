@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="share_title">桌面共享</string>
+    <string name="share_subtitle">通过浏览器远程操作 Linux 桌面</string>
+    <string name="share_note">允许跨网访问。HTTP 会明文传输密码和登录凭据，公网使用建议先连接加密 VPN。请使用专用密码。登录后可选择所有可用桌面。停止共享会断开所有连接。</string>
+    <string name="share_remember">记住密码（本机加密保存）</string>
+    <string name="share_remember_failed">本机未能加密保存密码，本次共享仍可使用。</string>
+    <string name="share_status">%1$s\n%2$s</string>
+    <string name="share_password">为本次共享设置访问密码</string>
+    <string name="share_invalid_password">请输入非空访问密码，最长 128 个字符。</string>
+    <string name="share_refresh_addresses">刷新网络地址</string>
+    <string name="share_all_ipv4">所有 IPv4 网卡（0.0.0.0）</string>
+    <string name="share_ipv6">同时绑定 IPv6 地址</string>
+    <string name="share_ipv6_loading">正在查找 IPv6 地址…</string>
+    <string name="share_ipv6_hint">可独立选择其他网卡的 IPv6 地址，包括公网地址。与 IPv4 共用端口。</string>
+    <string name="share_ipv6_empty">未找到可用的 IPv6 地址，请刷新或关闭此选项。</string>
+    <string name="share_stop">停止共享</string>
+    <string name="share_start">开启共享</string>
+    <string name="share_pending">正在切换共享状态…</string>
+    <string name="share_waiting">等待浏览器连接</string>
+    <string name="share_paired">浏览器已连接</string>
+    <string name="share_port">HTTP 端口（1024–65535）</string>
+    <string name="share_match">使用控制端屏幕分辨率</string>
+    <string name="share_width">宽度（像素）</string>
+    <string name="share_height">高度（像素）</string>
+    <string name="share_mbps">视频码率上限（1–100 Mbps）</string>
+    <string name="share_fps">帧率上限（5–120 fps）</string>
+    <string name="share_sound">传输 Linux 桌面声音</string>
+    <string name="share_failed">无法启动共享，请检查所选网络地址和端口是否可用。</string>
+    <string name="share_invalid">请检查端口、帧率和码率。宽高范围为 320–4096 像素，总像素数不超过 3840 × 2160。</string>
+    <string name="share_no_network">无法读取网卡地址，请检查网络后刷新。</string>
+    <string name="share_choose">选择 IPv4 地址或所有网卡。所有网卡包括新接入的网络。</string>
+    <string name="share_local">浏览器已连接 · 管理桌面共享</string>
+    <string name="share_busy">请先停止此桌面的浏览器共享。</string>
+</resources>

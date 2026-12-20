@@ -2,6 +2,8 @@
 #define NATIVE_AUDIO_H
 
 #include "display_consumer.h"
+#include <stdbool.h>
+#include <stddef.h>
 
 /*
  * Consumer-side audio bridge over the display library's audio socket.
@@ -28,7 +30,9 @@
 typedef struct audio_bridge audio_bridge;
 
 /* Allocate a bridge (no streams open yet) / tear one down (implies audio_stop). */
-audio_bridge *audio_create(void);
+audio_bridge *audio_create(bool remote);
+/* Remote consumers drain 48 kHz stereo S16 PCM instead of opening the device. */
+size_t audio_read_remote(audio_bridge *b, void *dst, size_t capacity);
 void audio_destroy(audio_bridge *b);
 
 void audio_start(audio_bridge *b);

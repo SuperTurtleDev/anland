@@ -24,7 +24,15 @@ public final class Native {
     }
 
     Native(boolean primary) {
-        handle = nativeCreate(primary);
+        this(primary, false);
+    }
+
+    Native(boolean primary, boolean remote) {
+        handle = nativeCreate(primary, remote);
+    }
+
+    synchronized int readDesktopAudio(java.nio.ByteBuffer pcm) {
+        return nativeReadDesktopAudio(handle, pcm);
     }
 
     /** Release the native instance. Idempotent; the object is unusable afterwards. */
@@ -119,7 +127,8 @@ public final class Native {
 
     // ---- native handle lifecycle + handle-taking entry points ----
 
-    private static native long nativeCreate(boolean primary);
+    private static native long nativeCreate(boolean primary, boolean remote);
+    private static native int nativeReadDesktopAudio(long handle, java.nio.ByteBuffer pcm);
     private static native void nativeDestroy(long handle);
     private static native void nativeSetFocused(long handle, boolean focused);
 

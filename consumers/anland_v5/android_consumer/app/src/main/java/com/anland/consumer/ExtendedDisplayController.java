@@ -90,6 +90,10 @@ final class ExtendedDisplayController implements DisplayManager.DisplayListener 
     }
 
     boolean start(Context visibleContext, int displayId, int preferredRate) {
+        if (ShareService.reserved(owner.resolveSocketPath())) {
+            Toast.makeText(visibleContext, R.string.share_busy, Toast.LENGTH_SHORT).show();
+            return false;
+        }
         if (current != null)
             return current == this && target.getDisplayId() == displayId;
         for (Display display : ProjectionController.choices(owner, owner.getDisplay())) {

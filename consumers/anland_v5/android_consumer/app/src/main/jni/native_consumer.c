@@ -73,6 +73,7 @@ static void on_fallback(void *userdata);
 static void on_exit_fallback(void *userdata);
 struct consumer_state {
     bool is_primary;
+    bool remote;
     struct consumer_state *direct_parent; /* UI joins this child before destroying the parent */
     jlong direct_epoch;
     uint32_t direct_id, direct_serial;
@@ -1291,7 +1292,7 @@ static int do_connect(struct consumer_state *s)
      * per-instance state (outlives the ctx) and carries userdata=s so the camera
      * layer knows which instance's client to serve. The producer drives it via
      * RESOURCES_REQUEST (handled on the event thread). */
-    if (camera_service_is_ready()) {
+    if (!s->remote && camera_service_is_ready()) {
         s->camera_svc.type = SERVICE_TYPE_CAMERA;
         s->camera_svc.allocate_resource = camera_allocate_resource;
         s->camera_svc.free_resource = camera_free_resource;
@@ -1595,7 +1596,7 @@ static void copy_jstring(JNIEnv *env, jstring js, char *dst, size_t dstsz)
 #define STATE(h) ((struct consumer_state *)(uintptr_t)(h))
 
 JNIEXPORT jlong JNICALL
-Java_com_anland_consumer_Native_nativeCreate(JNIEnv *env, jclass clazz, jboolean primary)
+Java_com_anland_consumer_Native_nativeCreate(JNIEnv *env, jclass clazz, jboolean primary, jboolean remote)
 {
     (void)env; (void)clazz;
     struct consumer_state *s = calloc(1, sizeof(*s));
@@ -1621,8 +1622,9 @@ Java_com_anland_consumer_Native_nativeCreate(JNIEnv *env, jclass clazz, jboolean
     strncpy(s->cfg_socket_path, "/data/local/tmp/display_daemon.sock",
             sizeof(s->cfg_socket_path) - 1);
     s->is_primary = (primary == JNI_TRUE);
+    s->remote = (remote == JNI_TRUE);
     if (s->is_primary)
-        s->audio = audio_create();
+        s->audio = audio_create(s->remote);
     LOGI("instance %p created", (void *)s);
     return (jlong)(uintptr_t)s;
 }
@@ -1645,6 +1647,19 @@ Java_com_anland_consumer_Native_nativeDestroy(JNIEnv *env, jclass clazz, jlong h
     pthread_mutex_destroy(&s->window_lock);
     LOGI("instance %p destroyed", (void *)s);
     free(s);
+}
+
+JNIEXPORT jint JNICALL
+Java_com_anland_consumer_Native_nativeReadDesktopAudio(
+    JNIEnv *env, jclass clazz, jlong handle, jobject pcm)
+{
+    struct consumer_state *s = STATE(handle);
+    if (!s || !s->remote || !pcm)
+        return 0;
+    jlong capacity = (*env)->GetDirectBufferCapacity(env, pcm);
+    void *dst = (*env)->GetDirectBufferAddress(env, pcm);
+    return dst && capacity > 0 && capacity <= 65536
+            ? (jint)audio_read_remote(s->audio, dst, (size_t)capacity) : 0;
 }
 
 /* Mark this instance focused (real camera frames go to the focused instance; others

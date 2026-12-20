@@ -44,6 +44,7 @@
 #define PLAY_IDLE_STOP_MS  1500
 
 struct audio_bridge {
+    bool remote;
     atomic_bool running;
     atomic_bool mic_enabled;
 
@@ -439,6 +440,8 @@ static bool open_play_stream(struct audio_bridge *b, bool reset_ring)
 
 static bool ensure_play_stream_started(struct audio_bridge *b)
 {
+    if (b->remote)
+        return true;
     if (!b->play || b->play_error)
         return open_play_stream(b, false);
 
@@ -731,11 +734,12 @@ static void *cap_thread_func(void *arg)
 
 /* ---- public API ---- */
 
-audio_bridge *audio_create(void)
+audio_bridge *audio_create(bool remote)
 {
     audio_bridge *b = calloc(1, sizeof(struct audio_bridge));
     if (!b)
         return NULL;
+    b->remote = remote;
     atomic_init(&b->running, false);
     atomic_init(&b->mic_enabled, false);
     atomic_init(&b->socket_generation, 0);
@@ -761,6 +765,16 @@ void audio_destroy(audio_bridge *b)
     free(b);
 }
 
+size_t audio_read_remote(audio_bridge *b, void *dst, size_t capacity)
+{
+    if (!b || !b->remote)
+        return 0;
+    pthread_mutex_lock(&b->play_lock);
+    size_t bytes = play_ring_read_locked(b, dst, capacity);
+    pthread_mutex_unlock(&b->play_lock);
+    return bytes;
+}
+
 void audio_start(audio_bridge *b)
 {
     if (!b || b->running)
@@ -772,13 +786,19 @@ void audio_start(audio_bridge *b)
     b->play_channels = WANT_PLAY_CHANNELS;
     b->resend_formats = true;
     b->play_error = false;
-    open_play_stream(b, true);
+    if (b->remote) {
+        /* 60 ms hard limit. A stalled browser cannot block the producer. */
+        if (!play_ring_resize_locked(b, 48 * 4 * 60, true))
+            return;
+    } else {
+        open_play_stream(b, true);
+    }
 
     LOGI("device playback format: %d Hz x%d", b->play_rate, b->play_channels);
 
     b->running = true;
     b->play_joinable = pthread_create(&b->play_thread, NULL, play_thread_func, b) == 0;
-    b->cap_joinable = pthread_create(&b->cap_thread, NULL, cap_thread_func, b) == 0;
+    b->cap_joinable = !b->remote && pthread_create(&b->cap_thread, NULL, cap_thread_func, b) == 0;
     LOGI("audio bridge started (play=%p)", (void *)b->play);
 }
 
