@@ -21,7 +21,25 @@ fi
 RT=$(sed -n 's/.*"runtime_dir": *"\([^"]*\)".*/\1/p' "$MODDIR/config.json" 2>/dev/null | head -1)
 case "$RT" in /*) ;; *) RT=/data/local/tmp/awl ;; esac
 
+inherit_runtime_env() {
+  # app_process (AwlScreenHost screen witness helper) needs the Android ART
+  # environment. When the daemon is started from a minimal/container shell,
+  # BOOTCLASSPATH and ANDROID_* roots are absent; borrow them from zygote.
+  for z in $(pidof zygote64 2>/dev/null) $(pidof zygote 2>/dev/null); do
+    src="/proc/$z/environ"
+    [ -r "$src" ] || continue
+    for k in ANDROID_ART_ROOT ANDROID_I18N_ROOT ANDROID_TZDATA_ROOT ANDROID_ASSETS ANDROID_STORAGE BOOTCLASSPATH DEX2OATBOOTCLASSPATH; do
+      eval "cur=\${$k}"
+      [ -n "$cur" ] && continue
+      val=$(tr '\0' '\n' < "$src" 2>/dev/null | sed -n "s/^$k=//p" | head -n 1)
+      [ -n "$val" ] && export "$k=$val"
+    done
+    [ -n "$BOOTCLASSPATH" ] && break
+  done
+}
+
 start_daemon() {
+  inherit_runtime_env
   chmod 755 "$MODDIR/waylandbridge" 2>/dev/null
   # custom SELinux domain: relabel → exec transitions into awl_daemon
   # (module sepolicy.rule is applied by ksud before service stage)
