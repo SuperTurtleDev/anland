@@ -71,7 +71,8 @@ final class AwlAnw {
                         return null;
                     int colors = 1; // sRGB
                     if (display.isWideColorGamut()) colors |= 2;
-                    for (int type : display.getHdrCapabilities().getSupportedHdrTypes()) {
+                    android.view.Display.HdrCapabilities hdr = display.getHdrCapabilities();
+                    if (hdr != null) for (int type : hdr.getSupportedHdrTypes()) {
                         if (type == android.view.Display.HdrCapabilities.HDR_TYPE_HDR10) colors |= 4;
                         if (type == android.view.Display.HdrCapabilities.HDR_TYPE_HLG) colors |= 8;
                     }
