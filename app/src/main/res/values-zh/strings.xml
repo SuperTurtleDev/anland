@@ -17,6 +17,8 @@
     <string name="dialog_ok">确定</string>
 
     <!-- WlSettingsActivity -->
+    <string name="android_ime">使用 Android 输入法</string>
+    <string name="android_ime_tip">关闭后新的输入框不会弹出 Android 软键盘（已打开的键盘需失焦后消失）；硬件键盘不受影响。下次请求输入时生效。</string>
     <string name="ime_mode_tip">软键盘弹出时 wayland 窗口的显示:</string>
     <string name="ime_mode_inset">让位（surface 缩到键盘上方, 客户端 reflow）</string>
     <string name="ime_mode_overlay">覆盖（键盘悬浮在窗口上层, surface 不变）</string>
