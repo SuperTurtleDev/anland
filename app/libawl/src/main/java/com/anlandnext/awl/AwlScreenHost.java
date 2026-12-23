@@ -102,6 +102,19 @@ public final class AwlScreenHost {
         if(!registered)throw new IllegalStateException("no DisplayManager listener API");
         publish();Looper.loop();
     }
+    /** Virtual displays default to IME fallback on the main display; keep the
+     *  IME window on the same display as the Anland Activity. */
+    private static void setDisplayImePolicy(int displayId) {
+        try {
+            Class<?> wmg=Class.forName("android.view.WindowManagerGlobal");
+            Object iwm=wmg.getMethod("getWindowManagerService").invoke(null);
+            Class<?> iwmClass=Class.forName("android.view.IWindowManager");
+            iwmClass.getMethod("setDisplayImePolicy",int.class,int.class).invoke(iwm,displayId,0);
+            Log.i(TAG,"display "+displayId+" IME policy: local");
+        } catch(Exception e) {
+            Log.w(TAG,"setDisplayImePolicy failed for display "+displayId,e);
+        }
+    }
     /** Root launcher equivalent to am start, with ActivityOptions bounds. */
     private static int start(Intent intent,ActivityOptions options) throws Exception {
         Class<?> atm=Class.forName("android.app.ActivityTaskManager");
@@ -125,6 +138,7 @@ public final class AwlScreenHost {
             Display target=display(screen<0?0:screen);
             if(target==null)throw new IllegalStateException("display removed");
             if(screen>=0)options.setLaunchDisplayId(screen);
+            if(screen>=0)setDisplayImePolicy(screen);
             if(w>0&&h>0){
                 Point size=new Point();target.getRealSize(size);w=Math.min(w,size.x);h=Math.min(h,size.y);
                 options.setLaunchBounds(new Rect((size.x-w)/2,(size.y-h)/2,(size.x+w)/2,(size.y+h)/2));
