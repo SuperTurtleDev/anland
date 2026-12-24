@@ -188,6 +188,7 @@ private:
     void onReconnectTimer();
     void enterFallback();
 
+    void cancelClipboardRead();
     void onClipboardChanged();
     void sendClipboardToConsumer(const QByteArray &text);
     void sendClipboardToKWin(const QByteArray &text);
@@ -240,6 +241,7 @@ private:
     QTimer *m_reconnectTimer = nullptr;
 
     bool m_inFallback = false;
+    QPointer<QSocketNotifier> m_clipboardRead;
     QByteArray m_clipboardText;
     std::unique_ptr<AbstractDataSource> m_clipboardSource;
 
