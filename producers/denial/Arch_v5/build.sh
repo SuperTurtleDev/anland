@@ -649,7 +649,7 @@ engine_inputs_ready() {
         [[ -x $directory/$file ]] || return 1
     done
     for file in libflutter_engine.so icudtl.dat args.gn gen/dart-pkg/sky_engine/pubspec.yaml \
-                flutter_patched_sdk/platform_strong.dill gen/const_finder.dart.snapshot; do
+                flutter_patched_sdk/platform_strong.dill; do
         [[ -s $directory/$file ]] || return 1
     done
 }
@@ -754,7 +754,7 @@ build_flutter_engine() {
         VPYTHON_VIRTUALENV_ROOT="$WORKDIR/engine/vpython" "$native_ninja" -C "$ENGINE" -j "$JOBS" \
         libflutter_engine.so dart_sdk flutter/sky/packages/sky_engine:sky_engine \
         flutter_patched_sdk/platform_strong.dill gen_snapshot \
-        flutter/tools/const_finder:const_finder flutter/tools/font_subset:font_subset flutter/impeller/compiler:impellerc
+        flutter/tools/font_subset:font_subset flutter/impeller/compiler:impellerc
     engine_inputs_ready "$ENGINE" || die 'incomplete newly built engine/SDK'
     verify_engine_symbols
     check_elf "$ENGINE/libflutter_engine.so"
@@ -766,7 +766,7 @@ build_flutter_engine() {
     DENIAL_ENGINE_POLICY='Impeller + Ganesh GLES/Vulkan, no-LTO, no-GTK'
     # New policy uses a content-derived package identity.
     in_dir "$ENGINE" sha256sum libflutter_engine.so icudtl.dat args.gn dart-sdk/bin/dart gen_snapshot font-subset impellerc \
-        gen/dart-pkg/sky_engine/pubspec.yaml flutter_patched_sdk/platform_strong.dill gen/const_finder.dart.snapshot \
+        gen/dart-pkg/sky_engine/pubspec.yaml flutter_patched_sdk/platform_strong.dill \
         > "$ENGINE/.anland-engine.SHA256SUMS" || die 'cannot record engine/tool checksums'
     run jq -n --arg identity "$identity" --arg policy "$ENGINE_POLICY" --arg version "$ENGINE_VERSION" \
         --arg engine "$ENGINE_SHA256" --arg icu "$ENGINE_ICU_SHA256" --arg flutter "$FLUTTER_REV" \
@@ -957,7 +957,7 @@ prepare_flutter() {
     for file in dart-sdk/bin/dart gen_snapshot font-subset impellerc; do
         [[ -x $ENGINE/$file ]] || die "prepared engine tool missing: $ENGINE/$file"
     done
-    for file in icudtl.dat gen/dart-pkg/sky_engine/pubspec.yaml flutter_patched_sdk/platform_strong.dill gen/const_finder.dart.snapshot; do
+    for file in icudtl.dat gen/dart-pkg/sky_engine/pubspec.yaml flutter_patched_sdk/platform_strong.dill; do
         [[ -f $ENGINE/$file ]] || die "prepared engine input missing: $ENGINE/$file"
     done
     run mkdir -p "$cache/pkg"
