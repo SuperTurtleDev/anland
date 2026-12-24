@@ -13,14 +13,11 @@ import tempfile
 from hdr_shader_source import load_native_shaders
 
 here=Path(__file__).resolve().parent
-source=Path(sys.argv[1]).resolve()/'compositor/src/bin/deniald'
-production=here.parent/'anland_backend/hdr.rs'
-hdr=production.read_text()
-gain=hdr[hdr.index('use std::sync::atomic'):hdr.index('pub(super) fn output(')]
-gl, shaders=load_native_shaders(source/'flutter_runtime/renderer/gl.rs')
-handler=(source/'flutter_runtime/renderer/handler.rs').read_text()
-grade=handler[handler.index('#[derive(Clone)]\nstruct Grade'):handler.index('\nstruct GradedTexture')]
-conversion=gl[gl.index('#[derive(Clone, Copy, Debug, Default, PartialEq)]\npub(super) struct Conversion'):gl.index('\n}',gl.index('pub(super) struct Conversion'))+2]
+compositor=Path(sys.argv[1]).resolve()/'compositor'
+_, shaders=load_native_shaders(compositor/'src/bin/deniald/flutter_runtime/renderer/gl.rs')
+stagecraft=(compositor/'stagecraft/src/lib.rs').read_text()
+start=stagecraft.index('#[derive(Clone)]\npub struct Grade {')
+grade=stagecraft[start:stagecraft.index('\n}',stagecraft.index('impl Grade {',start))+2]
 
 with tempfile.TemporaryDirectory(prefix='anland-denial-gain-') as d:
     d=Path(d)
@@ -34,9 +31,8 @@ mod output_color {
     pub struct Lut;
 }
 '''
-    fixture+=f'#[path={json.dumps(str(source/"color_space.rs"),ensure_ascii=False)}] mod color_space;\n'
-    fixture+='mod anland_backend { pub mod hdr {\n'+gain+'\n}}\n'
-    fixture+='mod grading { use std::sync::Arc;\n'+conversion+'\n'+grade+'''
+    fixture+=f'#[path={json.dumps(str(compositor/"color/src/color_space.rs"),ensure_ascii=False)}] mod color_space;\n'
+    fixture+='mod grading { use std::sync::Arc; use crate as denial_color;\n'+grade+'''
     pub fn same(a:crate::color_space::SurfaceTransform,b:crate::color_space::SurfaceTransform)->bool {
         Grade{transform:Some(a),alpha:Default::default(),look:None}.same(&Grade{transform:Some(b),alpha:Default::default(),look:None})
     }

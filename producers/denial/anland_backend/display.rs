@@ -237,6 +237,7 @@ impl OutputDriver {
             output: self.pool.output,
             sequence,
             nominal_interval: self.interval,
+            effective_interval: self.interval,
             interval: self.interval,
             render_deadline,
             presentation_target,
@@ -470,6 +471,8 @@ impl OutputDriver {
             lock_frame_token: 0,
             fingerprint_epoch: 0,
             scene_recovery_token: 0,
+            cursor: Default::default(),
+            must_present: true,
         };
         let textures = std::mem::take(&mut self.textures);
         let texture_ids: Vec<_> = textures.iter().copied().collect();

@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# Debian 13 ARM64: reuse the single Denial engine/AOT build, emit native .debs.
+# Debian 13 / Ubuntu 26.04 ARM64: build the compositor, engine and patched Xwayland .debs.
 # Usage: ANLAND_WITH_DEPS=1 JOBS=4 ANLAND_INSTALL=0 bash build.sh [--noconfirm]
-# No installation or graphical startup unless separately and explicitly requested.
-debian_preflight() {
+# ANLAND_WITH_DE=1 adds denial-desktop. ANLAND_STAGE=check|prepare|build (default build).
+deb_preflight() {
     local ID VERSION_ID
     source /etc/os-release || die 'cannot identify distribution'
-    [[ $ID == debian && $VERSION_ID == 13 && $(dpkg --print-architecture) == arm64 ]] || die 'requires Debian 13 ARM64'
+    case "$ANLAND_DENIAL_DISTRO" in
+        debian13) [[ $ID == debian && $VERSION_ID == 13 ]] || die 'requires Debian 13' ;;
+        ubuntu2604) [[ $ID == ubuntu && $VERSION_ID == 26.04 ]] || die 'requires Ubuntu 26.04' ;;
+        *) die 'unsupported deb distribution' ;;
+    esac
+    [[ $(dpkg --print-architecture) == arm64 ]] || die 'requires an arm64 userland'
     [[ $(id -u) != 0 ]] || die 'compile as an ordinary user'
     [[ $JOBS =~ ^[1-9][0-9]*$ ]] || die 'JOBS must be a positive integer'
     case $ANLAND_STAGE in check|prepare|build) ;; *) die 'ANLAND_STAGE must be check, prepare or build' ;; esac
@@ -13,19 +18,20 @@ debian_preflight() {
         [[ ${!flag:-0} == 0 || ${!flag:-0} == 1 ]] || die "$flag must be 0 or 1"
     done
 }
-debian_dependencies() {
+deb_dependencies() {
     if [[ ${ANLAND_WITH_DEPS:-0} == 1 ]]; then
         [[ ${ANLAND_OFFLINE:-0} == 0 ]] || die 'dependency installation requires network'
-        # Follow kde/Debian13_v5: enable native deb-src, then use apt source/build-dep.
+        local sources=/etc/apt/sources.list.d/debian.sources
+        [[ $ANLAND_DENIAL_DISTRO != ubuntu2604 ]] || sources=/etc/apt/sources.list.d/ubuntu.sources
         if ! grep -rqsE '^Types:.*deb-src|^deb-src[[:space:]]' \
                 /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null; then
-            if [[ -f /etc/apt/sources.list.d/debian.sources ]]; then
+            if [[ -f $sources ]]; then
                 run sudo sed -i 's/^Types:[[:space:]]*deb[[:space:]]*$/Types: deb deb-src/' \
-                    /etc/apt/sources.list.d/debian.sources
+                    "$sources"
             elif [[ -f /etc/apt/sources.list ]]; then
                 run sudo sed -i 's/^deb \(.*\)$/deb \1\ndeb-src \1/' /etc/apt/sources.list
             else
-                die 'enable Debian 13 deb-src repositories before installing build dependencies'
+                die 'enable deb-src repositories before installing build dependencies'
             fi
         fi
         run sudo apt-get update
@@ -34,25 +40,49 @@ debian_dependencies() {
     fi
     # polkitd supplies runtime .so.0 libraries, not the .so linker inputs.
     # Check before the engine/AOT builds, including offline/manual-dependency runs.
-    if [[ ${ANLAND_WITH_DE:-1} == 1 ]]; then
+    if [[ ${ANLAND_WITH_DE:-0} == 1 ]]; then
         run pkg-config --print-errors --exists polkit-agent-1 polkit-gobject-1
     fi
 }
 
-XWAYLAND_TREE= XWAYLAND_VERSION=
 prepare_xwayland() {
     local out="$WORKDIR/xwayland" patch="$SCRIPT_DIR/xwayland.patch" result
+    local pin='' suffix='' version current changelog date_stamp
+    if [[ $ANLAND_DENIAL_DISTRO == ubuntu2604 ]]; then
+        # An explicitly empty XWAYLAND_VERSION selects the current APT source.
+        pin=${XWAYLAND_VERSION-2:24.1.10-1}
+        suffix=${XWAYLAND_ANLAND_REVISION:-anland1}
+        [[ $suffix =~ ^[a-zA-Z0-9.+~]+$ ]] || die 'invalid Ubuntu Xwayland revision'
+    fi
     run mkdir -p "$out" "$ARTIFACTS_DIR"
-    result=$(anland_prepare_latest_apt_source xwayland "$out" "$patch" "$ANLAND_OFFLINE") || die 'cannot prepare latest Debian Xwayland source'
-    IFS=$'\t' read -r XWAYLAND_TREE XWAYLAND_VERSION <<< "$result"
-    [[ $(dpkg-parsechangelog -l "$XWAYLAND_TREE/debian/changelog" -SVersion) == "$XWAYLAND_VERSION" ]] || die 'Xwayland changelog differs from fetched source version'
+    result=$(anland_prepare_latest_apt_source xwayland "$out" "$patch" "$ANLAND_OFFLINE" "$suffix" '' "$pin") ||
+        die "cannot prepare $ANLAND_DENIAL_DISTRO Xwayland source"
+    IFS=$'\t' read -r XWAYLAND_TREE version <<< "$result"
+    [[ -n $version && ( -z $pin || $version == "$pin" ) ]] || die "unexpected Xwayland version: $version"
     grep -Fq 'No usable linux-dmabuf main device' "$XWAYLAND_TREE/hw/xwayland/xwayland-glamor-gbm.c" || die 'Xwayland patch sentinel is missing'
+    changelog="$XWAYLAND_TREE/debian/changelog"
+    current=$(dpkg-parsechangelog -l "$changelog" -SVersion) || die 'cannot read Xwayland changelog'
+    XWAYLAND_PACKAGE_VERSION="$version$suffix"
+    # An offline build may reuse the patched tree from the prepare stage.
+    if [[ -n $suffix && $current == "$version" ]]; then
+        date_stamp=$(LC_ALL=C date -R -d "@${SOURCE_DATE_EPOCH:-$(git -C "$SOURCE" log -1 --format=%ct)}") ||
+            die 'cannot derive Ubuntu changelog date'
+        {
+            printf 'xwayland (%s) resolute; urgency=medium\n\n' "$XWAYLAND_PACKAGE_VERSION"
+            printf '  * Anland: support implicit modifiers and the fallback GBM render node.\n\n'
+            printf ' -- Anland <build@localhost>  %s\n\n' "$date_stamp"
+            cat "$changelog"
+        } > "$changelog.new" || die 'cannot write Xwayland changelog'
+        run mv -- "$changelog.new" "$changelog"
+    elif [[ $current != "$XWAYLAND_PACKAGE_VERSION" ]]; then
+        die 'Xwayland changelog differs from fetched source version'
+    fi
 }
 
 build_xwayland() {
     prepare_xwayland
     local out="$WORKDIR/xwayland" version tree produced architecture changes marker
-    version=$XWAYLAND_VERSION
+    version=$XWAYLAND_PACKAGE_VERSION
     tree=$XWAYLAND_TREE
     # dpkg-buildpackage writes packages beside the prepared source tree.
     out=$(dirname -- "$tree") || die 'cannot resolve Xwayland output directory'
@@ -137,7 +167,7 @@ PY_XWAYLAND_OUTPUT
 }
 
 
-prepare_debian_rust() {
+prepare_deb_rust() {
     # Read the current Denial source's Rust toolchain, not Debian's rustc 1.85.
     export RUSTUP_HOME="$WORKDIR/rustup"
     RUSTUP_TOOLCHAIN=$(python3 - "$SOURCE/rust-toolchain.toml" <<'PY_RUST'
@@ -159,8 +189,8 @@ PY_RUST
     run cargo --version
 }
 package_all() {
-    log 'Package Denial native Debian .debs (no installation)'
-    local pack="$WORKDIR/package" kind stage pkg version extra depends file package runtime app marker native_packages destination
+    log "Package Denial .debs for $ANLAND_DENIAL_DISTRO"
+    local pack="$WORKDIR/package" kind stage pkg version extra depends file package runtime marker native_packages destination
     local -a kinds=(engine wm) packages=()
     [[ $ANLAND_WITH_DE == 0 ]] || kinds+=(de)
     local wm_version="${DENIAL_VERSION/-/+}-$ANLAND_PKGREL"
@@ -192,10 +222,10 @@ package_all() {
             wm) pkg=denial; version=$wm_version
                 extra="denial-anland-engine (= $ENGINE_VERSION), bash, coreutils, util-linux, procps, binutils, dbus, libpulse0, xkb-data, xwayland" ;;
             de) pkg=denial-desktop; version="${DENIAL_VERSION/-/+}-$ANLAND_DE_PKGREL"
-                extra="denial (= $wm_version), denial-anland-engine (= $ENGINE_VERSION), bash, git, unzip, xz-utils, zlib1g, xdg-utils, zenity, polkitd, xwayland, xdg-desktop-portal, xdg-desktop-portal-gtk, xdg-desktop-portal-wlr" ;;
+                extra="denial (= $wm_version), denial-anland-engine (= $ENGINE_VERSION), bash, git, unzip, xz-utils, zlib1g, xdg-utils, zenity, polkitd, libvulkan1, xwayland, xdg-desktop-portal, xdg-desktop-portal-gtk, xdg-desktop-portal-wlr" ;;
         esac
         run mkdir -p "$stage/DEBIAN" "$pack/metadata/debian"
-        printf 'Source: %s\nSection: x11\nPriority: optional\nMaintainer: Anland <build@localhost>\n\nPackage: %s\nArchitecture: arm64\nDescription: Denial Anland Debian runtime\n' "$pkg" "$pkg" > "$pack/metadata/debian/control" || die 'cannot write dependency metadata'
+        printf 'Source: %s\nSection: x11\nPriority: optional\nMaintainer: Anland <build@localhost>\n\nPackage: %s\nArchitecture: arm64\nDescription: Denial Anland runtime\n' "$pkg" "$pkg" > "$pack/metadata/debian/control" || die 'cannot write dependency metadata'
         local -a shlibargs=()
         while IFS= read -r -d '' file; do
             [[ $(head -c4 "$file") == $'\x7fELF' ]] || continue
@@ -207,9 +237,10 @@ package_all() {
         depends=$(cd "$pack/metadata" && dpkg-shlibdeps --ignore-missing-info -O "${libargs[@]}" "${shlibargs[@]}") || die "cannot infer Debian dependencies: $pkg"
         depends=${depends#shlibs:Depends=}
         [[ -n $depends ]] || die "empty Debian dependencies: $pkg"
-        printf 'Package: %s\nVersion: %s\nArchitecture: arm64\nSection: x11\nPriority: optional\nMaintainer: Anland <build@localhost>\nDepends: %s, %s\nDescription: Denial Anland Debian runtime (%s)\n Built from the selected source revision; does not start or restart desktop services.\n' "$pkg" "$version" "$depends" "$extra" "$kind" > "$stage/DEBIAN/control" || die 'cannot write Debian control'
+        printf 'Package: %s\nVersion: %s\nArchitecture: arm64\nSection: x11\nPriority: optional\nMaintainer: Anland <build@localhost>\nDepends: %s, %s\nDescription: Denial Anland runtime (%s)\n Built from the selected source revision; does not start or restart desktop services.\n' "$pkg" "$version" "$depends" "$extra" "$kind" > "$stage/DEBIAN/control" || die 'cannot write Debian control'
         if [[ $kind == de ]]; then
-            printf '/etc/xdg/xdg-desktop-portal-wlr/Denial\n' > "$stage/DEBIAN/conffiles" || die 'cannot record configuration'
+            printf '%s\n' /etc/xdg/xdg-desktop-portal-wlr/Denial /etc/geoclue/conf.d/90-denial.conf \
+                > "$stage/DEBIAN/conffiles" || die 'cannot record configuration'
         fi
         package="$native_packages/${pkg}_${version#*:}_arm64.deb"
         marker=$(mktemp "$WORKDIR/.denial-package-start.XXXXXX") || die 'cannot mark package build start'
@@ -239,28 +270,41 @@ package_all() {
     local reported
     reported=$("$runtime/wm/deniald" --version) || die 'version inspection failed'
     [[ $reported == *"$DENIAL_VERSION"* ]] || die 'stale Denial binary'
+    local prefix="$BUILD/package-check/usr"
+    [[ $(cat "$prefix/share/denial/version") == "$DENIAL_VERSION" ]] || die 'wrong release identity file'
+    run env -u DENIAL_PREFIX "$prefix/bin/denial-anland" --version
     if [[ $ANLAND_WITH_DE == 1 ]]; then
-        for app in settings:denial-settings polkit:denial-app plugins:denial-plugin-manager; do
-            check_elf "$runtime/desktop/${app%%:*}/lib/libapp.so"
-            run "$runtime/desktop/${app%%:*}/${app#*:}" --bundle "$runtime/desktop/${app%%:*}" --engine "$runtime/flutter/lib/libflutter_engine.so" --check
-        done
-        run "$runtime/desktop/native/denial-plugins" --help
+        check_desktop
+    else
+        [[ ! -e $prefix/bin/denial-settings && ! -e $prefix/lib/denial/plugin-build-kit &&
+           ! -e $runtime/wm/shell/.denial-ui-source.json ]] || die 'desktop files found in compositor-only packages'
     fi
     record_package_outputs
-    if [[ $ANLAND_INSTALL == 1 ]]; then run sudo dpkg -i "${packages[@]}"; fi
-    log "Done. Debian .debs: $ARTIFACTS_DIR; no graphical test"
+    if [[ $ANLAND_INSTALL == 1 ]]; then
+        if [[ $ANLAND_DENIAL_DISTRO == ubuntu2604 ]]; then
+            run sudo apt-get install -y "${packages[@]}"
+        else
+            run sudo dpkg -i "${packages[@]}"
+        fi
+    fi
+    log "Done. $ANLAND_DENIAL_DISTRO .debs: $ARTIFACTS_DIR; no graphical test"
 }
 build_deps=(build-essential cmake meson ninja-build pkgconf ccache python3 curl ca-certificates git dpkg-dev debhelper fakeroot quilt patch xz-utils unzip zip file binutils libpipewire-0.3-dev rustup clang lld llvm jq gnupg dbus libpulse-dev libegl-dev libgles-dev libgbm-dev libdrm-dev libinput-dev libseat-dev libxkbcommon-dev libwayland-dev libudev-dev libpam0g-dev libfontconfig-dev libfreetype-dev libglib2.0-dev libunwind-dev libffi-dev zlib1g-dev libvulkan-dev xkb-data wayland-protocols)
-if [[ ${ANLAND_WITH_DE:-1} == 1 ]]; then
+if [[ ${ANLAND_WITH_DE:-0} == 1 ]]; then
     build_deps+=(libpolkit-agent-1-dev libpolkit-gobject-1-dev
                  xdg-utils zenity polkitd xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr)
 fi
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     case ${1:-} in -h|--help) sed -n '2,4p' "$0"; exit 0 ;; esac
     HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || exit 1
-    export ANLAND_DENIAL_RECIPE_DIR="$HERE" ANLAND_DENIAL_DISTRO=debian13
+    case ${HERE##*/} in
+        Debian13_v5) ANLAND_DENIAL_DISTRO=debian13 ;;
+        Ubuntu2604_v5) ANLAND_DENIAL_DISTRO=ubuntu2604 ;;
+        *) printf 'unknown Denial deb recipe: %s\n' "$HERE" >&2; exit 1 ;;
+    esac
+    export ANLAND_DENIAL_RECIPE_DIR="$HERE" ANLAND_DENIAL_DISTRO
     export ANLAND_STAGE=${ANLAND_STAGE:-build}
-    export WORKDIR=${WORKDIR:-${XDG_CACHE_HOME:-$HOME/.cache}/denial-anland-debian13}
+    export WORKDIR=${WORKDIR:-${XDG_CACHE_HOME:-$HOME/.cache}/denial-anland-$ANLAND_DENIAL_DISTRO}
     export ARTIFACTS_DIR=${ARTIFACTS_DIR:-$HERE/artifacts}
     exec bash "$HERE/../Arch_v5/build.sh" "$@"
 fi

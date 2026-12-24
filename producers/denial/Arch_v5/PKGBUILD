@@ -22,6 +22,7 @@ case $_kind in
         ;;
     wm)
         pkgname=denial
+        license+=(Apache-2.0 CC-BY-SA-4.0)
         pkgdesc='Denial Anland compositor and embedded Flutter desktop shell'
         # Audio controls load libpulse.so.0 dynamically, so ELF NEEDED cannot infer it.
         depends=("denial-anland-engine=$ENGINE_VERSION" glibc gcc-libs libglvnd mesa libdrm libinput seatd libxkbcommon xkeyboard-config wayland systemd-libs libpipewire libpulse pam dbus bash coreutils util-linux procps-ng binutils)
@@ -34,27 +35,24 @@ case $_kind in
         pkgname=denial-desktop
         pkgrel=${ANLAND_DE_PKGREL:-2}
         pkgdesc='Full Denial desktop: Settings/Welcome, Polkit, portals and Plugin Manager'
-        license+=(BSD-3-Clause OFL-1.1 CC-BY-SA-4.0 GPL-3.0-only)
-        # Upstream's denial-plugin-manager declares dart directly on Arch: the
-        # compiler kit links the SDK found in PATH instead of shipping one.
-        depends=("denial=$pkgver-${ANLAND_PKGREL:-2}" "denial-anland-engine=$ENGINE_VERSION" glibc gcc-libs libglvnd mesa wayland libxkbcommon dbus polkit systemd-libs bash coreutils git unzip xz zlib xdg-utils xorg-xwayland zenity xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr dart)
+        license+=(Apache-2.0 BSD-3-Clause OFL-1.1 CC-BY-SA-4.0 GPL-3.0-only)
+        depends=("denial=$pkgver-${ANLAND_PKGREL:-2}" "denial-anland-engine=$ENGINE_VERSION" glibc gcc-libs libglvnd mesa wayland libxkbcommon dbus polkit systemd-libs bash coreutils git unzip xz zlib xdg-utils xorg-xwayland zenity xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr vulkan-icd-loader vulkan-driver)
         optdepends=('networkmanager: network controls' 'pipewire-pulse: audio controls' 'upower: battery information' 'power-profiles-daemon: power profiles')
         provides=("denial-anland-de=$pkgver-$pkgrel")
         conflicts=(denial-anland-de)
         replaces=(denial-anland-de)
-        backup=('etc/xdg/xdg-desktop-portal-wlr/Denial')
+        backup=('etc/xdg/xdg-desktop-portal-wlr/Denial' 'etc/geoclue/conf.d/90-denial.conf')
         ;;
     *) printf 'unknown package kind: %s\n' "$_kind" >&2; return 1 ;;
 esac
 
 _bundle() {
-    local app=$1 dest=$2 binary=${3:-}
+    local app=$1 dest=$2
     install -dm755 "$dest/lib" "$dest/data"
     install -m644 "$DENIAL_BUILD_DIR/$app/lib/libapp.so" "$dest/lib/"
     cp -a "$DENIAL_BUILD_DIR/$app/flutter_assets" "$dest/data/"
     ln -s ../../../flutter/lib/libflutter_engine.so "$dest/lib/"
     ln -s ../../../flutter/data/icudtl.dat "$dest/data/"
-    if [[ -n $binary ]]; then install -m755 "$CARGO_TARGET_DIR/release/denial-app" "$dest/$binary"; fi
 }
 
 package() {
@@ -92,51 +90,25 @@ package() {
         ln -s denialctl "$bin/denial-anlandctl"
         install -dm755 "$pkgdir/usr/share/denial"
         printf '%s\n' "$DENIAL_VERSION" > "$pkgdir/usr/share/denial/version"
+        # English is embedded in deniald. The other keyboard dictionaries
+        # are discovered through XDG_DATA_DIRS, including in WM-only mode.
+        local data="$DENIAL_SOURCE_TREE/compositor/text-prediction/data"
+        for name in "$data/"*.words.gz; do
+            [[ ${name##*/} == en.words.gz ]] && continue
+            install -Dm644 "$name" "$pkgdir/usr/share/denial/dictionaries/${name##*/}"
+        done
+        install -Dm644 "$data/ATTRIBUTION.md" "$pkgdir/usr/share/doc/denial/DICTIONARIES.md"
+        install -m644 "$DENIAL_SOURCE_TREE/LICENSES/"{Apache-2.0,CC-BY-SA-4.0}.txt "$pkgdir/usr/share/licenses/$pkgname/"
         return
     fi
-    private+=/desktop
-    install -dm755 "$private/native"
-    for name in denial-app denial-polkit-agent denial-portal; do
-        install -m755 "$CARGO_TARGET_DIR/release/$name" "$private/native/"
-    done
-    install -m755 "$DENIAL_BUILD_DIR/denial-plugins" "$private/native/"
-    _bundle settings_app "$private/settings" denial-settings
-    _bundle polkit_app "$private/polkit" denial-app
-    _bundle plugin_manager_app "$private/plugins" denial-plugin-manager
-    cp -a "$DENIAL_BUILD_DIR/plugin-build-kit" "$private/"
-    # SDK metadata must remain readable after pacman changes ownership to root.
-    chmod 644 "$private/plugin-build-kit/flutter/bin/cache/artifacts/material_fonts/codepoints"
-    # The compiler kit links the system Dart SDK from PATH at first use; shipping
-    # a private copy would add ~600 MB and contradict upstream's packaging.
-    printf '%s\n' '{"schema":1,"buildKit":"../plugin-build-kit","denialctl":"../../wm/denialctl"}' > "$private/native/denial-plugins.installation.json"
-    printf '%s\n' '{"schema":1,"backend":"../native/denial-plugins"}' > "$private/plugins/denial-plugin-manager.installation.json"
-    ln -s ../lib/denial-anland/desktop/settings/denial-settings "$bin/denial-settings"
-    for name in denial-app denial-portal; do ln -s "../lib/denial-anland/desktop/native/$name" "$bin/$name"; done
-    for name in denial-plugins denial-plugin-manager; do
-        local dir=native
-        [[ $name != denial-plugin-manager ]] || dir=plugins
-        cat > "$bin/$name" <<EOF
-#!/usr/bin/env bash
-exec /usr/lib/denial-anland/desktop/$dir/$name "\$@"
-EOF
-        chmod 755 "$bin/$name"
-    done
-    cat > "$bin/denial-polkit-agent" <<'EOF'
-#!/usr/bin/env bash
-base=/usr/lib/denial-anland/desktop
-exec "$base/native/denial-polkit-agent" --runner "$base/polkit/denial-app" --bundle "$base/polkit" --engine "$base/polkit/lib/libflutter_engine.so" "$@"
-EOF
-    chmod 755 "$bin/denial-polkit-agent"
-    install -Dm644 "$DENIAL_SOURCE_TREE/packaging/arch/dev.denial.Settings.desktop" "$pkgdir/usr/share/applications/dev.denial.Settings.desktop"
-    for name in dev.denial.Welcome.desktop dev.denial.PluginManager.desktop; do
-        install -Dm644 "$DENIAL_SOURCE_TREE/packaging/$name" "$pkgdir/usr/share/applications/$name"
-    done
+    # Use upstream's installation metadata and the Dart SDK matching the engine.
+    cp -a "$DENIAL_BUILD_DIR/desktop-stage/." "$pkgdir/"
+    install -Dm644 "$DENIAL_BUILD_DIR/plugin-build-kit/runtime/.denial-ui-source.json" \
+        "$private/wm/shell/.denial-ui-source.json"
     # Register integration, but never enable/start/restart services during packaging
     # or installation. The compositor activates the session after its first frame.
     install -Dm644 "$DENIAL_SOURCE_TREE/packaging/denial-session.target" \
         "$pkgdir/usr/lib/systemd/user/denial-session.target"
-    install -Dm644 "$DENIAL_SOURCE_TREE/packaging/denial-polkit-agent.service" \
-        "$pkgdir/usr/lib/systemd/user/denial-polkit-agent.service"
     install -Dm644 "$DENIAL_SOURCE_TREE/packaging/arch/denial-portal.service" \
         "$pkgdir/usr/lib/systemd/user/denial-portal.service"
     install -Dm644 "$DENIAL_SOURCE_TREE/packaging/arch/denial.portal" \
@@ -147,6 +119,8 @@ EOF
         "$pkgdir/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.denial.service"
     install -Dm644 "$DENIAL_SOURCE_TREE/packaging/arch/xdg-desktop-portal-wlr-Denial" \
         "$pkgdir/etc/xdg/xdg-desktop-portal-wlr/Denial"
+    install -Dm644 "$DENIAL_SOURCE_TREE/packaging/geoclue-denial.conf" \
+        "$pkgdir/etc/geoclue/conf.d/90-denial.conf"
     install -dm755 "$pkgdir/usr/share/wayland-sessions"
     printf '[Desktop Entry]\nName=Denial (Anland)\nComment=Denial Anland desktop\nExec=denial\nTryExec=denial\nType=Application\nDesktopNames=Denial\n' \
         > "$pkgdir/usr/share/wayland-sessions/denial.desktop"

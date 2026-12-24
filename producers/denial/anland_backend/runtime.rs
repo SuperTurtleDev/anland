@@ -570,7 +570,24 @@ pub(crate) fn run(options: Options) -> Result<(), Box<dyn Error>> {
             .unwrap_or(denial_core::topology::SCALE_BASE),
         options.output_config.clone(),
     )?;
-    let portal = PortalIpcServer::start(settings.as_ref().unwrap().theme_snapshot())?;
+    use crate::portal_ipc::PortalCommand;
+    let (commands, command_source) = smithay::reexports::calloop::channel::channel();
+    event_loop
+        .handle()
+        .insert_source(command_source, |event, _, state: &mut RuntimeState| {
+            if let ChannelEvent::Msg(command) = event {
+                match command {
+                    PortalCommand::Eis(command) => {
+                        if state.wayland.is_some() {
+                            wayland_frontend::eis_command(state, command);
+                        }
+                    }
+                    PortalCommand::Inhibit { inhibits } => state.set_portal_inhibits(inhibits),
+                    PortalCommand::UserActivity => state.note_portal_user_activity(),
+                }
+            }
+        })?;
+    let portal = PortalIpcServer::start(settings.as_ref().unwrap().theme_snapshot(), commands)?;
     let (control, source) = OutputControlServer::start(
         scale.state(None),
         settings.as_ref().unwrap().revision(),
@@ -609,19 +626,11 @@ pub(crate) fn run(options: Options) -> Result<(), Box<dyn Error>> {
                             "Anland software dimming is not wired",
                         )));
                     }
-                    ControlEvent::Shell(request) => {
-                        if state.secure_session_locked() {
-                            request
-                                .reply(Err(OutputControlFailure::new("locked", "session locked")));
-                        } else {
-                            match request.command {
-                                ShellControlCommand::OpenWallpaper => {
-                                    state.queue_shell_action(wire::ShellAction::Wallpaper, None)
-                                }
-                            }
-                            request.reply(Ok(()));
-                        }
-                    }
+                    event @ (ControlEvent::Shell(_)
+                    | ControlEvent::RecordShortcut(_)
+                    | ControlEvent::Windows(_)) => state.receive_control(event),
+                    // The consumer owns the physical refresh mode and gamma LUT.
+                    ControlEvent::ReapplyGamma | ControlEvent::RefreshHold { .. } => {}
                     #[cfg(feature = "anland-runtime-v2")]
                     ControlEvent::RepaintOutputs => {
                         // The consumer clock already renders every output tick.
@@ -943,7 +952,9 @@ pub(crate) fn run(options: Options) -> Result<(), Box<dyn Error>> {
                                         ConsumerTextDelivery::Keyboard => {
                                             keyboard_text =
                                                 wayland_frontend::prepare_consumer_keyboard_text(
-                                                    &mut events, target, &text,
+                                                    &mut events,
+                                                    target,
+                                                    &text,
                                                 )
                                                 .map(|injection| (target.clone(), injection));
                                         }
@@ -1270,8 +1281,7 @@ pub(crate) fn run(options: Options) -> Result<(), Box<dyn Error>> {
                     if let Some(frontend) = events.wayland.as_mut() {
                         deliver_feedback(frontend, item)?;
                     }
-                    a.captures
-                        .complete(item, &mut a.runtime, !a.driver.stopped())?;
+                    a.captures.complete(item);
                 }
                 if !finishing && !a.driver.stopped() && client.as_ref().unwrap().connected() {
                     a.captures.process_ready(
@@ -1301,7 +1311,7 @@ pub(crate) fn run(options: Options) -> Result<(), Box<dyn Error>> {
                 if let Some(tick) = progress.frame_tick
                     && let Some(frontend) = events.wayland.as_mut()
                 {
-                    frontend.frame_tick(tick)?;
+                    frontend.frame_tick(tick, None, false)?;
                 }
                 for error in progress.errors {
                     warn!(%error, "Anland output stopped; retiring native pool");

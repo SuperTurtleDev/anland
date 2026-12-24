@@ -224,7 +224,7 @@ package_all() {
             wm) name=denial; version=${DENIAL_VERSION//-/.}
                 requires="denial-anland-engine = ${ENGINE_VERSION//-/.}, bash, coreutils, util-linux, procps-ng, binutils, dbus, pulseaudio-libs, xkeyboard-config, xorg-x11-server-Xwayland" ;;
             de) name=denial-desktop; version=${DENIAL_VERSION//-/.}
-                requires="denial = $version, denial-anland-engine = ${ENGINE_VERSION//-/.}, bash, git-core, unzip, xz, zlib, xdg-utils, zenity, polkit, xorg-x11-server-Xwayland, xdg-desktop-portal, xdg-desktop-portal-gtk, xdg-desktop-portal-wlr" ;;
+                requires="denial = $version, denial-anland-engine = ${ENGINE_VERSION//-/.}, bash, git-core, unzip, xz, zlib, xdg-utils, zenity, polkit, vulkan-loader, xorg-x11-server-Xwayland, xdg-desktop-portal, xdg-desktop-portal-gtk, xdg-desktop-portal-wlr" ;;
         esac
         # Keep Denial's private /usr/lib layout: relative engine and bundle
         # symlinks are independent of Fedora's system /usr/lib64 convention.
@@ -251,15 +251,7 @@ package_all() {
     [[ $reported == *"$DENIAL_VERSION"* ]] || die "stale Denial binary: $reported"
     [[ $(cat "$BUILD/package-check/usr/share/denial/version") == "$DENIAL_VERSION" ]] || die 'wrong release identity file'
     if [[ $ANLAND_WITH_DE == 1 ]]; then
-        for file in "$runtime/desktop/native/"*; do
-            [[ $file == *.json ]] || check_elf "$file"
-        done
-        for app in settings:denial-settings polkit:denial-app plugins:denial-plugin-manager; do
-            check_elf "$runtime/desktop/${app%%:*}/lib/libapp.so"
-            run "$runtime/desktop/${app%%:*}/${app#*:}" --bundle "$runtime/desktop/${app%%:*}" \
-                --engine "$runtime/flutter/lib/libflutter_engine.so" --check
-        done
-        run "$runtime/desktop/native/denial-plugins" --help
+        check_desktop
     fi
     fedora_xwayland
     fedora_finish

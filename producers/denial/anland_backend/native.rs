@@ -203,6 +203,7 @@ impl ImportedPool {
                 generation: self.identity.generation,
                 selected: None,
             },
+            overlays: Vec::new(),
             transfers: self.buffers.iter().map(|_| None).collect(),
             dmabufs: self
                 .buffers
@@ -338,7 +339,7 @@ impl NativeRenderer for FlutterRuntime {
         let flutter_output = self.with_frame_readiness(|pending, _| {
             pending.flutter_requested.then_some(request.tick.output)
         });
-        self.render_authorized_output_status(&[request], textures.iter().copied(), flutter_output)
+        self.render_authorized_output_status(request, textures.iter().copied(), flutter_output)
             .map_err(|error| io::Error::other(error.to_string()))
     }
     fn take_ready(&mut self, output: OutputId) -> Option<ReadyOutputFrame> {

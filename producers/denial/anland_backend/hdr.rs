@@ -1,46 +1,8 @@
 //! The app's fixed RGB10/BT.2020/PQ contract, using Denial's native content CM.
 use crate::color_space::BT2020;
+pub(crate) use crate::color_space::set_content_gain_percent;
 use crate::output_color::{HdrCapability, HdrDisplay, HdrMode, HdrOutput, SignalPrimaries};
 use denial_core::topology::OutputId;
-use std::sync::atomic::{AtomicU32, Ordering};
-
-// Published only at startup/rebind raster-idle boundaries or by the serial
-// render operation that drains old frames before invalidating every slot.
-static CONTENT_GAIN_PERCENT: AtomicU32 = AtomicU32::new(100);
-
-pub(crate) fn set_content_gain_percent(percent: u32) {
-    CONTENT_GAIN_PERCENT.store(percent.clamp(50, 200), Ordering::Relaxed);
-}
-
-pub(crate) fn apply_content_gain(
-    description: &crate::color_space::ImageDescription,
-    scene: crate::color_space::SceneEncoding,
-    transform: &mut crate::color_space::SurfaceTransform,
-) {
-    use crate::color_space::{SRGB, TransferFunction, tf};
-    let gain = CONTENT_GAIN_PERCENT.load(Ordering::Relaxed) as f32 / 100.0;
-    if gain == 1.0 || !scene.extended {
-        return;
-    }
-    let hdr = matches!(
-        description.tf,
-        TransferFunction::Named(tf::ST2084_PQ | tf::HLG)
-    ) || (description.tf == TransferFunction::Named(tf::EXT_LINEAR)
-        && description.primaries == SRGB
-        && description.luminances.min == 0.0
-        && description.luminances.max == 80.0
-        && description.luminances.reference == 203.0);
-    if !hdr {
-        return;
-    }
-    // These uniforms are applied after source EOTF decoding and before the
-    // existing tone mapper. Grade::same compares the complete transform, so
-    // changing gain also invalidates converted copies of unchanged buffers.
-    for value in &mut transform.matrix {
-        *value *= gain;
-    }
-    transform.tone[0] *= gain;
-}
 
 pub(super) fn output(white: u32) -> HdrOutput {
     HdrOutput::new(

@@ -1,9 +1,8 @@
-// Test fixture uses the real native color_space module and the unchanged gain
-// functions extracted from the production hdr.rs, not a copied implementation.
+// Exercise the production denial-color transforms and Stagecraft cache comparison.
 use color_space::{AlphaMode, DescriptionRecord, ImageDescription, RenderIntent, SceneEncoding, SurfaceColor, TransferFunction, tf};
 
 fn surface(description: ImageDescription) -> SurfaceColor {
-    SurfaceColor { description: Some((DescriptionRecord::new(description, false), RenderIntent::Relative)), alpha: AlphaMode::default() }
+    SurfaceColor { ycbcr: None, description: Some((DescriptionRecord::new(description, false), RenderIntent::Relative)), alpha: AlphaMode::default() }
 }
 fn descriptions() -> Vec<ImageDescription> {
     let mut hlg=ImageDescription::windows_bt2100();
@@ -16,7 +15,7 @@ fn scene() -> SceneEncoding { SceneEncoding { headroom: 1000.0/203.0, extended: 
 
 #[test]
 fn real_surface_transform_hdr_only_unity_reset_and_grade_cache() {
-    use anland_backend::hdr::set_content_gain_percent;
+    use color_space::set_content_gain_percent;
     let scene=scene();
     let all=descriptions();
     set_content_gain_percent(100);
@@ -45,7 +44,7 @@ fn real_surface_transform_hdr_only_unity_reset_and_grade_cache() {
         let mut generic_linear=ImageDescription::srgb();
         generic_linear.tf=TransferFunction::Named(tf::EXT_LINEAR);
         assert_eq!(surface(generic_linear.clone()).transform(scene),generic_linear.transform(RenderIntent::Relative,scene),"generic SDR linear is not Windows scRGB");
-        assert!(SurfaceColor{description:None,alpha:AlphaMode::default()}.transform(scene).is_none(),"untagged surface unchanged");
+        assert!(SurfaceColor{ycbcr:None,description:None,alpha:AlphaMode::default()}.transform(scene).is_none(),"untagged surface unchanged");
     }
     set_content_gain_percent(100);
 }
@@ -54,7 +53,7 @@ fn arr(values:&[f32]) -> String { values.iter().map(|x|format!("{x:.9e}f")).coll
 fn main() {
     println!("struct NativeCase {{ int kind,percent,decode; float params[4],matrix[9],luma[3],tone[4]; }};\nconst NativeCase nativeCases[]={{");
     for percent in [50,100,200,100] {
-        anland_backend::hdr::set_content_gain_percent(percent);
+        color_space::set_content_gain_percent(percent);
         for (kind,d) in descriptions().into_iter().enumerate() {
             let t=surface(d).transform(scene()).unwrap();
             println!("{{{kind},{percent},{},{{{}}},{{{}}},{{{}}},{{{}}}}},",t.decode,arr(&t.params),arr(&t.matrix),arr(&t.luma),arr(&t.tone));

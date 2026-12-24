@@ -63,10 +63,6 @@ impl<L> CaptureQueue<L> {
         Ok(())
     }
 
-    pub fn source(&self, serial: u64) -> Option<CaptureSource> {
-        self.sources.get(&serial).map(|capture| capture.source)
-    }
-
     pub fn complete(&mut self, serial: u64, accepted: bool) {
         if !accepted {
             self.sources.remove(&serial);

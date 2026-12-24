@@ -33,6 +33,10 @@ impl CaptureState {
     pub fn requested(&self, events: &RuntimeState, output: OutputId) -> bool {
         !events.secure_session_locked()
             && (self.live_request.is_some()
+                || self
+                    .manager
+                    .as_ref()
+                    .is_some_and(ScreenshotManager::selection_waiting)
                 || events
                     .wayland
                     .as_ref()
@@ -83,7 +87,6 @@ impl CaptureState {
         graphics: &mut RenderDevice,
         events: &mut RuntimeState,
     ) -> Result<(), Box<dyn Error>> {
-        let prepared = runtime.take_screenshot_prepared();
         let cancelled = runtime.take_screenshot_cancelled();
         let request = runtime.take_screenshot_requested();
         if let Some(request_id) = cancelled {
@@ -131,12 +134,6 @@ impl CaptureState {
                 Err(error) => warn!(%error, "could not allocate Anland screenshot buffer"),
             }
         }
-        if let Some(request_id) = prepared
-            && let Some(manager) = self.manager.as_mut()
-            && manager.prepared(request_id.get())
-        {
-            runtime.arm_screenshot_frame(plan.pool.output, request_id.get())?;
-        }
         if let Some(request) = request {
             if let Some(request_id) = request.request_id {
                 let request_id = request_id.get();
@@ -164,33 +161,14 @@ impl CaptureState {
         Ok(())
     }
 
-    pub fn complete(
-        &mut self,
-        outcome: &Outcome,
-        runtime: &mut FlutterRuntime,
-        running: bool,
-    ) -> Result<(), Box<dyn Error>> {
+    pub fn complete(&mut self, outcome: &Outcome) {
         let (frame, accepted) = match outcome {
             Outcome::Presented { frame, .. } => (frame, true),
             Outcome::Dropped { frame, .. } => (frame, false),
         };
         let serial = frame.request.dirty_serial;
-        let source = self.sources.get_mut().source(serial);
+        // A dropped frame leaves the selection waiting for the next accepted frame.
         self.sources.get_mut().complete(serial, accepted);
-        if !accepted
-            && running
-            && let Some(request_id) = source.and_then(|source| source.screenshot_request_id)
-            && self
-                .manager
-                .as_ref()
-                .is_some_and(|manager| manager.request_id() == Some(request_id))
-        {
-            // A dropped tagged frame did not freeze anything. Cancel the old
-            // broker tag before rearming the same selection on the next frame.
-            runtime.cancel_screenshot_frame(request_id);
-            runtime.arm_screenshot_frame(frame.pool.output, request_id)?;
-        }
-        Ok(())
     }
 
     pub fn process_ready(
@@ -221,12 +199,13 @@ impl CaptureState {
                         &mut graphics.renderer,
                         buffer,
                         plan.pool.output,
+                        crate::frame_scheduler::FrameCursor::Absent,
                         timestamp,
                         || runtime.retain_output(plan.pool.output, source.index),
                     )?;
                 }
                 if let Some(request) = self.live_request.take()
-                    && let Some(manager) = self.manager.as_ref()
+                    && let Some(manager) = self.manager.as_mut()
                 {
                     let mut composite = composite_source(plan, buffer)?;
                     // The common screenshot compositor waits for its GPU read.
@@ -255,7 +234,6 @@ impl CaptureState {
                 let frozen = manager.capture_prepared_frame(
                     &mut graphics.renderer,
                     runtime,
-                    plan.pool.output,
                     std::slice::from_mut(&mut composite),
                 )?;
                 self.teardown_failed = false;
@@ -340,9 +318,15 @@ impl NativeOutput for CapturingRenderer<'_> {
     fn publish(&self, frame: &ReadyOutputFrame) -> io::Result<()> {
         // Dup first: an allocation error must not occur after publication but
         // before the Submissions owner installs its native pin.
+        let screenshot_request_id = self
+            .captures
+            .manager
+            .as_ref()
+            .filter(|manager| manager.selection_waiting())
+            .and_then(ScreenshotManager::request_id);
         let capture = self.running
             && self.runtime.scene_recovery_frame_allowed(frame)
-            && (self.requested || frame.screenshot_request_id.is_some());
+            && (self.requested || screenshot_request_id.is_some());
         let acquire = if capture {
             frame.fence.as_ref().map(|fd| fd.try_clone()).transpose()?
         } else {
@@ -359,7 +343,7 @@ impl NativeOutput for CapturingRenderer<'_> {
                     serial: frame.request.dirty_serial,
                     index: frame.index,
                     revision: frame.capture_revision,
-                    screenshot_request_id: frame.screenshot_request_id,
+                    screenshot_request_id,
                 },
                 lease,
                 acquire,

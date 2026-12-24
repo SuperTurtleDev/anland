@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the full Anland desktop by default. Building/installing never starts it.
+# Enable desktop services only when the optional desktop package is present.
 # Using DENIAL_SUPER_MODIFIER=alt variables allows you to switch the shortcut key from SUPER to ALT
 set -euo pipefail
 fail() { printf 'denial: %s\n' "$*" >&2; exit 1; }
@@ -8,12 +8,17 @@ bin=$(dirname -- "$launcher")
 # A checkout's startup.sh uses the installed runtime; packaged launchers may
 # also run from an extracted prefix for non-graphical validation.
 [[ ${bin##*/} == bin ]] || bin=/usr/bin
-prefix=$(dirname -- "$bin")
+prefix=${DENIAL_PREFIX:-$(dirname -- "$bin")}
+[[ $prefix == /* ]] || fail 'DENIAL_PREFIX must be absolute.'
+bin="$prefix/bin"
 base="$prefix/lib/denial-anland/wm"
 bundle="$base/shell"
-desktop="$prefix/lib/denial-anland/desktop"
 mode=run
-full=1
+full=0
+# This marker is installed by denial-desktop alongside the embedded shell.
+[[ ! -f "$bundle/.denial-ui-source.json" ]] || full=1
+socket_arg=''
+extra_args=()
 original_args=("$@")
 while (( $# )); do
     case "$1" in
@@ -21,8 +26,8 @@ while (( $# )); do
         --wm-only) full=0 ;;
         --version | -V) exec "$base/deniald" --version ;;
         --help | -h)
-            printf '%s\n' 'Usage: denial [--check] [--wm-only] [--version]' \
-                'Run denial to start the full desktop (requires denial-desktop).' \
+            printf '%s\n' 'Usage: denial [SOCKET] [--check] [--wm-only] [--version] [-- DENIALD_ARGS...]' \
+                'Starts the compositor and embedded shell, plus desktop services if denial-desktop is installed.' \
                 '--wm-only starts just the compositor and embedded shell.' \
                 '--check validates files/permissions without starting a session.' \
                 'Shell profile: DENIAL_SHELL_PROFILE=desktop|mobile (default desktop).' \
@@ -30,7 +35,11 @@ while (( $# )); do
                 'Display scale is saved in ~/.config/denial/anland-outputs.conf after Keep.' \
                 'Optional environment: ANLAND_SOCKET, ANLAND_DRM_DEVICE, XDG_RUNTIME_DIR, DENIAL_ANLAND_XWAYLAND=0|1, DENIAL_ANLAND_OUTPUT_CONFIG.'
             exit 0 ;;
-        *) fail "Unsupported argument: $1" ;;
+        --) shift; extra_args=("$@"); break ;;
+        -*) fail "Unsupported argument: $1" ;;
+        *)
+            [[ -z $socket_arg ]] || fail 'Only one socket path may be given.'
+            socket_arg=$1 ;;
     esac
     shift
 done
@@ -39,15 +48,12 @@ for file in "$base/deniald" "$base/libdisplay_producer.so" "$base/libanland_deni
 done
 [[ -x "$base/deniald" && -d "$bundle/data/flutter_assets" ]] || fail 'Incomplete compositor/shell installation.'
 if [[ $full == 1 ]]; then
-    for file in "$bin/denial-settings" "$bin/denial-polkit-agent" "$bin/denial-portal" "$bin/denial-plugins" "$bin/denial-plugin-manager"; do
+    for file in "$bin/denial-settings" "$bin/denial-polkit-agent" "$bin/denial-portal" "$bin/denial-plugins"; do
         [[ -x "$file" ]] || fail 'The full desktop requires denial-desktop; install it or use --wm-only.'
     done
-    for app in settings polkit plugins; do
-        for file in "$desktop/$app/lib/libapp.so" "$desktop/$app/lib/libflutter_engine.so" "$desktop/$app/data/icudtl.dat"; do
-            [[ -r "$file" ]] || fail "Incomplete denial-desktop bundle: $file"
-        done
-        [[ -d "$desktop/$app/data/flutter_assets" ]] || fail "Missing desktop assets: $app"
-    done
+    [[ -x "$prefix/lib/denial/dart-sdk/bin/dart" && -r "$bin/denial-plugins.installation.json" \
+        && -r "$prefix/lib/denial/plugin-build-kit/kit.json" && -r "$bundle/.denial-ui-source.json" ]] \
+        || fail 'Incomplete Denial plugin build kit.'
 fi
 for file in "$base/deniald" "$base/libanland_denial_bridge.so" "$bundle/lib/libflutter_engine.so"; do
     deps=$(ldd "$file" 2>&1) || fail "Dependency inspection failed: $file"
@@ -56,7 +62,10 @@ done
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 [[ -d "$XDG_RUNTIME_DIR" && -O "$XDG_RUNTIME_DIR" && ! -L "$XDG_RUNTIME_DIR" ]] || fail "Invalid runtime directory: $XDG_RUNTIME_DIR"
 [[ "$(stat -c %a "$XDG_RUNTIME_DIR")" == 700 ]] || fail 'XDG_RUNTIME_DIR must have mode 0700.'
-export ANLAND_SOCKET="${ANLAND_SOCKET:-/run/display.sock}"
+if [[ -n $socket_arg && -n ${ANLAND_SOCKET:-} && $socket_arg != "$ANLAND_SOCKET" ]]; then
+    fail 'Socket argument conflicts with ANLAND_SOCKET.'
+fi
+export ANLAND_SOCKET="${socket_arg:-${ANLAND_SOCKET:-/run/display.sock}}"
 # Boot ordering belongs to deniald's deferred connector, not the launcher.
 # --check stays a strict, non-starting preflight; a real session waits/reopens
 # in its signal-aware event loop when the daemon/consumer appears later.
@@ -67,6 +76,7 @@ elif [[ ! -S "$ANLAND_SOCKET" ]]; then
 fi
 render="${ANLAND_DRM_DEVICE:-/dev/dri/renderD128}"
 [[ -c "$render" && -r "$render" && -w "$render" ]] || fail "Render device is not accessible: $render"
+export ANLAND_DRM_DEVICE="$render"
 # Preserve the caller's proven Mesa/GBM settings; never change clocks or drivers.
 for process in deniald niri niri-anland Hyprland kwin_wayland gnome-shell mango sway gamescope weston; do
     if pgrep -u "$(id -u)" -x "$process" >/dev/null; then
@@ -79,7 +89,7 @@ export DENIAL_ANLAND_DESKTOP=$full
 xwayland=${DENIAL_ANLAND_XWAYLAND:-$full}
 [[ $xwayland == 0 || $xwayland == 1 ]] || fail 'DENIAL_ANLAND_XWAYLAND must be 0 or 1.'
 if [[ $xwayland == 1 ]]; then
-    command -v Xwayland >/dev/null || fail 'Install xorg-xwayland or set DENIAL_ANLAND_XWAYLAND=0.'
+    command -v Xwayland >/dev/null || fail 'Install Xwayland or set DENIAL_ANLAND_XWAYLAND=0.'
     export XWAYLAND_GBM_DEVICE="${XWAYLAND_GBM_DEVICE:-$render}"
 else
     args+=(--no-xwayland)
@@ -90,6 +100,7 @@ export DENIAL_SHELL_PROFILE="${DENIAL_SHELL_PROFILE:-desktop}"
 export DENIAL_SUPER_MODIFIER="${DENIAL_SUPER_MODIFIER:-super}"
 [[ $DENIAL_SUPER_MODIFIER == super || $DENIAL_SUPER_MODIFIER == alt ]] || fail 'DENIAL_SUPER_MODIFIER must be super or alt.'
 output_config="${DENIAL_ANLAND_OUTPUT_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/denial/anland-outputs.conf}"
+[[ $output_config == /* && ! -L $output_config ]] || fail 'Output preferences require an absolute path without a symlink.'
 args+=(--output-config "$output_config")
 export DENIAL_COMPOSITOR_BINARY="${DENIAL_COMPOSITOR_BINARY:-$base/deniald}"
 export DENIAL_CONTROL_TOOL="${DENIAL_CONTROL_TOOL:-$bin/denialctl}"
@@ -106,7 +117,6 @@ if [[ "$mode" == check ]]; then
     exit 0
 fi
 # Create only on an explicitly requested real session, never build/install/--check.
-[[ ! -L $output_config ]] || fail 'Output preferences must not be a symlink.'
 if [[ ! -e $output_config ]]; then
     (umask 077; mkdir -p -- "$(dirname -- "$output_config")" &&
         set -o noclobber && printf '# Denial Anland logical output preferences\n' > "$output_config") || fail 'Cannot create output preferences.'
@@ -128,4 +138,4 @@ if [[ $full == 1 ]]; then
 else
     printf 'Starting Denial compositor and embedded shell only.\n' >&2
 fi
-exec "$base/deniald" "${args[@]}"
+exec "$base/deniald" "${args[@]}" "${extra_args[@]}"

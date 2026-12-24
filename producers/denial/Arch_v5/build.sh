@@ -4,7 +4,7 @@
 # Cache: WORKDIR / DENIAL_CACHE; packages: ARTIFACTS_DIR (default $WORKDIR/packages).
 # auto verifies prepared inputs or builds missing ones; build selects Impeller+Ganesh/Vulkan/no-LTO/no-GTK.
 # prepared never compiles an engine; ANLAND_OFFLINE=1 requires synchronized source/dependency caches.
-# ANLAND_WITH_DE=0 omits desktop; JOBS=2 limits builds; ANLAND_INSTALL=1 explicitly installs packages.
+# ANLAND_WITH_DE=1 adds the optional desktop; JOBS=2 limits builds; ANLAND_INSTALL=1 explicitly installs packages.
 # Only finished native packages are emitted; no desktop is started/restarted.
 if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
     printf 'execute build.sh with bash; do not source it into an interactive shell\n' >&2
@@ -153,7 +153,7 @@ source "$SCRIPT_DIR/sources.conf" || die 'cannot read sources.conf'
 JOBS=${JOBS:-2}
 ANLAND_PKGREL=${ANLAND_PKGREL:-2}
 ANLAND_DE_PKGREL=${ANLAND_DE_PKGREL:-2}
-ANLAND_WITH_DE=${ANLAND_WITH_DE:-1}
+ANLAND_WITH_DE=${ANLAND_WITH_DE:-0}
 ANLAND_WITH_DEPS=${ANLAND_WITH_DEPS:-0}
 ANLAND_OFFLINE=${ANLAND_OFFLINE:-0}
 ANLAND_INSTALL=${ANLAND_INSTALL:-0}
@@ -695,9 +695,9 @@ verify_engine_symbols() {
 }
 build_flutter_engine() {
     # The locked depot_tools ninja wrapper imports pipes, removed in Python 3.13.
-    # Use Arch's native binary, not the Python wrapper selected by the depot PATH.
+    # Use the distribution's native binary to avoid the depot_tools wrapper.
     local native_ninja=/usr/bin/ninja
-    [[ -x $native_ninja ]] || die 'native Ninja missing (install the Arch ninja package)'
+    [[ -x $native_ninja ]] || die 'native Ninja missing at /usr/bin/ninja'
     run "$native_ninja" --version
     local identity generated_source="$FLUTTER/engine/src" rc
     local checkout_depot="$FLUTTER/engine/src/flutter/third_party/depot_tools"
@@ -810,9 +810,13 @@ prepare_engine() {
 
 prepare_flutter_tools() {
     local adapter_identity
+    local -a kit_args=()
+    if [[ $ANLAND_WITH_DE == 1 ]]; then
+        kit_args=(--plugin-kit-script "$SOURCE/tools/prepare-denial-plugin-kit")
+    fi
     adapter_identity=$(declare -f prepare_flutter_tools | sha256sum | awk '{print $1}') || die 'cannot identify Flutter tool adapter'
     run python3 - --flutter-root "$FLUTTER" \
-        --flutter-revision "$FLUTTER_REV" --plugin-kit-script "$SOURCE/tools/prepare-denial-plugin-kit" \
+        --flutter-revision "$FLUTTER_REV" "${kit_args[@]}" \
         --output "$FLUTTER_EMBEDDER" --adapter-identity "$adapter_identity" <<'PY'
 """Prepare managed Flutter tool inputs for Denial's non-GTK Linux embedder.
 
@@ -842,7 +846,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--flutter-root', type=Path, required=True)
     parser.add_argument('--flutter-revision', required=True)
-    parser.add_argument('--plugin-kit-script', type=Path, required=True)
+    parser.add_argument('--plugin-kit-script', type=Path)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--adapter-identity', required=True)
     args = parser.parse_args()
@@ -859,11 +863,6 @@ def main():
         linux_source, '    UnpackLinux(targetPlatform),',
         '    // Denial supplies its own embedder; do not unpack the GTK runner.',
         'Linux bundle dependency graph')
-    kit_source = args.plugin_kit_script.read_text()
-    kit = replace_once(
-        kit_source,
-        "'flutter_patched_sdk', 'flutter_linux', 'libflutter_linux_gtk.so',",
-        "'flutter_patched_sdk',", 'plugin kit engine artifact list')
     config = json.loads(config_bytes)
     for package in config['packages']:
         package['rootUri'] = ('../' if package['name'] == 'flutter_tools' else
@@ -877,13 +876,18 @@ def main():
         'helper_sha256': args.adapter_identity,
         'source_linux_sha256': digest(linux_source.encode()),
         'source_config_sha256': digest(config_bytes),
-        'source_kit_sha256': digest(kit_source.encode()),
     }
     generated = {
         'packages/flutter_tools/lib/src/build_system/targets/linux.dart': linux,
         'packages/flutter_tools/.dart_tool/package_config.json': config_text,
-        'prepare-denial-plugin-kit': kit,
     }
+    if args.plugin_kit_script:
+        kit_source = args.plugin_kit_script.read_text()
+        marker['source_kit_sha256'] = digest(kit_source.encode())
+        generated['prepare-denial-plugin-kit'] = replace_once(
+            kit_source,
+            "'flutter_patched_sdk', 'flutter_linux', 'libflutter_linux_gtk.so',",
+            "'flutter_patched_sdk',", 'plugin kit engine artifact list')
     tool_paths = ['bin', 'lib', 'templates', 'static', 'pubspec.yaml', 'pubspec.lock', 'LICENSE']
     copied = {}
     for name in tool_paths:
@@ -933,7 +937,7 @@ def main():
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(text)
     receipt.write_text(json.dumps(marker, indent=2) + '\n')
-    print(f'Prepared non-GTK Flutter tools and plugin-kit adapter: {output}')
+    print(f'Prepared non-GTK Flutter tools: {output}')
 
 
 if __name__ == '__main__':
@@ -999,15 +1003,26 @@ prepare_flutter() {
 }
 fetch_dependencies() {
     log 'Fetch Cargo and Pub dependencies using their upstream lockfiles'
-    local manifest app
-    local manifests=(compositor) apps=(packages/denial_flutter_sdk dart_shell)
+    local app key revision url tree lock="$SOURCE/settings/SOURCE_LOCK.json"
+    local apps=(packages/denial_flutter_sdk dart_shell)
+    run cargo fetch --manifest-path "$SOURCE/compositor/Cargo.toml" --locked --target aarch64-unknown-linux-gnu "${network[@]}"
     if [[ $ANLAND_WITH_DE == 1 ]]; then
-        manifests+=(native_app)
-        apps+=(plugins/denial_desktop settings_app polkit_app packages/denial_sdk packages/denial_plugin_manager plugin_manager_app)
+        apps+=(plugins/denial_desktop packages/denial_sdk)
+        # The Settings workspace resolves GPUI by a sibling path. Isolate each
+        # lock in the cache so upgrades and offline rebuilds cannot mix commits.
+        export DENIAL_SETTINGS_SOURCE_ROOT="$WORKDIR/src/settings-$DENIAL_REV"
+        export DENIAL_SETTINGS_TARGET="$WORKDIR/cargo-target-settings" DENIAL_BUILD_JOBS="$JOBS"
+        for key in denial_apps gpui; do
+            revision=$(jq -er ".$key.revision" "$lock") || die "missing $key revision"
+            url=$(jq -er ".$key.repository" "$lock") || die "missing $key URL"
+            [[ $revision =~ ^[0-9a-f]{40}$ ]] || die "invalid $key revision"
+            tree="$DENIAL_SETTINGS_SOURCE_ROOT/${key//_/-}"
+            checkout "$tree" "$url" "$revision"
+            [[ -z $(git -C "$tree" status --porcelain) ]] || die "modified sources preserved: $tree"
+        done
+        run cargo fetch --manifest-path "$DENIAL_SETTINGS_SOURCE_ROOT/denial-apps/apps/settings/Cargo.toml" \
+            --locked --target aarch64-unknown-linux-gnu "${network[@]}"
     fi
-    for manifest in "${manifests[@]}"; do
-        run cargo fetch --manifest-path "$SOURCE/$manifest/Cargo.toml" --locked --target aarch64-unknown-linux-gnu "${network[@]}"
-    done
     for app in "${apps[@]}"; do
         in_dir "$SOURCE/$app" "${flutter[@]}" pub get --enforce-lockfile "${network[@]}"
     done
@@ -1045,14 +1060,12 @@ build_aot() {
     check_elf "$BUILD/$app/lib/libapp.so"
 }
 build_desktop() {
-    log 'Build native app runner, Polkit, portal and Plugin Manager'
-    run cargo build --manifest-path "$SOURCE/native_app/Cargo.toml" --release --locked --offline --jobs "$JOBS"
+    log 'Build GPUI Settings, Polkit, the plugin manager and the portal'
     run cargo build --manifest-path "$SOURCE/compositor/Cargo.toml" --release --locked --offline --jobs "$JOBS" \
-        -p denial -p denial-polkit-agent -p denial-portal --features anland --bin denial-polkit-agent --bin denial-portal
-    local app name input="$BUILD/kit-input" release="$BUILD/kit-input/prebuilt/flutter-engine/linux-arm64-release"
-    for app in settings_app polkit_app plugin_manager_app; do build_aot "$app"; done
-    in_dir "$SOURCE/packages/denial_plugin_manager" "$ENGINE/dart-sdk/bin/dart" compile exe \
-        bin/denial_plugins.dart "--output=$BUILD/denial-plugins"
+        -p denial-portal --bin denial-portal
+    local settings="$SOURCE/tools/denial-settings" stage="$BUILD/desktop-stage"
+    run env CARGO_NET_OFFLINE=true "$settings" build
+    local name input="$BUILD/kit-input" release="$BUILD/kit-input/prebuilt/flutter-engine/linux-arm64-release"
     # Upstream's runtime build-kit format is generated, not a hand-maintained source lock.
     run rm -rf -- "$input" "$BUILD/plugin-build-kit"
     run mkdir -p "$release"
@@ -1067,6 +1080,25 @@ build_desktop() {
     run python3 "$FLUTTER_EMBEDDER/prepare-denial-plugin-kit" --source-root "$input" --source-revision "$DENIAL_REV" \
         --flutter-root "$FLUTTER_EMBEDDER" --flutter-revision "$FLUTTER_REV" --engine-root "$(dirname -- "$(dirname -- "$ENGINE")")" \
         --engine-source-root "$FLUTTER/engine" --engine-target "${ENGINE##*/}" --platform linux-arm64 --output "$BUILD/plugin-build-kit"
+    run rm -rf -- "$stage"
+    run mkdir -p "$stage"
+    run "$settings" stage "$stage"
+    local backend
+    backend=$("$settings" plugins-path) || die 'cannot locate denial-plugins'
+    run "$SOURCE/tools/stage-denial-plugin-manager" "$stage" "$backend" "$BUILD/plugin-build-kit" "$ENGINE/dart-sdk"
+    run install -Dm755 "$CARGO_TARGET_DIR/release/denial-portal" "$stage/usr/bin/denial-portal"
+}
+
+check_desktop() {
+    local prefix="$BUILD/package-check/usr" file
+    for file in denial-settings denial-polkit-agent denial-portal denial-plugins; do
+        check_elf "$prefix/bin/$file"
+    done
+    run cmp "$SOURCE/settings/SOURCE_LOCK.json" "$prefix/share/denial/settings/SOURCE_LOCK.json"
+    run cmp "$prefix/lib/denial/plugin-build-kit/runtime/.denial-ui-source.json" \
+        "$prefix/lib/denial-anland/wm/shell/.denial-ui-source.json"
+    run "$prefix/lib/denial/dart-sdk/bin/dart" --version
+    run "$prefix/bin/denial-plugins" --help
 }
 record_package_outputs() {
     # Workflow version and verification evidence stay in the build cache/log.
@@ -1193,14 +1225,7 @@ package_all() {
     run "$BUILD/package-check/usr/bin/denial" --help
     run "$BUILD/package-check/usr/bin/denial" --version
     if [[ $ANLAND_WITH_DE == 1 ]]; then
-        for file in "$runtime/desktop/native/"*; do [[ $file == *.json ]] || check_elf "$file"; done
-        for app in settings:denial-settings polkit:denial-app plugins:denial-plugin-manager; do
-            check_elf "$runtime/desktop/${app%%:*}/lib/libapp.so"
-            run "$runtime/desktop/${app%%:*}/${app#*:}" --bundle "$runtime/desktop/${app%%:*}" \
-                --engine "$runtime/flutter/lib/libflutter_engine.so" --check
-        done
-        run "$runtime/desktop/settings/denial-settings" --welcome --check
-        run "$runtime/desktop/native/denial-plugins" --help
+        check_desktop
         for file in usr/lib/systemd/user/denial-session.target usr/lib/systemd/user/denial-polkit-agent.service \
             usr/lib/systemd/user/denial-portal.service usr/share/xdg-desktop-portal/portals/denial.portal \
             usr/share/xdg-desktop-portal/denial-portals.conf \
@@ -1221,7 +1246,7 @@ package_all() {
 build_deps=(base-devel cmake ninja rust python git curl jq pkgconf binutils libarchive gnupg dbus
             bash coreutils util-linux procps-ng ca-certificates glibc gcc-libs tar unzip zip xz zlib
             libpipewire libpulse libglvnd mesa libdrm libinput seatd libxkbcommon xkeyboard-config
-            systemd-libs pam polkit fontconfig freetype2 wayland)
+            systemd-libs pam fontconfig freetype2 wayland)
 # Dependencies of the KDE Arch Xwayland recipe (makepkg does not install them).
 build_deps+=(meson xorgproto xtrans libxkbfile xorg-font-util wayland-protocols mesa-libgl systemd
              nettle libepoxy libxfont2 pixman xorg-server-common libxcvt libxau libtirpc libei libxshmfence libdecor)
@@ -1230,20 +1255,14 @@ build_deps+=(meson xorgproto xtrans libxkbfile xorg-font-util wayland-protocols 
 # Keep full-desktop packages' external dependencies available on clean workers;
 # installing them never implies enabling/restarting any desktop service.
 if [[ $ANLAND_WITH_DE == 1 ]]; then
-    build_deps+=(xdg-utils zenity xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr)
+    build_deps+=(polkit vulkan-icd-loader xdg-utils zenity xdg-desktop-portal xdg-desktop-portal-gtk xdg-desktop-portal-wlr)
 fi
-if [[ $ANLAND_DENIAL_DISTRO == ubuntu2604 ]]; then
-    # Ubuntu reuses this exact engine/AOT implementation and supplies only native packaging.
-    source "$SCRIPT_DIR/build.sh" || die 'cannot load Ubuntu package functions'
-    ubuntu_preflight
-    ubuntu_dependencies
-elif [[ $ANLAND_DENIAL_DISTRO == debian13 ]]; then
-    # Same engine/AOT backend; Debian supplies only distro preflight and packaging.
-    source "$SCRIPT_DIR/build.sh" || die 'cannot load Debian package functions'
-    debian_preflight
-    debian_dependencies
+if [[ $ANLAND_DENIAL_DISTRO == debian13 || $ANLAND_DENIAL_DISTRO == ubuntu2604 ]]; then
+    source "$SCRIPT_DIR/build.sh" || die 'cannot load deb package functions'
+    deb_preflight
+    deb_dependencies
     if [[ $ANLAND_STAGE == check ]]; then
-        printf 'DEBIAN13_RECIPE_OK denial (no compilation or graphical test)\n'
+        printf '%s_RECIPE_OK denial (no compilation or graphical test)\n' "${ANLAND_DENIAL_DISTRO^^}"
         exit 0
     fi
 elif [[ $ANLAND_DENIAL_DISTRO == fedora4[345] ]]; then
@@ -1262,22 +1281,21 @@ else
     missing=$(pacman -T "${build_deps[@]}") || die "missing dependencies: $missing (use ANLAND_WITH_DEPS=1)"
 fi
 prepare_sources
-if [[ $ANLAND_DENIAL_DISTRO == debian13 && $ANLAND_STAGE == prepare ]]; then
-    prepare_debian_rust
-    prepare_xwayland
-    printf 'DEBIAN13_PREPARED denial (no engine/AOT compilation or graphical test)\n'
-    exit 0
+if [[ $ANLAND_DENIAL_DISTRO == debian13 || $ANLAND_DENIAL_DISTRO == ubuntu2604 ]]; then
+    prepare_deb_rust
+    if [[ $ANLAND_STAGE == prepare ]]; then
+        prepare_xwayland
+        printf '%s_PREPARED denial (no engine/AOT compilation or graphical test)\n' "${ANLAND_DENIAL_DISTRO^^}"
+        exit 0
+    fi
+elif [[ $ANLAND_DENIAL_DISTRO == fedora4[345] ]]; then
+    if [[ $ANLAND_STAGE == prepare ]]; then
+        fedora_xwayland
+        printf 'FEDORA%s_PREPARED denial\n' "${ANLAND_DENIAL_DISTRO#fedora}"
+        exit 0
+    fi
+    prepare_fedora_rust
 fi
-if [[ $ANLAND_DENIAL_DISTRO == fedora4[345] && $ANLAND_STAGE == prepare ]]; then
-    fedora_xwayland
-    printf 'FEDORA%s_PREPARED denial\n' "${ANLAND_DENIAL_DISTRO#fedora}"
-    exit 0
-fi
-case $ANLAND_DENIAL_DISTRO in
-    debian13) prepare_debian_rust ;;
-    ubuntu2604) prepare_ubuntu_rust ;;
-    fedora43|fedora44|fedora45) prepare_fedora_rust ;;
-esac
 prepare_engine
 prepare_flutter
 fetch_dependencies
