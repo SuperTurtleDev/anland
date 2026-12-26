@@ -51,10 +51,20 @@ use crate::niri::{Niri, RedrawState, State};
 use crate::render_helpers::{resources, shaders, RenderCtx, RenderTarget};
 use crate::utils::get_monotonic_time;
 
-/// How often we poll the consumer for input, buffer-ready and reconnects.
-/// Kept at 1 ms so buffer-ready (our "vblank") is picked up with minimal
-/// latency; the anland lockstep throughput is bound by this plus the render.
+/// Keep the original input and buffer-ready cadence while connected.
 const POLL_INTERVAL: Duration = Duration::from_millis(1);
+const MAX_RECONNECT_INTERVAL: Duration = Duration::from_millis(64);
+
+/// A detached consumer has no frames to present. Retry quickly on brief
+/// surface changes, then back off until the Android window returns.
+fn next_poll_interval(current: Duration, busy: bool) -> Duration {
+    if busy {
+        POLL_INTERVAL
+    } else {
+        current.saturating_mul(2).min(MAX_RECONNECT_INTERVAL)
+    }
+}
+
 const DISPLAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const INPUT_BATCH: usize = 64;
 
@@ -356,7 +366,8 @@ impl Anland {
             warn!("anland: failed to start camera engine");
         }
 
-        let timer = Timer::from_duration(POLL_INTERVAL);
+        let mut interval = POLL_INTERVAL;
+        let timer = Timer::from_duration(interval);
         niri.event_loop
             .insert_source(timer, move |_, _, state| {
                 // Reconnect and buffer-ready handling.
@@ -365,9 +376,11 @@ impl Anland {
 
                 // Keep Backspace, Enter and following text in wire order while
                 // the temporary map is published and held for the X11 client.
+                let mut input_drained = false;
                 if !Self::advance_text_keyboard(state) {
                     for _ in 0..INPUT_BATCH {
                         let Some(event) = state.backend.anland().poll_input(&mut state.niri) else {
+                            input_drained = true;
                             break;
                         };
                         state.process_input_event(event);
@@ -380,7 +393,20 @@ impl Anland {
                     }
                 }
                 state.refresh_and_flush_clients();
-                TimeoutAction::ToDuration(POLL_INTERVAL)
+
+                // A full batch can leave translated tablet events queued even
+                // after the consumer disconnects. Wait for an empty read.
+                let backend = state.backend.anland();
+                let busy = !input_drained
+                    || backend.primary.client.connected()
+                    || !backend.external_displays.is_empty()
+                    || !backend.retiring.is_empty()
+                    || !backend.primary.pending_input_releases.is_empty()
+                    || backend.text_keyboard.is_some()
+                    || backend.pending_text.is_some()
+                    || backend.display_response.is_some();
+                interval = next_poll_interval(interval, busy);
+                TimeoutAction::ToDuration(interval)
             })
             .expect("failed to insert anland poll timer");
     }
@@ -1768,5 +1794,27 @@ impl AnlandOutput {
         self.consumer_dmabufs[idx as usize] = Some(dmabuf);
 
         RenderResult::Submitted
+    }
+}
+
+#[cfg(test)]
+mod poll_tests {
+    use super::*;
+
+    #[test]
+    fn detached_backoff_resets_on_the_first_busy_tick() {
+        let mut interval = POLL_INTERVAL;
+        for ms in [2, 4, 8, 16, 32, 64, 64, 64] {
+            interval = next_poll_interval(interval, false);
+            assert_eq!(interval, Duration::from_millis(ms));
+        }
+        for _ in 0..3 {
+            interval = next_poll_interval(interval, true);
+            assert_eq!(interval, Duration::from_millis(1));
+        }
+        assert_eq!(
+            next_poll_interval(interval, false),
+            Duration::from_millis(2)
+        );
     }
 }
