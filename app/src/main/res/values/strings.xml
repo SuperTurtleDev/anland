@@ -17,6 +17,8 @@
     <string name="dialog_ok">OK</string>
 
     <!-- WlSettingsActivity -->
+    <string name="android_ime">Use Android input method</string>
+    <string name="android_ime_tip">When off, new text fields will not open the Android soft keyboard (an already open keyboard disappears after losing focus); hardware keyboards are unaffected. Takes effect on the next input request.</string>
     <string name="ime_mode_tip">When the soft keyboard opens, the wayland window:</string>
     <string name="ime_mode_inset">Inset (surface shrinks above the keyboard, client reflows)</string>
     <string name="ime_mode_overlay">Overlay (keyboard floats over the window, surface unchanged)</string>

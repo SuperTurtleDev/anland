@@ -29,6 +29,20 @@ public class WlSettingsActivity extends Activity {
         plugins.setOnClickListener(v -> startActivity(new android.content.Intent(this, com.anlandnext.awl.AwlPluginSettingsActivity.class)));
         root.addView(plugins);
 
+        /* ---- Android IME enable (daemon config android_ime; lazy) ---- */
+        android.widget.Switch androidImeSw = new android.widget.Switch(this);
+        androidImeSw.setText(R.string.android_ime);
+        int gotAndroidIme = WlBinder.configGet("android_ime");
+        androidImeSw.setChecked(gotAndroidIme != 0);   /* default on; daemon down/unknown → on */
+        /* listener AFTER the initial state: opening the page must not fire a write back */
+        androidImeSw.setOnCheckedChangeListener((b, on) ->
+                WlBinder.configSet("android_ime", on ? 1 : 0));
+        root.addView(androidImeSw);
+
+        TextView androidImeTip = new TextView(this);
+        androidImeTip.setText(R.string.android_ime_tip);
+        root.addView(androidImeTip);
+
         /* ---- IME display mode ---- */
         TextView imeTip = new TextView(this);
         imeTip.setText(R.string.ime_mode_tip);
