@@ -155,7 +155,7 @@ public class AwlWindowActivity extends Activity {
     private int surCursor, surAnchor;   /* char indices into surText */
     private int imeHint, imePurpose;    /* zwp_text_input content type */
     private final int[] imeRect = new int[4];   /* cursor rect (surface coords) */
-    private boolean imeWanted;          /* input wanted (kept across detach, basis for reopening) */
+    private boolean imeWanted;          /* deferred show for this attachment only */
     private String compText = "";       /* mirror of the preedit we sent (inserted at surCursor) */
     private int compCursor;             /* char cursor inside the preedit */
 
@@ -254,11 +254,11 @@ public class AwlWindowActivity extends Activity {
             if (code == C_IME_SHOW) {
                 int hint = data.readInt();
                 int purpose = data.readInt();
-                runOnUiThread(() -> onImeShow(hint, purpose));
+                postIme(() -> onImeShow(hint, purpose));
                 return true;
             }
             if (code == C_IME_HIDE) {
-                runOnUiThread(this::onImeHideCmd);
+                postIme(AwlWindowActivity.this::onImeHide);
                 return true;
             }
             if (code == C_IME_STATE) {
@@ -268,8 +268,8 @@ public class AwlWindowActivity extends Activity {
                 int cw = data.readInt(), ch = data.readInt();
                 int fl = data.readInt();
                 String text = data.readString();
-                runOnUiThread(() -> onImeState(text, curB, ancB, hint, purpose,
-                                              cx, cy, cw, ch, fl));
+                postIme(() -> onImeState(text, curB, ancB, hint, purpose,
+                                         cx, cy, cw, ch, fl));
                 return true;
             }
             if (code == C_CLIP_WRITE) {
@@ -303,8 +303,10 @@ public class AwlWindowActivity extends Activity {
             return super.onTransact(code, data, reply, flags);
         }
 
-        private void onImeHideCmd() {
-            onImeHide();
+        private void postIme(Runnable command) {
+            runOnUiThread(() -> {
+                if (ctrl == this && attached) command.run();
+            });
         }
     }
 
@@ -410,10 +412,9 @@ public class AwlWindowActivity extends Activity {
         boolean firstBind = id < 0;
         if (ctrl != null) { ctrl.audio.setActive(false); ctrl.camera.ownerGone(); ctrl.anw.close(); }
         if (!firstBind) {   /* switching away from a bound window */
-            if (attached) AwlClient.pause(id, host);   /* daemon detaches the old id */
+            detachSurface();   /* daemon detaches the old id */
             setPointerCaptureMode(CAPTURE_NONE, 0, 0, 0, 0);   /* the old window's constraint does not carry over */
             LIVE.remove(id);
-            attached = false;
         }
         id = newId;
         host = HOST_SEQ.incrementAndGet();
@@ -554,9 +555,8 @@ public class AwlWindowActivity extends Activity {
             }
             @Override public void surfaceDestroyed(SurfaceHolder holder) {
                 stopPlugins();
-                if (attached) AwlClient.pause(id, host);
+                detachSurface();
                 if (ctrl != null) { ctrl.audio.setActive(false); ctrl.camera.setActive(false); ctrl.anw.setActive(false); }
-                attached = false;
                 stopRefreshListener();
             }
         });
@@ -647,6 +647,14 @@ public class AwlWindowActivity extends Activity {
             final android.graphics.Bitmap fb = bmp;
             runOnUiThread(() -> { taskIcon = fb; applyTaskDescription(); });
         }, "awl-icon").start();
+    }
+
+    private void detachSurface() {
+        // The daemon drops ctrl before synthesizing keyboard leave. Its HIDE
+        // may never arrive, so only a fresh SHOW can reopen after reattach.
+        if (imeWanted) onImeHide();
+        if (attached) AwlClient.pause(id, host);
+        attached = false;
     }
 
     /** Report the Surface to the daemon (shared by first attach / resume re-attach).
@@ -820,8 +828,7 @@ public class AwlWindowActivity extends Activity {
         /* treat as minimize: daemon full detach (rendering resources freed,
          * wayland window kept alive). Clear attached locally too —
          * onResume/surfaceChanged re-attach from there */
-        AwlClient.pause(id, host);
-        attached = false;
+        detachSurface();
         Awl.release();
         Awl.unregisterCallback(winEvents);
         Log.i(TAG, "win " + id + " PAUSE");
@@ -962,7 +969,7 @@ public class AwlWindowActivity extends Activity {
 
     /** Focus may arrive late (surfaceChanged precedes onWindowFocusChanged) → show as soon as ready */
     private void tryShowIme() {
-        if (!imeWanted || !hasWindowFocus() || imm == null) {
+        if (!attached || !imeWanted || !hasWindowFocus() || imm == null) {
             Log.i(TAG, "win " + id + ": ime show deferred (wanted=" + imeWanted
                     + " focus=" + hasWindowFocus() + ")");
             return;

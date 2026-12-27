@@ -29,6 +29,31 @@ public class WlSettingsActivity extends Activity {
         plugins.setOnClickListener(v -> startActivity(new android.content.Intent(this, com.anlandnext.awl.AwlPluginSettingsActivity.class)));
         root.addView(plugins);
 
+        /* ---- Android IME enable (daemon config android_ime; lazy) ---- */
+        android.widget.Switch androidImeSw = new android.widget.Switch(this);
+        androidImeSw.setText(R.string.android_ime);
+        int gotAndroidIme = WlBinder.configGet("android_ime");
+        boolean available = gotAndroidIme == 0 || gotAndroidIme == 1;
+        androidImeSw.setEnabled(available);
+        androidImeSw.setChecked(gotAndroidIme != 0);
+        // Handle both taps and thumb drags. Restoring the confirmed value is a no-op.
+        boolean[] confirmed = { androidImeSw.isChecked() };
+        androidImeSw.setOnCheckedChangeListener((button, on) -> {
+            if (on == confirmed[0]) return;
+            if (WlBinder.configSet("android_ime", on ? 1 : 0) == 0) {
+                confirmed[0] = on;
+            } else {
+                button.setChecked(confirmed[0]);
+                android.widget.Toast.makeText(this, R.string.android_ime_save_failed,
+                        android.widget.Toast.LENGTH_SHORT).show();
+            }
+        });
+        root.addView(androidImeSw);
+
+        TextView androidImeTip = new TextView(this);
+        androidImeTip.setText(available ? R.string.android_ime_tip : R.string.android_ime_unavailable);
+        root.addView(androidImeTip);
+
         /* ---- IME display mode ---- */
         TextView imeTip = new TextView(this);
         imeTip.setText(R.string.ime_mode_tip);

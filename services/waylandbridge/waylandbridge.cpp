@@ -1180,6 +1180,11 @@ static AIBinder* ctrl_of(uint64_t id) {
 }
 
 static void cb_ime_show(void* user, uint64_t id, uint32_t hint, uint32_t purpose) {
+    if (!awl_ime_android_enabled()) {
+        LOGI("window %llu: ime show suppressed (android_ime disabled)",
+             (unsigned long long)id);
+        return;
+    }
     LOGI("window %llu: ime show (hint=%u purpose=%u)",
          (unsigned long long)id, hint, purpose);
     {
@@ -1218,6 +1223,7 @@ static void cb_ime_state(void* user, uint64_t id, const char* text,
                          uint32_t hint, uint32_t purpose,
                          int32_t cx, int32_t cy, int32_t cw, int32_t ch,
                          uint32_t flags) {
+    if (!awl_ime_android_enabled()) return;
     {
         std::lock_guard<std::mutex> lk(g_state_lock);
         auto it = g_wins.find(id);
@@ -1245,6 +1251,7 @@ static void cb_ime_state(void* user, uint64_t id, const char* text,
  * restores the IME context instantly (segmentation/prediction).
  * Called at the end of SURFACE handling (ctrl already registered). */
 static void ime_reopen_on_attach(uint64_t id) {
+    if (!awl_ime_android_enabled()) return;
     AIBinder* ctrl = nullptr;
     awl_win_state snap;
     {
@@ -1447,7 +1454,10 @@ static awl_window_callbacks_t k_cbs = {
  * from the wayland client app itself (SURFACE uid pass); toggled over
  * CFG_GET/SET as 0/1 or by hand in config.json (new windows only).
  * "xwayland_scale" (default true): apply the daemon zoom to XWayland resize
- * commands; toggled over CFG_GET/SET or by hand in config.json. */
+ * commands; toggled over CFG_GET/SET or by hand in config.json.
+ * "android_ime" (default true): allow Android soft-keyboard IME requests.
+ * false suppresses new show/state/reopen pushes (lazy: an already shown panel
+ * stays until focus loss/reattach); toggled over CFG_GET/SET or by hand. */
 
 #define AWL_CFG_PATH "/data/adb/modules/anland-awl/config.json"
 
@@ -1470,18 +1480,34 @@ static bool cfg_domain(const std::string& key, int* lo, int* hi) {
     if (key == "scale_mode") { *lo = 0; *hi = 2; return true; }
     if (key == "xwayland_scale") { *lo = 0; *hi = 1; return true; }
     if (key == "auto_attach") { *lo = 0; *hi = 1; return true; }
+    if (key == "android_ime") { *lo = 0; *hi = 1; return true; }
     return false;
 }
 
 /* single-key file scan: first integer after the "key" colon (no JSON dependency; the file is daemon-written only) */
-static int cfg_parse_int(const char* buf, const char* key) {
+static const char* cfg_value(const char* buf, const char* key) {
     char pat[32];
     snprintf(pat, sizeof(pat), "\"%s\"", key);
     const char* p = strstr(buf, pat);
+    if (!p) return nullptr;
+    p = strchr(p + strlen(pat), ':');
+    return p ? p + 1 : nullptr;
+}
+
+static int cfg_parse_int(const char* buf, const char* key) {
+    const char* p = cfg_value(buf, key);
+    return p ? atoi(p) : -1;
+}
+
+// Only literal JSON integers 0 and 1 are valid. atoi("true") would disable IME.
+static int cfg_parse_android_ime(const char* buf) {
+    const char* p = cfg_value(buf, "android_ime");
     if (!p) return -1;
-    p = strchr(p + strlen(pat) - 1, ':');
-    if (!p) return -1;
-    return atoi(p + 1);
+    p += strspn(p, " \t\r\n");
+    if (*p != '0' && *p != '1') return -1;
+    int value = *p++ - '0';
+    p += strspn(p, " \t\r\n");
+    return *p == ',' || *p == '}' ? value : -1;
 }
 
 /* same, string value: contents of the first quoted token after the colon
@@ -1504,7 +1530,8 @@ static int cfg_parse_str(const char* buf, const char* key, char* out, size_t n) 
     return 0;
 }
 
-static void cfg_save_locked(void) {
+// For the IME switch, persist the proposed value before publishing it to readers.
+static bool cfg_save_locked(int android_ime = awl_ime_android_enabled()) {
     /* manual-only keys: carry the FILE's current values over verbatim (a
      * hand edit made while the daemon runs survives this rewrite), falling
      * back to the effective startup values when absent/unreadable */
@@ -1527,19 +1554,22 @@ static void cfg_save_locked(void) {
     char tmp[128];
     snprintf(tmp, sizeof(tmp), "%s.tmp", AWL_CFG_PATH);
     FILE* f = fopen(tmp, "w");
-    if (!f) { LOGE("config save open %s: %s", tmp, strerror(errno)); return; }
-    fprintf(f, "{\n  \"zoom\": %d,\n  \"init_w\": %d,\n  \"init_h\": %d,\n"
+    if (!f) { LOGE("config save open %s: %s", tmp, strerror(errno)); return false; }
+    int written = fprintf(f, "{\n  \"zoom\": %d,\n  \"init_w\": %d,\n  \"init_h\": %d,\n"
                "  \"scale_mode\": %d,\n  \"xwayland_scale\": %d,\n"
-               "  \"auto_attach\": %d,\n"
+               "  \"auto_attach\": %d,\n  \"android_ime\": %d,\n"
                "  \"runtime_dir\": \"%s\",\n  \"socket_listen\": %d\n}\n",
             g_cfg_zoom, g_cfg_init_w, g_cfg_init_h, g_cfg_scale_mode,
             g_cfg_xwayland_scale.load(std::memory_order_relaxed) ? 1 : 0,
             g_cfg_auto_attach ? 1 : 0,
+            android_ime,
             rt, sl);
-    if (fclose(f) != 0)
-        LOGE("config save flush: %s", strerror(errno));
-    if (rename(tmp, AWL_CFG_PATH) != 0)
-        LOGE("config rename %s: %s", AWL_CFG_PATH, strerror(errno));
+    if (fclose(f) != 0 || written < 0 || rename(tmp, AWL_CFG_PATH) != 0) {
+        LOGE("config save %s: %s", AWL_CFG_PATH, strerror(errno));
+        unlink(tmp);
+        return false;
+    }
+    return true;
 }
 
 /* Startup socket-config load (main, before mkdir/listen — runs once, no
@@ -1631,9 +1661,14 @@ static void cfg_load_and_apply(void) {
     } else if (aa != -1) {
         LOGE("config: auto_attach=%d out of range (0..1), ignored", aa);
     }
+    int ai = cfg_parse_android_ime(buf);
+    if (ai == 0 || ai == 1) {
+        awl_ime_set_android_enabled(ai);
+        LOGI("config: android_ime=%s (applied at startup)", ai ? "true" : "false");
+    }
 }
 
-/* set: apply → persist (apply first, write second; a write failure only warns — the live value stays in effect) */
+/* Legacy settings apply before saving. android_ime reports save failures to the UI. */
 static int cfg_set(const std::string& key, int32_t val) {
     int lo, hi;
     if (!cfg_domain(key, &lo, &hi) || val < lo || val > hi) {
@@ -1689,6 +1724,11 @@ static int cfg_set(const std::string& key, int32_t val) {
         g_cfg_auto_attach = val != 0;
         cfg_save_locked();
         LOGI("config set auto_attach=%d (applied + persisted)", val ? 1 : 0);
+    } else if (key == "android_ime") {
+        std::lock_guard<std::mutex> lk(g_cfg_lock);
+        if (!cfg_save_locked(val)) return -1;
+        awl_ime_set_android_enabled(val);
+        LOGI("config set android_ime=%d (lazy: applies to subsequent IME requests + persisted)", val ? 1 : 0);
     }
     return 0;
 }
@@ -2336,6 +2376,8 @@ static binder_status_t host_on_transact(AIBinder* binder, transaction_code_t cod
             std::lock_guard<std::mutex> lk(g_cfg_lock);
             v = g_cfg_auto_attach ? 1 : 0;
         }
+        else if (key == "android_ime")
+            v = awl_ime_android_enabled();
         else LOGE("config get: unknown key '%s'", key.c_str());
         AParcel_writeInt32(out, v);
         return STATUS_OK;

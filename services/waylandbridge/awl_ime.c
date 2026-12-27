@@ -54,6 +54,16 @@
 
 #define AWL_IME_TEXT_MAX 4000
 
+static atomic_bool android_ime_enabled = true;
+
+int awl_ime_android_enabled(void) {
+    return atomic_load_explicit(&android_ime_enabled, memory_order_relaxed);
+}
+
+void awl_ime_set_android_enabled(int enabled) {
+    atomic_store_explicit(&android_ime_enabled, enabled != 0, memory_order_relaxed);
+}
+
 /* ---------------- object table ---------------- */
 
 struct awl_ime_obj {
@@ -387,8 +397,7 @@ static void ti1_activate(struct wl_client* c, struct wl_resource* res,
         if (!o->entered) {
             pthread_mutex_lock(&s->ev_lock);
             zwp_text_input_v1_send_enter(o->res, s->resource);
-            zwp_text_input_v1_send_input_panel_state(
-                    o->res, 1 /* VISIBLE */);
+            zwp_text_input_v1_send_input_panel_state(o->res, awl_ime_android_enabled());
             wl_client_flush(c);
             pthread_mutex_unlock(&s->ev_lock);
             o->entered = true;
@@ -583,7 +592,7 @@ void awl_ime_focus_enter(uint64_t win) {
             if (!ts) continue;
             pthread_mutex_lock(&ts->ev_lock);
             zwp_text_input_v1_send_enter(o->res, ts->resource);
-            zwp_text_input_v1_send_input_panel_state(o->res, 1);
+            zwp_text_input_v1_send_input_panel_state(o->res, awl_ime_android_enabled());
             wl_client_flush(c);
             pthread_mutex_unlock(&ts->ev_lock);
             o->entered = true;
