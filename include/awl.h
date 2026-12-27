@@ -301,6 +301,11 @@ enum {
     AWL_IME_CURSOR = 4,     /* a/b = index/anchor (v1 cursor_position; v3 ignores) */
 };
 
+/* Global policy shared by v1 panel notifications and Android callbacks.
+ * Updates affect subsequent requests and do not change text-input focus. */
+int awl_ime_android_enabled(void);
+void awl_ime_set_android_enabled(int enabled);
+
 /* ime_state flags */
 #define AWL_IME_STATE_RESET 0x1u   /* v1 reset → Activity clears composing state + restartInput */
 
