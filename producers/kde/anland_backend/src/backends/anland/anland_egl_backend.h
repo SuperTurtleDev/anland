@@ -96,6 +96,11 @@ public:
      */
     void setPendingFence(int fd);
     int takePendingFence();
+#ifndef ANLAND_KWIN_66
+    // KWin < 6.6 can call present() even when no paint pass ran.
+    bool takePreparedFrame();
+    void frameSubmissionResult(bool accepted);
+#endif
 
     /** Update the transport handle after the backend rebuilds its session. */
     void setDevice(anland_device *device)
@@ -142,6 +147,11 @@ private:
     /* Render fence for the frame being composed, or -1. Created in doEndFrame(),
      * consumed by the backend's commit when it presents. */
     int m_pendingFence = -1;
+#ifndef ANLAND_KWIN_66
+    bool m_framePrepared = false;
+    // A real frame missed its target or was dropped, not ordinary slot age.
+    bool m_retryOnTargetReady = false;
+#endif
     std::array<std::shared_ptr<GLTexture>, ANLAND_DEVICE_MAX_BUFS> m_textures;
     std::array<std::unique_ptr<GLFramebuffer>, ANLAND_DEVICE_MAX_BUFS> m_fbos;
     // The scene persists across consumer slot changes. Only its first frame or
