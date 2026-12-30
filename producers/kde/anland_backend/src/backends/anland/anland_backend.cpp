@@ -445,7 +445,15 @@ bool AnlandBackend::presentFrame(AnlandOutput *output, int fenceFd)
     // stamped it with the session it belongs to. Reading the legacy consumer slot
     // here would let a stale selection from a dead session be presented.
     anland_de_target_t target{};
+#ifdef ANLAND_KWIN_66
     if (anland_de_backend_get_target(session->present, &target) != 0 ||
+#else
+    // Submit only the writable slot for which endFrame prepared pixels and
+    // an acquire fence. A changed target must be repainted, not substituted.
+    const AnlandEglLayer *layer = output->eglLayer();
+    if (!layer || anland_de_backend_get_writable_target(session->present, &target) != 0 ||
+        int(target.index) != layer->currentBufferIndex() ||
+#endif
         target.generation != session->generation ||
         target.index >= target.count) {
         qCWarning(KWIN_ANLAND) << "no usable render target for this session";

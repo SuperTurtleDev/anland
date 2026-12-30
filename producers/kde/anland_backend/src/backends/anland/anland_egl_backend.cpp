@@ -37,6 +37,8 @@ namespace KWin
 #define ANLAND_FULL_REPAINT Region::infinite()
 #else
 #define ANLAND_FULL_REPAINT infiniteRegion()
+// Leave time for recovery before the primary consumer's five-second timeout.
+static constexpr std::array s_frameRetryDelaysMs{0, 50, 200, 500};
 #endif
 
 AnlandEglLayer::AnlandEglLayer(AnlandOutput *output, AnlandEglBackend *backend)
@@ -58,6 +60,20 @@ AnlandEglLayer::AnlandEglLayer(AnlandOutput *output, AnlandEglBackend *backend)
 #else
     connect(m_output, &Output::transformChanged, this, &AnlandEglLayer::onOutputTransformChanged);
     connect(m_output, &Output::colorDescriptionChanged, this, &AnlandEglLayer::onOutputColorDescriptionChanged);
+    m_frameRetryTimer.setSingleShot(true);
+    connect(&m_frameRetryTimer, &QTimer::timeout, this, [this]() {
+        if (targetBufferIndex() != m_currentIndex) {
+            return;
+        }
+        if (m_frameRetries == s_frameRetryDelaysMs.size()) {
+            // Retire the session outside the paint stack: this can release our FBOs.
+            qCWarning(KWIN_ANLAND) << "frame retries exhausted on" << m_output->name();
+            m_backend->backend()->dropOutputSession(m_output);
+            return;
+        }
+        ++m_frameRetries;
+        addRepaint(ANLAND_FULL_REPAINT);
+    });
 #endif
 }
 
@@ -77,6 +93,12 @@ AnlandEglLayer::~AnlandEglLayer()
 
 void AnlandEglLayer::releaseBuffers()
 {
+#ifndef ANLAND_KWIN_66
+    m_framePrepared = false;
+    m_retryOnTargetReady = false;
+    resetFrameRetries();
+    setPendingFence(-1);
+#endif
     // Destroying the GL textures/framebuffers needs the context current. Callers
     // (backend state machine on fallback, ~AnlandEglLayer) may run outside a frame.
 #ifdef ANLAND_KWIN_66
@@ -325,10 +347,12 @@ std::optional<OutputLayerBeginFrameInfo> AnlandEglLayer::beginFrame(OutputFrame 
 std::optional<OutputLayerBeginFrameInfo> AnlandEglLayer::doBeginFrame()
 #endif
 {
-#ifdef ANLAND_KWIN_66
-    m_backend->openglContext()->makeCurrent();
-#else
+#ifndef ANLAND_KWIN_66
+    m_framePrepared = false;
+    setPendingFence(-1);
     m_backend->makeCurrent();
+#else
+    m_backend->openglContext()->makeCurrent();
 #endif
 
     // Buffer import/release is driven by the backend state machine (importBuffers()
@@ -345,11 +369,26 @@ std::optional<OutputLayerBeginFrameInfo> AnlandEglLayer::doBeginFrame()
     // two to disagree after a rotation.
     const int index = targetBufferIndex();
     if (index < 0) {
+#ifndef ANLAND_KWIN_66
+        // KWin already consumed the scene's damage before calling beginFrame.
+        // Wait for a writable target rather than spinning or losing this paint.
+        m_retryOnTargetReady = true;
+#endif
         // No usable target for this session yet: starting a frame would render
         // into a buffer the consumer did not ask for.
         return std::nullopt;
     }
     m_currentIndex = index;
+#ifndef ANLAND_KWIN_66
+    if (m_retryOnTargetReady) {
+        // Real damage can wake us before the target-ready event. The missed
+        // scene damage is unknown and can affect every slot and the HDR scene.
+        for (int i = 0; i < m_bufCount; ++i) {
+            m_accumDamage[i] = ANLAND_FULL_REPAINT;
+        }
+        m_hdrSceneNeedsFullRepaint = true;
+    }
+#endif
 
     auto repaint = m_accumDamage[m_currentIndex];
     if (m_hdrFbo) {
@@ -375,17 +414,32 @@ int AnlandEglLayer::targetBufferIndex() const
 
 void AnlandEglLayer::scheduleBufferCatchUp(int index)
 {
+#ifdef ANLAND_KWIN_66
     if (index >= 0 && index < m_bufCount && !m_accumDamage[index].isEmpty()) {
         // Only this slot's old content needs painting. Do not add new damage
         // to the other rotation buffers when asking the compositor to run.
-#ifdef ANLAND_KWIN_66
-        // KWin 6.6 added per-layer repaint scheduling.
         scheduleRepaint(nullptr);
-#else
-        // Older KWin versions schedule the compositor through the render loop.
-        m_output->renderLoop()->scheduleRepaint();
-#endif
     }
+#else
+    if (index < 0 || index != targetBufferIndex()) {
+        return;
+    }
+    resetFrameRetries();
+    if (m_retryOnTargetReady) {
+        addRepaint(ANLAND_FULL_REPAINT);
+    } else {
+        // Legacy consumers wait for a render-done message for each selected
+        // buffer, even on an idle desktop. Request an actual paint so present()
+        // can hand back a freshly prepared, fenced buffer. doBeginFrame()
+        // already supplies the selected slot's repair region (HDR encodes its
+        // debt separately). Adding that debt here as scene damage would spread
+        // old damage back to every other slot. A small local region starts
+        // the paint pass without manufacturing full-output damage; use 4x4
+        // logical pixels so fractional scaling does not round a pixel away.
+        // KWin clips this region to the output-local render layer.
+        addRepaint(QRect(0, 0, 4, 4));
+    }
+#endif
 }
 
 bool AnlandEglLayer::encodeHdrFrame(const QRegion &deviceDamage)
@@ -409,6 +463,9 @@ bool AnlandEglLayer::doEndFrame(const Region &renderedDeviceRegion, const Region
 bool AnlandEglLayer::doEndFrame(const QRegion &renderedDeviceRegion, const QRegion &damagedDeviceRegion, OutputFrame *frame)
 #endif
 {
+#ifndef ANLAND_KWIN_66
+    bool wrotePixels = !renderedDeviceRegion.isEmpty();
+#endif
     // Keep every consumer slot's debt, including slots not selected for several
     // frames. HDR scene damage and this slot history have different lifetimes.
     for (int i = 0; i < m_bufCount; i++) {
@@ -420,9 +477,26 @@ bool AnlandEglLayer::doEndFrame(const QRegion &renderedDeviceRegion, const QRegi
         const QRegion encodeDamage = anlandDeviceDamage(m_accumDamage[m_currentIndex] + renderedDeviceRegion);
         m_hdrSceneNeedsFullRepaint = false;
         if (!encodeHdrFrame(encodeDamage)) {
+#ifndef ANLAND_KWIN_66
+            frameSubmissionResult(false);
+#endif
             return false;
         }
+#ifndef ANLAND_KWIN_66
+        // The encoder clips to this device rect before rotating/flipping into
+        // the slot. An empty clip succeeds but writes no consumer pixels.
+        const QSize deviceSize = m_hdrTexture->contentTransform().map(m_hdrFbo->size());
+        wrotePixels = encodeDamage.intersects(QRect(QPoint(), deviceSize));
+#endif
     }
+#ifndef ANLAND_KWIN_66
+    if (!wrotePixels) {
+        // No consumer pixels were updated. Preserve the slot's damage debt
+        // and do not create a fence for a frame that must not be submitted.
+        frameSubmissionResult(false);
+        return true;
+    }
+#endif
     glFlush(); // flush pending rendering commands into the dmabuf.
     // Clear debt only after rendering/encoding this slot succeeded.
     if (m_currentIndex < m_bufCount) {
@@ -454,8 +528,43 @@ bool AnlandEglLayer::doEndFrame(const QRegion &renderedDeviceRegion, const QRegi
         glFinish();
     }
     setPendingFence(fence.takeFileDescriptor().take());
+#ifndef ANLAND_KWIN_66
+    m_framePrepared = true;
+#endif
     return true;
 }
+
+#ifndef ANLAND_KWIN_66
+bool AnlandEglLayer::takePreparedFrame()
+{
+    const bool prepared = m_framePrepared;
+    m_framePrepared = false;
+    return prepared;
+}
+
+void AnlandEglLayer::resetFrameRetries()
+{
+    m_frameRetryTimer.stop();
+    m_frameRetries = 0;
+}
+
+void AnlandEglLayer::frameSubmissionResult(bool accepted)
+{
+    if (accepted || !m_bufCount) {
+        resetFrameRetries();
+        m_retryOnTargetReady = false;
+        return;
+    }
+
+    // The consumer waits for render-done before publishing another target.
+    // Allow real damage to recover sooner without postponing a pending retry.
+    m_retryOnTargetReady = true;
+    if (!m_frameRetryTimer.isActive() && targetBufferIndex() == m_currentIndex) {
+        const int delay = m_frameRetries < s_frameRetryDelaysMs.size() ? s_frameRetryDelaysMs[m_frameRetries] : 0;
+        m_frameRetryTimer.start(delay);
+    }
+}
+#endif
 
 void AnlandEglLayer::setPendingFence(int fd)
 {

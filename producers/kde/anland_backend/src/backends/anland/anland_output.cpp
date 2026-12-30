@@ -228,13 +228,16 @@ bool AnlandOutput::present(const QList<OutputLayer *> &layersToUpdate, const std
 #else
 void AnlandOutput::present(const std::shared_ptr<OutputFrame> &frame)
 {
+    // pre-6.6 KWin may present() without calling endFrame(). Submitting that
+    // slot displays old content during fades. Drop the unpainted OutputFrame
+    // instead; its destructor balances the RenderLoop's pending frame count.
+    if (!m_eglLayer || !m_eglLayer->takePreparedFrame()) {
+        return;
+    }
 #endif
     // The scene has already been rendered into the daemon's dmabuf by the layer
     // (AnlandEglLayer::doEndFrame). Hand it to the consumer now.
     m_frame = frame;
-#ifndef ANLAND_KWIN_66
-    Q_EMIT outputChange(frame->damage());
-#endif
 
     // The layer created a fence for the GPU work it just submitted; it belongs to
     // this frame's commit, so collect it before the backend submits.
@@ -244,17 +247,29 @@ void AnlandOutput::present(const std::shared_ptr<OutputFrame> &frame)
     }
 
     const bool handedToConsumer = m_backend->presentFrame(this, fence);
+#ifndef ANLAND_KWIN_66
+    if (m_eglLayer) {
+        m_eglLayer->frameSubmissionResult(handedToConsumer);
+    }
+#endif
     if (handedToConsumer) {
         // The frame is now SUBMITTED, not presented. It completes when the scene
         // reports PRESENTED (see onFramePresented()).
         m_awaitingPresent = true;
+#ifndef ANLAND_KWIN_66
+        // Notify observers after submitting: a direct slot may re-enter the
+        // backend and change the target or release its buffers.
+        Q_EMIT outputChange(frame->damage());
+#endif
     } else {
         // Nothing was handed to the consumer this frame, so no PRESENTED event will
         // arrive for it. Drop the OutputFrame; reporting it as presented would
         // fabricate VSync feedback for a frame the consumer never received.
         m_awaitingPresent = false;
         m_frame.reset();
+#ifdef ANLAND_KWIN_66
         m_renderLoop->scheduleRepaint();
+#endif
     }
 #ifdef ANLAND_KWIN_68
     return {};
@@ -348,6 +363,11 @@ void AnlandOutput::onConsumerReady()
     if (m_awaitingPresent) {
         m_awaitingPresent = false;
         completeFrame();
+#ifndef ANLAND_KWIN_66
+        // The RenderLoop already schedules requested paints when a pending
+        // frame completes. Do not manufacture an extra idle composite.
+        return;
+#endif
     }
     // Render the next frame in lockstep with the consumer, exactly as the 5.27
     // backend did: the consumer's buffer-ready drives scheduleRepaint().
@@ -372,8 +392,15 @@ void AnlandOutput::onFrameDropped()
         // notifyFrameDropped(), balancing the RenderLoop's pending-frame count so
         // the loop does not stall.
         m_frame.reset();
+#ifndef ANLAND_KWIN_66
+        if (m_eglLayer) {
+            m_eglLayer->frameSubmissionResult(false);
+        }
+#endif
     }
+#ifdef ANLAND_KWIN_66
     m_renderLoop->scheduleRepaint();
+#endif
 }
 
 void AnlandOutput::onOutputGeometryChanged(const QSize &newSize, int refresh)
