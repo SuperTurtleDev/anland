@@ -19,6 +19,7 @@
 #include "opengl/eglbackend.h"
 #else
 #include "platformsupport/scenes/opengl/abstract_egl_backend.h"
+#include <QTimer>
 #endif
 
 #include <QRegion>
@@ -127,10 +128,13 @@ public:
      */
     int targetBufferIndex() const;
 
-    /** Wake the compositor only when the newly selected buffer owes a repaint. */
+    /** Schedule any paint required for the consumer's newly selected buffer. */
     void scheduleBufferCatchUp(int index);
 
 private:
+#ifndef ANLAND_KWIN_66
+    void resetFrameRetries();
+#endif
     void onOutputTransformChanged();
     void onOutputColorDescriptionChanged();
     bool createHdrRenderTarget(const QSize &size, const OutputTransform &transform);
@@ -151,6 +155,8 @@ private:
     bool m_framePrepared = false;
     // A real frame missed its target or was dropped, not ordinary slot age.
     bool m_retryOnTargetReady = false;
+    QTimer m_frameRetryTimer;
+    std::size_t m_frameRetries = 0;
 #endif
     std::array<std::shared_ptr<GLTexture>, ANLAND_DEVICE_MAX_BUFS> m_textures;
     std::array<std::unique_ptr<GLFramebuffer>, ANLAND_DEVICE_MAX_BUFS> m_fbos;

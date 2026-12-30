@@ -37,6 +37,8 @@ namespace KWin
 #define ANLAND_FULL_REPAINT Region::infinite()
 #else
 #define ANLAND_FULL_REPAINT infiniteRegion()
+// Leave time for recovery before the primary consumer's five-second timeout.
+static constexpr std::array s_frameRetryDelaysMs{0, 50, 200, 500};
 #endif
 
 AnlandEglLayer::AnlandEglLayer(AnlandOutput *output, AnlandEglBackend *backend)
@@ -58,6 +60,20 @@ AnlandEglLayer::AnlandEglLayer(AnlandOutput *output, AnlandEglBackend *backend)
 #else
     connect(m_output, &Output::transformChanged, this, &AnlandEglLayer::onOutputTransformChanged);
     connect(m_output, &Output::colorDescriptionChanged, this, &AnlandEglLayer::onOutputColorDescriptionChanged);
+    m_frameRetryTimer.setSingleShot(true);
+    connect(&m_frameRetryTimer, &QTimer::timeout, this, [this]() {
+        if (targetBufferIndex() != m_currentIndex) {
+            return;
+        }
+        if (m_frameRetries == s_frameRetryDelaysMs.size()) {
+            // Retire the session outside the paint stack: this can release our FBOs.
+            qCWarning(KWIN_ANLAND) << "frame retries exhausted on" << m_output->name();
+            m_backend->backend()->dropOutputSession(m_output);
+            return;
+        }
+        ++m_frameRetries;
+        addRepaint(ANLAND_FULL_REPAINT);
+    });
 #endif
 }
 
@@ -80,6 +96,7 @@ void AnlandEglLayer::releaseBuffers()
 #ifndef ANLAND_KWIN_66
     m_framePrepared = false;
     m_retryOnTargetReady = false;
+    resetFrameRetries();
     setPendingFence(-1);
 #endif
     // Destroying the GL textures/framebuffers needs the context current. Callers
@@ -407,6 +424,7 @@ void AnlandEglLayer::scheduleBufferCatchUp(int index)
     if (index < 0 || index != targetBufferIndex()) {
         return;
     }
+    resetFrameRetries();
     if (m_retryOnTargetReady) {
         addRepaint(ANLAND_FULL_REPAINT);
     } else {
@@ -475,6 +493,7 @@ bool AnlandEglLayer::doEndFrame(const QRegion &renderedDeviceRegion, const QRegi
     if (!wrotePixels) {
         // No consumer pixels were updated. Preserve the slot's damage debt
         // and do not create a fence for a frame that must not be submitted.
+        frameSubmissionResult(false);
         return true;
     }
 #endif
@@ -523,17 +542,26 @@ bool AnlandEglLayer::takePreparedFrame()
     return prepared;
 }
 
+void AnlandEglLayer::resetFrameRetries()
+{
+    m_frameRetryTimer.stop();
+    m_frameRetries = 0;
+}
+
 void AnlandEglLayer::frameSubmissionResult(bool accepted)
 {
-    if (accepted) {
+    if (accepted || !m_bufCount) {
+        resetFrameRetries();
         m_retryOnTargetReady = false;
-    } else if (m_bufCount && !m_retryOnTargetReady) {
-        // One immediate retry if writable; repeated rejection waits for a
-        // target-ready event. A plain RenderLoop wake need not run a paint pass.
-        m_retryOnTargetReady = true;
-        if (targetBufferIndex() >= 0) {
-            addRepaint(ANLAND_FULL_REPAINT);
-        }
+        return;
+    }
+
+    // The consumer waits for render-done before publishing another target.
+    // Allow real damage to recover sooner without postponing a pending retry.
+    m_retryOnTargetReady = true;
+    if (!m_frameRetryTimer.isActive() && targetBufferIndex() == m_currentIndex) {
+        const int delay = m_frameRetries < s_frameRetryDelaysMs.size() ? s_frameRetryDelaysMs[m_frameRetries] : 0;
+        m_frameRetryTimer.start(delay);
     }
 }
 #endif
