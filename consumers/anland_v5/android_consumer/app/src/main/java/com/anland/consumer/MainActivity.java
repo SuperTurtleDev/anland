@@ -504,6 +504,11 @@ public class MainActivity extends Activity
         });
     }
 
+    private void readCustomResolution(SharedPreferences prefs) {
+        customScreenWidth = prefs.getInt("custom_width", 0);
+        customScreenHeight = prefs.getInt("custom_height", 0);
+    }
+
     // Push the current connection settings (socket path / root mode) to native
     // before (re)connecting. The root helper is the executable bundled in the
     // app's native lib dir; the bridge is a unix socket in our cache dir that
@@ -523,8 +528,7 @@ public class MainActivity extends Activity
         mNative.configure(sock, useRoot, helperPath, bridgePath, topApp, topAppPath,
                 topAppMode, topAppStops, hdrEnabled, supportsHdr10(output));
         applyHdrBrightness(prefs);
-        customScreenWidth = prefs.getInt("custom_width", 0);
-        customScreenHeight = prefs.getInt("custom_height", 0);
+        readCustomResolution(prefs);
         mNative.setCustomResolution(projecting() ? 0 : customScreenWidth,
                 projecting() ? 0 : customScreenHeight);
     }
@@ -1315,8 +1319,8 @@ public class MainActivity extends Activity
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.NO_GRAVITY
         ));
-        // Reposition the virtual keyboard when the root layout size changes
-        // (e.g. freeform / small-window mode resize).
+        // Reposition the viewport and virtual keyboard when the root changes size.
+        // The root may not have been measured when onResume restored display settings.
         root.addOnLayoutChangeListener((v, left, top, right, bottom,
                 oldLeft, oldTop, oldRight, oldBottom) -> {
             int newW = right - left;
@@ -1326,6 +1330,9 @@ public class MainActivity extends Activity
             Log.d("VirtualKeyboard", "root layout changed: " + newW + "x" + newH
                     + " (was " + oldW + "x" + oldH + ")");
             if (newW != oldW || newH != oldH) {
+                if (!autoStretch && customScreenWidth > 0 && customScreenHeight > 0
+                        && newW > 0 && newH > 0)
+                    root.post(this::relayout);
                 if (virtualKeyboardView != null
                         && virtualKeyboardView.getVisibility() == View.VISIBLE) {
                     positionVirtualKeyboard();
@@ -2341,10 +2348,14 @@ public class MainActivity extends Activity
         // If the user edited the layout JSON in Settings, rebuild the bar so the
         // change takes effect on return to the desktop.
 
-        // Pick up a Keyboard-floating toggle made in Settings: update the bar's
-        // backdrop and re-run the layout so the surface margin tracks the new mode.
-        mKeyboardFloating = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-            .getBoolean(KEY_KEYBOARD_FLOATING, false);
+        // Restore the local viewport before laying out or (re)connecting the surface.
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        autoStretch = prefs.getBoolean(KEY_AUTO_STRETCH, true);
+        // Resolution changes take effect on the next connection. Do not
+        // replace the active connection's dimensions used by input mapping.
+        if (connectedW == 0 && connectedH == 0)
+            readCustomResolution(prefs);
+        mKeyboardFloating = prefs.getBoolean(KEY_KEYBOARD_FLOATING, false);
         refreshHudOverlay();
         if (virtualKeyboardView != null) {
             virtualKeyboardView.refreshKeyboardPreferences();
@@ -2386,7 +2397,6 @@ public class MainActivity extends Activity
         }
 
         // ===== 重新读取触摸板设置 =====
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         isTouchpadMode = prefs.getBoolean(KEY_TOUCHPAD_MODE, false);
         applyTouchpadPrefs(prefs);
         pointerCaptureEnabled = prefs.getBoolean(KEY_POINTER_CAPTURE, false);
@@ -2395,8 +2405,6 @@ public class MainActivity extends Activity
         pointerCaptureSuppressed = false;
         if (mRoot != null)
             mRoot.post(this::syncPointerCapture);
-        autoStretch = prefs.getBoolean(KEY_AUTO_STRETCH, true);
-        relayout();
 
         // Warm the occupancy cache off the critical path, so the immersive
         // toggle never has to wait on an su round trip to know what Gold holds.
@@ -2728,12 +2736,17 @@ public class MainActivity extends Activity
             (FrameLayout.LayoutParams) surfaceView.getLayoutParams();
         
         if (autoStretch) {
-            lp.width = FrameLayout.LayoutParams.MATCH_PARENT;
-            lp.height = FrameLayout.LayoutParams.MATCH_PARENT;
-            lp.gravity = Gravity.NO_GRAVITY;
-            lp.leftMargin = 0;
-            lp.topMargin = 0;
-            if (lp.bottomMargin != target) {
+            // A return from Settings can change the viewport without changing
+            // the IME inset. Request layout for either kind of change.
+            if (lp.width != FrameLayout.LayoutParams.MATCH_PARENT
+                    || lp.height != FrameLayout.LayoutParams.MATCH_PARENT
+                    || lp.gravity != Gravity.NO_GRAVITY || lp.leftMargin != 0
+                    || lp.topMargin != 0 || lp.bottomMargin != target) {
+                lp.width = FrameLayout.LayoutParams.MATCH_PARENT;
+                lp.height = FrameLayout.LayoutParams.MATCH_PARENT;
+                lp.gravity = Gravity.NO_GRAVITY;
+                lp.leftMargin = 0;
+                lp.topMargin = 0;
                 lp.bottomMargin = target;
                 layoutDesktopSurface(lp);
             }
